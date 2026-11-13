@@ -48,6 +48,7 @@ func (m *Manager) GetInstanceID(ctx context.Context) (*string, error) {
 //   - DependentsSuccessfulCommitStatusConfiguration
 //   - ScheduledCommitStatusConfiguration
 //   - RestoreActiveCommitConfiguration
+//   - SCMCheckCommitStatus
 type ControllerConfigurationTypes interface {
 	promoterv1alpha1.PromotionStrategyConfiguration |
 		promoterv1alpha1.ChangeTransferPolicyHistoryConfiguration |
@@ -60,7 +61,8 @@ type ControllerConfigurationTypes interface {
 		promoterv1alpha1.WebRequestCommitStatusConfiguration |
 		promoterv1alpha1.DependentsSuccessfulCommitStatusConfiguration |
 		promoterv1alpha1.ScheduledCommitStatusConfiguration |
-		promoterv1alpha1.RestoreActiveCommitConfiguration
+		promoterv1alpha1.RestoreActiveCommitConfiguration |
+		promoterv1alpha1.SCMCheckCommitStatusConfiguration
 }
 
 // ControllerResultTypes is a constraint that defines the set of result types returned by controller
@@ -363,6 +365,8 @@ func getWorkQueueForController[T ControllerConfigurationTypes](ctx context.Conte
 		src = &config.Spec.ScheduledCommitStatus.WorkQueue
 	case promoterv1alpha1.RestoreActiveCommitConfiguration:
 		src = &config.Spec.RestoreActiveCommit.WorkQueue
+	case promoterv1alpha1.SCMCheckCommitStatusConfiguration:
+		src = &config.Spec.SCMCheckCommitStatus.WorkQueue
 	default:
 		return promoterv1alpha1.WorkQueue{}, fmt.Errorf("unsupported configuration type: %T", cfg)
 	}
