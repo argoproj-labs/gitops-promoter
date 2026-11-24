@@ -211,7 +211,7 @@ describe('DetailDrawer commit-status plugins', () => {
     });
   };
 
-  it('dispatches to the plugin row header when kind and manager are present', () => {
+  it('dispatches to the plugin drawer header when kind and manager are present', () => {
     render(
       makeCell([
         {
@@ -247,18 +247,50 @@ describe('DetailDrawer commit-status plugins', () => {
     );
   });
 
-  it('renders no toggle for a check that resolves to no plugin rowContent', () => {
+  it('uses the default rendering for a plugin with no drawer surface', () => {
+    const stub = {
+      cell: {
+        header: ({ check }: CommitStatusContext) =>
+          React.createElement('span', { className: 'cell-only' }, check.name),
+      },
+    };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+
+    try {
+      render(
+        makeCell([
+          {
+            key: 'gate',
+            phase: 'pending',
+            kind: 'GitCommitStatus',
+            manager: timedManager,
+          },
+        ]),
+      );
+
+      expect(container.querySelector('.cell-only')).toBeNull();
+      expect(container.querySelector('.hp-drawer__check-key')?.textContent).toBe('gate');
+      expect(container.querySelector('.hp-drawer__check-toggle')).toBeNull();
+    } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('renders no toggle for a check that resolves to no plugin drawer content', () => {
     render(makeCell([{ key: 'plain-check', phase: 'success' }]));
 
     expect(container.querySelector('.hp-drawer__check-toggle')).toBeNull();
     expect(container.querySelector('.hp-drawer__check-panel')).toBeNull();
   });
 
-  it('renders a toggle that expands a plugin rowContent panel', () => {
+  it('renders a toggle that expands a plugin drawer content panel', () => {
     const stub = {
-      rowHeader: ({ check }: CommitStatusContext) => React.createElement('span', null, check.name),
-      rowContent: ({ check }: CommitStatusContext) =>
-        React.createElement('span', null, `details for ${check.name}`),
+      drawer: {
+        header: ({ check }: CommitStatusContext) => React.createElement('span', null, check.name),
+        content: ({ check }: CommitStatusContext) =>
+          React.createElement('span', null, `details for ${check.name}`),
+      },
     };
     const previous = commitStatusPlugins.GitCommitStatus;
     commitStatusPlugins.GitCommitStatus = stub;
