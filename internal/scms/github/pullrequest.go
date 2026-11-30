@@ -197,10 +197,13 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	return scms.MergeResult{CommitSHA: mergeResult.GetSHA()}, nil
 }
 
+// pullRequestStateOpen is the state GitHub reports for an open pull request.
+const pullRequestStateOpen = "open"
+
 // FindOpen checks if a pull request is open and returns its status.
 //
-// It lists the open pull requests on the target branch and matches the head itself, by repository and branch, instead
-// of using the API's head filter. Neither form of that filter can be trusted:
+// GitHub's API head filter cannot be trusted on its own, so every candidate it returns is verified here by repository
+// and branch:
 //   - "owner:branch" names the head by owner, not repository. When the owner has more than one repository in a fork
 //     network, GitHub picks one of them: on a fork owned by its parent's owner it matched the parent's branch and never
 //     the fork's own pull request (issue #2371). GitHub does not document this; the closest public account is
@@ -209,7 +212,13 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 //     creating pull requests, not for listing them.
 //   - A head without an owner is silently ignored, and every pull request on the base branch is returned (#1417).
 //
-// Checking the head repository also keeps a same-named branch on someone else's fork from matching.
+// To keep the common case cheap, FindOpen first lists with the owner:branch head filter and verifies the results. Only
+// when nothing verifies does it scan every open pull request on the target branch. Page-number pagination is not a
+// snapshot, so a pull request can shift across a page boundary and be skipped when another one closes mid-scan. A miss
+// is therefore confirmed with Get when the PullRequest already knows its ID.
+//
+// The head repository is compared by ID against the base repository, not by name: GitHub redirects a renamed or
+// transferred repository but reports the new name in the payload, which would no longer equal the configured one.
 func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRequest) (scms.FindOpenResult, error) {
 	logger := log.FromContext(ctx)
 	logger.V(4).Info("Finding Open Pull Request")
@@ -218,13 +227,63 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 	if err != nil || gitRepo == nil {
 		return scms.FindOpenResult{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
-	fullName := gitRepo.Spec.GitHub.Owner + "/" + gitRepo.Spec.GitHub.Name
-
-	opts := &github.PullRequestListOptions{
-		Base:        pullRequest.Spec.TargetBranch,
-		State:       "open",
-		ListOptions: github.ListOptions{PerPage: 100},
+	owner, name := gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name
+	fullName := owner + "/" + name
+	isOurs := func(candidate *github.PullRequest) bool {
+		return isSameRepositoryHead(candidate, pullRequest.Spec.SourceBranch, fullName)
 	}
+
+	// Narrow first. The result may be empty or hold another repository's pull request, so it is verified below.
+	narrowed, found, err := pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
+		Base:        pullRequest.Spec.TargetBranch,
+		Head:        fmt.Sprintf("%s:%s", owner, pullRequest.Spec.SourceBranch),
+		State:       pullRequestStateOpen,
+		ListOptions: github.ListOptions{PerPage: 100},
+	}, isOurs)
+	if err != nil {
+		return scms.FindOpenResult{}, err
+	}
+	if found {
+		return toFindOpenResult(narrowed), nil
+	}
+
+	scanned, found, err := pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
+		Base:        pullRequest.Spec.TargetBranch,
+		State:       pullRequestStateOpen,
+		ListOptions: github.ListOptions{PerPage: 100},
+	}, isOurs)
+	if err != nil {
+		return scms.FindOpenResult{}, err
+	}
+	if found {
+		return toFindOpenResult(scanned), nil
+	}
+
+	// A pull request skipped by pagination drift is permanent damage downstream, so confirm the miss by ID.
+	prNumber, convErr := strconv.Atoi(pullRequest.Status.ID)
+	if convErr != nil {
+		return scms.FindOpenResult{}, nil
+	}
+	start := time.Now()
+	known, response, err := pr.client.PullRequests.Get(ctx, owner, name, prNumber)
+	if response != nil {
+		metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationGet, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
+	}
+	if err != nil {
+		if response != nil && response.StatusCode == http.StatusNotFound {
+			return scms.FindOpenResult{}, nil
+		}
+		return scms.FindOpenResult{}, fmt.Errorf("failed to confirm missing pull request %d: %w", prNumber, err)
+	}
+	if known.GetState() == pullRequestStateOpen && known.GetBase().GetRef() == pullRequest.Spec.TargetBranch && isOurs(known) {
+		return toFindOpenResult(known), nil
+	}
+	return scms.FindOpenResult{}, nil
+}
+
+// listOpenMatching pages through the pull request list for opts and returns the first one for which match is true.
+func (pr *PullRequest) listOpenMatching(ctx context.Context, gitRepo *v1alpha1.GitRepository, opts *github.PullRequestListOptions, match func(*github.PullRequest) bool) (*github.PullRequest, bool, error) {
+	logger := log.FromContext(ctx)
 	for {
 		start := time.Now()
 		pullRequests, response, err := pr.client.PullRequests.List(ctx, gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, opts)
@@ -232,7 +291,7 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 			metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
 		}
 		if err != nil {
-			return scms.FindOpenResult{}, fmt.Errorf("failed to list pull requests: %w", err)
+			return nil, false, fmt.Errorf("failed to list pull requests: %w", err)
 		}
 		logger.Info("github rate limit",
 			"limit", response.Rate.Limit,
@@ -243,28 +302,49 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 			"status", response.Status)
 
 		for _, candidate := range pullRequests {
-			head := candidate.GetHead()
-			if head.GetRef() != pullRequest.Spec.SourceBranch || !strings.EqualFold(head.GetRepo().GetFullName(), fullName) {
-				continue
+			if match(candidate) {
+				return candidate, true, nil
 			}
-			scmLabels := make([]string, 0, len(candidate.Labels))
-			for _, label := range candidate.Labels {
-				if label != nil && label.Name != "" {
-					scmLabels = append(scmLabels, label.Name)
-				}
-			}
-			return scms.FindOpenResult{
-				Found:          true,
-				ID:             strconv.Itoa(candidate.GetNumber()),
-				CreationTime:   candidate.GetCreatedAt().Time,
-				SCMLabels:      scmLabels,
-				LabelsReported: true,
-			}, nil
 		}
 		if response.NextPage == 0 {
-			return scms.FindOpenResult{}, nil
+			return nil, false, nil
 		}
 		opts.Page = response.NextPage
+	}
+}
+
+// isSameRepositoryHead reports whether candidate comes from branch source of the repository it targets, as opposed to
+// a same-named branch on another fork. Repositories are compared by ID, which survives a rename or transfer; the full
+// name is only a fallback for payloads without IDs.
+func isSameRepositoryHead(candidate *github.PullRequest, source, fullName string) bool {
+	head := candidate.GetHead()
+	if head.GetRef() != source {
+		return false
+	}
+	headRepo := head.GetRepo() // nil when the head fork was deleted
+	if headRepo == nil {
+		return false
+	}
+	baseRepo := candidate.GetBase().GetRepo()
+	if headRepo.GetID() != 0 && baseRepo.GetID() != 0 {
+		return headRepo.GetID() == baseRepo.GetID()
+	}
+	return strings.EqualFold(headRepo.GetFullName(), fullName)
+}
+
+func toFindOpenResult(candidate *github.PullRequest) scms.FindOpenResult {
+	scmLabels := make([]string, 0, len(candidate.Labels))
+	for _, label := range candidate.Labels {
+		if label != nil && label.Name != "" {
+			scmLabels = append(scmLabels, label.Name)
+		}
+	}
+	return scms.FindOpenResult{
+		Found:          true,
+		ID:             strconv.Itoa(candidate.GetNumber()),
+		CreationTime:   candidate.GetCreatedAt().Time,
+		SCMLabels:      scmLabels,
+		LabelsReported: true,
 	}
 }
 
