@@ -275,7 +275,7 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 		}
 		return scms.FindOpenResult{}, fmt.Errorf("failed to confirm missing pull request %d: %w", prNumber, err)
 	}
-	if known.GetState() == pullRequestStateOpen && known.GetBase().GetRef() == pullRequest.Spec.TargetBranch && isOurs(known) {
+	if known != nil && known.GetState() == pullRequestStateOpen && known.GetBase().GetRef() == pullRequest.Spec.TargetBranch && isOurs(known) {
 		return toFindOpenResult(known), nil
 	}
 	return scms.FindOpenResult{}, nil
@@ -333,6 +333,9 @@ func isSameRepositoryHead(candidate *github.PullRequest, source, fullName string
 }
 
 func toFindOpenResult(candidate *github.PullRequest) scms.FindOpenResult {
+	if candidate == nil {
+		return scms.FindOpenResult{}
+	}
 	scmLabels := make([]string, 0, len(candidate.Labels))
 	for _, label := range candidate.Labels {
 		if label != nil && label.Name != "" {
