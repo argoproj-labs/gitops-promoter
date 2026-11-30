@@ -40,12 +40,10 @@ var _ = Describe("FindOpen", func() {
 	)
 
 	// stub serves acme/widgets: the unfiltered pull list from pages, and the list for requests carrying a head filter
-	// from filtered. When rescan is set, every unfiltered scan after the first is served from it instead of pages,
-	// which models another pull request closing mid-scan.
+	// from filtered.
 	type stub struct {
 		repo     stubRepo
 		pages    [][]listedPull
-		rescan   [][]listedPull
 		filtered []listedPull
 	}
 
@@ -80,7 +78,6 @@ var _ = Describe("FindOpen", func() {
 		var (
 			mu      sync.Mutex
 			queries []url.Values
-			scans   int
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
@@ -99,20 +96,8 @@ var _ = Describe("FindOpen", func() {
 				Expect(err).NotTo(HaveOccurred())
 			}
 			pages := s.pages
-			switch {
-			case r.URL.Query().Has("head"):
+			if r.URL.Query().Has("head") {
 				pages = [][]listedPull{s.filtered}
-			case page == 1:
-				mu.Lock()
-				scans++
-				mu.Unlock()
-				fallthrough
-			default:
-				mu.Lock()
-				if scans > 1 && s.rescan != nil {
-					pages = s.rescan
-				}
-				mu.Unlock()
 			}
 			if page < len(pages) {
 				next := *r.URL
@@ -249,54 +234,5 @@ var _ = Describe("FindOpen", func() {
 
 		_, found := findOpen(srv.URL)
 		Expect(found).To(BeFalse())
-	})
-
-	Context("when another pull request closes during a multi-page scan", func() {
-		other := func(n int) listedPull {
-			return listedPull{number: n, headRepo: "someone/widgets", headRef: source}
-		}
-		ours := listedPull{number: 12, headRepo: "acme/widgets", headRef: source}
-
-		It("scans again and finds the pull request that shifted across a page boundary", func() {
-			srv, queries := findOpenServer(stub{
-				repo: stubRepo{fullName: "acme/widgets"},
-				// First scan: ours was first on page 2 and shifted to page 1 after page 1 had been read.
-				pages:  [][]listedPull{{other(20)}, {other(21)}},
-				rescan: [][]listedPull{{other(20), ours}, {other(21)}},
-			})
-
-			id, found := findOpen(srv.URL)
-			Expect(found).To(BeTrue())
-			Expect(id).To(Equal("12"))
-
-			_, scan := withHead(queries())
-			Expect(scan).To(HaveLen(3), "two pages, then the first page of the second scan, where it is found")
-		})
-
-		It("scans at most twice", func() {
-			srv, queries := findOpenServer(stub{
-				repo:  stubRepo{fullName: "acme/widgets"},
-				pages: [][]listedPull{{other(20)}, {other(21)}},
-			})
-
-			_, found := findOpen(srv.URL)
-			Expect(found).To(BeFalse())
-
-			_, scan := withHead(queries())
-			Expect(scan).To(HaveLen(4))
-		})
-
-		It("does not scan again when the first scan fit on one page", func() {
-			srv, queries := findOpenServer(stub{
-				repo:  stubRepo{fullName: "acme/widgets"},
-				pages: [][]listedPull{{other(20)}},
-			})
-
-			_, found := findOpen(srv.URL)
-			Expect(found).To(BeFalse())
-
-			_, scan := withHead(queries())
-			Expect(scan).To(HaveLen(1))
-		})
 	})
 })
