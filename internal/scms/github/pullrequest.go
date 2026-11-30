@@ -214,8 +214,10 @@ const pullRequestStateOpen = "open"
 //
 // To keep the common case cheap, FindOpen first lists with the owner:branch head filter and verifies the results. Only
 // when nothing verifies does it scan every open pull request on the target branch. Page-number pagination is not a
-// snapshot, so a pull request can shift across a page boundary and be skipped when another one closes mid-scan. A miss
-// is therefore confirmed with Get when the PullRequest already knows its ID.
+// snapshot, so a pull request can shift across a page boundary and be skipped when another one closes mid-scan. A
+// scan that spanned more than one page and found nothing is therefore repeated once. FindOpen deliberately does not
+// fall back to Get: a pull request the list endpoint hides while Get reports it open is a contradiction the
+// PullRequest controller surfaces as an error, not one to paper over here.
 //
 // The head repository is compared by ID against the base repository, not by name: GitHub redirects a renamed or
 // transferred repository but reports the new name in the payload, which would no longer equal the configured one.
@@ -234,7 +236,7 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 	}
 
 	// Narrow first. The result may be empty or hold another repository's pull request, so it is verified below.
-	narrowed, found, err := pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
+	narrowed, found, _, err := pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
 		Base:        pullRequest.Spec.TargetBranch,
 		Head:        fmt.Sprintf("%s:%s", owner, pullRequest.Spec.SourceBranch),
 		State:       pullRequestStateOpen,
@@ -247,51 +249,45 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 		return toFindOpenResult(narrowed), nil
 	}
 
-	scanned, found, err := pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
-		Base:        pullRequest.Spec.TargetBranch,
-		State:       pullRequestStateOpen,
-		ListOptions: github.ListOptions{PerPage: 100},
-	}, isOurs)
+	scan := func() (*github.PullRequest, bool, int, error) {
+		return pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
+			Base:        pullRequest.Spec.TargetBranch,
+			State:       pullRequestStateOpen,
+			ListOptions: github.ListOptions{PerPage: 100},
+		}, isOurs)
+	}
+	scanned, found, pages, err := scan()
 	if err != nil {
 		return scms.FindOpenResult{}, err
+	}
+	if !found && pages > 1 {
+		// Another pull request may have closed mid-scan and shifted ours across a page boundary. A miss here would
+		// send the PullRequest to merged-or-closed, so look once more.
+		scanned, found, _, err = scan()
+		if err != nil {
+			return scms.FindOpenResult{}, err
+		}
 	}
 	if found {
 		return toFindOpenResult(scanned), nil
 	}
-
-	// A pull request skipped by pagination drift is permanent damage downstream, so confirm the miss by ID.
-	prNumber, convErr := strconv.Atoi(pullRequest.Status.ID)
-	if convErr != nil {
-		return scms.FindOpenResult{}, nil
-	}
-	start := time.Now()
-	known, response, err := pr.client.PullRequests.Get(ctx, owner, name, prNumber)
-	if response != nil {
-		metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationGet, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
-	}
-	if err != nil {
-		if response != nil && response.StatusCode == http.StatusNotFound {
-			return scms.FindOpenResult{}, nil
-		}
-		return scms.FindOpenResult{}, fmt.Errorf("failed to confirm missing pull request %d: %w", prNumber, err)
-	}
-	if known != nil && known.GetState() == pullRequestStateOpen && known.GetBase().GetRef() == pullRequest.Spec.TargetBranch && isOurs(known) {
-		return toFindOpenResult(known), nil
-	}
 	return scms.FindOpenResult{}, nil
 }
 
-// listOpenMatching pages through the pull request list for opts and returns the first one for which match is true.
-func (pr *PullRequest) listOpenMatching(ctx context.Context, gitRepo *v1alpha1.GitRepository, opts *github.PullRequestListOptions, match func(*github.PullRequest) bool) (*github.PullRequest, bool, error) {
+// listOpenMatching pages through the pull request list for opts and returns the first one for which match is true,
+// along with the number of pages it requested.
+func (pr *PullRequest) listOpenMatching(ctx context.Context, gitRepo *v1alpha1.GitRepository, opts *github.PullRequestListOptions, match func(*github.PullRequest) bool) (*github.PullRequest, bool, int, error) {
 	logger := log.FromContext(ctx)
+	pages := 0
 	for {
+		pages++
 		start := time.Now()
 		pullRequests, response, err := pr.client.PullRequests.List(ctx, gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, opts)
 		if response != nil {
 			metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
 		}
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to list pull requests: %w", err)
+			return nil, false, pages, fmt.Errorf("failed to list pull requests: %w", err)
 		}
 		logger.Info("github rate limit",
 			"limit", response.Rate.Limit,
@@ -303,11 +299,11 @@ func (pr *PullRequest) listOpenMatching(ctx context.Context, gitRepo *v1alpha1.G
 
 		for _, candidate := range pullRequests {
 			if match(candidate) {
-				return candidate, true, nil
+				return candidate, true, pages, nil
 			}
 		}
 		if response.NextPage == 0 {
-			return nil, false, nil
+			return nil, false, pages, nil
 		}
 		opts.Page = response.NextPage
 	}

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -40,13 +39,14 @@ var _ = Describe("FindOpen", func() {
 		target = "environment/development"
 	)
 
-	// stub serves acme/widgets: the unfiltered pull list from pages, the list for requests carrying a head filter from
-	// filtered, and single pull requests from byNumber.
+	// stub serves acme/widgets: the unfiltered pull list from pages, and the list for requests carrying a head filter
+	// from filtered. When rescan is set, every unfiltered scan after the first is served from it instead of pages,
+	// which models another pull request closing mid-scan.
 	type stub struct {
 		repo     stubRepo
 		pages    [][]listedPull
+		rescan   [][]listedPull
 		filtered []listedPull
-		byNumber map[int]listedPull
 	}
 
 	pullJSON := func(s stub, p listedPull) map[string]any {
@@ -80,40 +80,39 @@ var _ = Describe("FindOpen", func() {
 		var (
 			mu      sync.Mutex
 			queries []url.Values
+			scans   int
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
 			w.Header().Set("Content-Type", "application/json")
 
 			const listPath = "/api/v3/repos/acme/widgets/pulls"
-			if number, ok := strings.CutPrefix(r.URL.Path, listPath+"/"); ok {
-				n, err := strconv.Atoi(number)
-				Expect(err).NotTo(HaveOccurred())
-				p, found := s.byNumber[n]
-				if !found {
-					w.WriteHeader(http.StatusNotFound)
-					_, err := w.Write([]byte(`{"message":"Not Found"}`))
-					Expect(err).NotTo(HaveOccurred())
-					return
-				}
-				Expect(json.NewEncoder(w).Encode(pullJSON(s, p))).To(Succeed())
-				return
-			}
-
 			Expect(r.URL.Path).To(Equal(listPath))
 			mu.Lock()
 			queries = append(queries, r.URL.Query())
 			mu.Unlock()
 
-			pages := s.pages
-			if r.URL.Query().Has("head") {
-				pages = [][]listedPull{s.filtered}
-			}
 			page := 1
 			if p := r.URL.Query().Get("page"); p != "" {
 				var err error
 				page, err = strconv.Atoi(p)
 				Expect(err).NotTo(HaveOccurred())
+			}
+			pages := s.pages
+			switch {
+			case r.URL.Query().Has("head"):
+				pages = [][]listedPull{s.filtered}
+			case page == 1:
+				mu.Lock()
+				scans++
+				mu.Unlock()
+				fallthrough
+			default:
+				mu.Lock()
+				if scans > 1 && s.rescan != nil {
+					pages = s.rescan
+				}
+				mu.Unlock()
 			}
 			if page < len(pages) {
 				next := *r.URL
@@ -138,7 +137,7 @@ var _ = Describe("FindOpen", func() {
 		}
 	}
 
-	findOpenByID := func(serverURL, statusID string) (string, bool) {
+	findOpen := func(serverURL string) (string, bool) {
 		GinkgoHelper()
 		gitRepo := labelListGitRepo("find-open-gr", "find-open-scm")
 		pr := newLabelListPullRequest(serverURL)
@@ -150,15 +149,9 @@ var _ = Describe("FindOpen", func() {
 				SourceBranch:        source,
 				TargetBranch:        target,
 			},
-			Status: v1alpha1.PullRequestStatus{ID: statusID},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		return res.ID, res.Found
-	}
-
-	findOpen := func(serverURL string) (string, bool) {
-		GinkgoHelper()
-		return findOpenByID(serverURL, "")
 	}
 
 	withHead := func(qs []url.Values) (with, without []url.Values) {
@@ -258,43 +251,52 @@ var _ = Describe("FindOpen", func() {
 		Expect(found).To(BeFalse())
 	})
 
-	Context("when the scan misses a pull request that moved across a page boundary", func() {
-		repo := stubRepo{fullName: "acme/widgets", id: 42}
+	Context("when another pull request closes during a multi-page scan", func() {
+		other := func(n int) listedPull {
+			return listedPull{number: n, headRepo: "someone/widgets", headRef: source}
+		}
+		ours := listedPull{number: 12, headRepo: "acme/widgets", headRef: source}
 
-		It("finds the open pull request by ID", func() {
-			ours := listedPull{number: 12, headRepo: "acme/widgets", headRepoID: 42, headRef: source}
-			srv, _ := findOpenServer(stub{
-				repo:     repo,
-				pages:    [][]listedPull{{{number: 20, headRepo: "someone/widgets", headRef: source}}},
-				byNumber: map[int]listedPull{12: ours},
+		It("scans again and finds the pull request that shifted across a page boundary", func() {
+			srv, queries := findOpenServer(stub{
+				repo: stubRepo{fullName: "acme/widgets"},
+				// First scan: ours was first on page 2 and shifted to page 1 after page 1 had been read.
+				pages:  [][]listedPull{{other(20)}, {other(21)}},
+				rescan: [][]listedPull{{other(20), ours}, {other(21)}},
 			})
 
-			id, found := findOpenByID(srv.URL, "12")
+			id, found := findOpen(srv.URL)
 			Expect(found).To(BeTrue())
 			Expect(id).To(Equal("12"))
+
+			_, scan := withHead(queries())
+			Expect(scan).To(HaveLen(3), "two pages, then the first page of the second scan, where it is found")
 		})
 
-		It("reports not found when the pull request with that ID is closed", func() {
-			closed := listedPull{number: 12, headRepo: "acme/widgets", headRepoID: 42, headRef: source, state: "closed"}
-			srv, _ := findOpenServer(stub{repo: repo, byNumber: map[int]listedPull{12: closed}})
+		It("scans at most twice", func() {
+			srv, queries := findOpenServer(stub{
+				repo:  stubRepo{fullName: "acme/widgets"},
+				pages: [][]listedPull{{other(20)}, {other(21)}},
+			})
 
-			_, found := findOpenByID(srv.URL, "12")
+			_, found := findOpen(srv.URL)
 			Expect(found).To(BeFalse())
+
+			_, scan := withHead(queries())
+			Expect(scan).To(HaveLen(4))
 		})
 
-		It("reports not found when the pull request with that ID is gone", func() {
-			srv, _ := findOpenServer(stub{repo: repo})
+		It("does not scan again when the first scan fit on one page", func() {
+			srv, queries := findOpenServer(stub{
+				repo:  stubRepo{fullName: "acme/widgets"},
+				pages: [][]listedPull{{other(20)}},
+			})
 
-			_, found := findOpenByID(srv.URL, "12")
+			_, found := findOpen(srv.URL)
 			Expect(found).To(BeFalse())
-		})
 
-		It("does not adopt a pull request with that ID from another repository", func() {
-			other := listedPull{number: 12, headRepo: "someone/widgets", headRepoID: 99, headRef: source}
-			srv, _ := findOpenServer(stub{repo: repo, byNumber: map[int]listedPull{12: other}})
-
-			_, found := findOpenByID(srv.URL, "12")
-			Expect(found).To(BeFalse())
+			_, scan := withHead(queries())
+			Expect(scan).To(HaveLen(1))
 		})
 	})
 })
