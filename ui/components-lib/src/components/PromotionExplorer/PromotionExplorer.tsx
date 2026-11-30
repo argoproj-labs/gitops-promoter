@@ -31,6 +31,9 @@ export interface PromotionExplorerProps {
   name?: string;
   namespace?: string;
   onBack?: () => void;
+  // Rendered in place of the strategy name heading at the top-left of the
+  // header. Hosts use this to put a strategy switcher where the name would be.
+  titleSlot?: React.ReactNode;
   initialSelection?: CellSelection | null;
   onSelectionChange?: (_selection: CellSelection | null) => void;
   initialSelectedEnvs?: string[];
@@ -49,6 +52,7 @@ const PromotionExplorer: React.FC<PromotionExplorerProps> = ({
   name: nameProp,
   namespace: namespaceProp,
   onBack,
+  titleSlot,
   fillViewport = false,
   initialSelection = null,
   onSelectionChange,
@@ -263,6 +267,8 @@ const PromotionExplorer: React.FC<PromotionExplorerProps> = ({
   if (envs.length === 0) {
     return (
       <div className={`hp-empty ${rootClass}`}>
+        {/* Keep the host's switcher reachable so users can leave an empty strategy. */}
+        {titleSlot}
         <h2 className="hp-empty__title">No promotion history yet</h2>
         <p className="hp-empty__body">
           This promotion strategy doesn't have any environments with history to show.
@@ -307,7 +313,7 @@ const PromotionExplorer: React.FC<PromotionExplorerProps> = ({
           </button>
         )}
         <div className="hp-header__title">
-          <h1>{name}</h1>
+          {titleSlot ?? <h1>{name}</h1>}
           <span className="hp-header__subtitle">Promotion flow · {namespace}</span>
         </div>
         <div className="hp-header__spacer" />

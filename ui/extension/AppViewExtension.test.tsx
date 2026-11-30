@@ -56,6 +56,7 @@ vi.mock('@components-lib/components/PromotionExplorer/PromotionExplorer', () => 
     return React.createElement(
       'div',
       { 'data-testid': 'explorer' },
+      props.titleSlot,
       React.createElement('button', {
         'data-testid': 'select',
         onClick: () => props.onSelectionChange?.({ rowId: 'abc123', branch: 'env/prod' }),

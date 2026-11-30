@@ -1,17 +1,8 @@
-.gp-controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
 // ArgoCD mounts the extension into `application-details__tree`, a
 // definite-height, scroll-capable flex child. We fill it with a flex column so
 // the explorer's `height: 100%` resolves natively — no viewport
-// measurement. The strategy controls take their natural height; the explorer
-// wrapper flexes to the remaining space.
+// measurement. The explorer wrapper flexes to fill it; the strategy selector
+// lives inside the explorer header (via `titleSlot`), not above it.
 .extension-container {
   display: flex;
   flex-direction: column;
@@ -27,7 +18,7 @@
 
 .strategy-dropdown-wrapper {
   display: flex;
-  justify-content: center;
+  min-width: 0;
 }
 
 .strategy-dropdown__option {
@@ -44,9 +35,12 @@
 }
 
 .strategy-dropdown__control {
-  width: 400px !important;
+  min-width: 220px !important;
+  max-width: 360px !important;
   border-radius: 4px !important;
-  min-height: 38px !important;
+  min-height: 30px !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
   background-color: white !important;
 
   &:hover {
@@ -85,7 +79,11 @@
 }
 
 .strategy-dropdown__value-container {
-  padding: 2px 8px !important;
+  padding: 0 8px !important;
+}
+
+.strategy-dropdown__indicator {
+  padding: 4px !important;
 }
 
 .strategy-dropdown__input {

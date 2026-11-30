@@ -241,36 +241,38 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
       : s.promotionStrategy.metadata.name,
   }));
 
+  const strategySelect =
+    strategies.length > 1 ? (
+      <div className="strategy-dropdown-wrapper">
+        <Select<SelectOption>
+          classNamePrefix="strategy-dropdown"
+          aria-label="PromotionStrategy"
+          options={options}
+          placeholder="Select a PromotionStrategy"
+          value={options.find((opt) => opt.value === selectedKey) || null}
+          menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
+          styles={{ menuPortal: (base) => ({ ...base, zIndex: 2000 }) }}
+          onChange={(option: SingleValue<SelectOption>) => {
+            const key = option ? option.value : '';
+            setSelectedKey(key);
+            setParam(key);
+            setSelectionInUrl(null);
+            setSelectedEnvsInUrl([]);
+            setStored(application.metadata.namespace, application.metadata.name, key);
+          }}
+        />
+      </div>
+    ) : undefined;
+
   return (
     <div className="extension-container">
-      {strategies.length > 1 && (
-        <div className="gp-controls">
-          <div className="strategy-dropdown-wrapper">
-            <Select<SelectOption>
-              classNamePrefix="strategy-dropdown"
-              options={options}
-              placeholder="Select a PromotionStrategy"
-              value={options.find((opt) => opt.value === selectedKey) || null}
-              menuPortalTarget={typeof document !== 'undefined' ? document.body : null}
-              styles={{ menuPortal: (base) => ({ ...base, zIndex: 2000 }) }}
-              onChange={(option: SingleValue<SelectOption>) => {
-                const key = option ? option.value : '';
-                setSelectedKey(key);
-                setParam(key);
-                setSelectionInUrl(null);
-                setSelectedEnvsInUrl([]);
-                setStored(application.metadata.namespace, application.metadata.name, key);
-              }}
-            />
-          </div>
-        </div>
-      )}
       {selected && (
         <div className="gp-explorer-wrapper">
           <PromotionExplorer
             key={selectedKey}
             strategy={selected.promotionStrategy}
             scmProvider={selected.scmProvider}
+            titleSlot={strategySelect}
             initialSelection={getSelectionFromUrl()}
             onSelectionChange={setSelectionInUrl}
             initialSelectedEnvs={getSelectedEnvsFromUrl()}
