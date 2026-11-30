@@ -253,6 +253,25 @@ func (p *validatedPipeline) expectTagSource(branch string, source promoterv1alph
 	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
+// expectFirstTagSource is expectTagSource for a tag the controller created, or moved for an environment
+// that follows the dry branch, the first time it reconciled the gate. No validation is written for such a
+// tag, so only status says what moved it. Should that first write of status fail, the controller finds the
+// tag where it is the next time, still without a status to compare it with, and reports no source for it.
+// Faults that are injected make some writes fail, and then either is accepted.
+func (p *validatedPipeline) expectFirstTagSource(branch string, source promoterv1alpha1.ValidatedTagSource) {
+	GinkgoHelper()
+	if !faultsInjected {
+		p.expectTagSource(branch, source)
+		return
+	}
+	Eventually(func(g Gomega) {
+		status := p.environmentStatus(g, branch)
+		g.Expect(status.Tag).NotTo(BeNil())
+		g.Expect(status.Tag.Name).To(Equal(validations.TagName(branch, "")))
+		g.Expect(status.Tag.Source).To(Or(Equal(source), BeEmpty()))
+	}, constants.EventuallyTimeout).Should(Succeed())
+}
+
 // remoteRef returns the commit a ref points at on the remote, "" when the ref does not exist.
 func (p *validatedPipeline) remoteRef(ref string) string {
 	GinkgoHelper()
@@ -349,16 +368,35 @@ func (p *validatedPipeline) protectTag(branch string) string {
 }
 
 // protectRef makes the git server refuse every push to a ref, and returns the hook that does, for the
-// spec to remove. Only the in-process git server lets a spec install one.
+// spec to remove. Only the in-process git server lets a spec install one. The hook keeps count of the
+// pushes it refuses: see refusedPushes.
 func (p *validatedPipeline) protectRef(ref, message string) string {
 	GinkgoHelper()
 	owner, name := scmTarget.repoOwnerName(p.gitRepo)
 	hooks := filepath.Join(gitStoragePath, owner, name, "hooks")
 	Expect(hooks).To(BeADirectory())
 	hook := filepath.Join(hooks, "update")
-	script := "#!/bin/sh\nif [ \"$1\" = \"" + ref + "\" ]; then echo '" + message + "' >&2; exit 1; fi\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"" + ref + "\" ]; then echo refused >> \"" + refusedPushesFile(hook) + "\"; echo '" + message + "' >&2; exit 1; fi\n"
 	Expect(os.WriteFile(hook, []byte(script), 0o755)).To(Succeed())
 	return hook
+}
+
+// refusedPushesFile is where a hook installed by protectRef writes a line for every push it refuses.
+func refusedPushesFile(hook string) string {
+	return hook + ".refused"
+}
+
+// refusedPushes returns how many pushes a hook installed by protectRef has refused. Each is one attempt
+// of the controller to push the ref: nothing a reconcile reports says that it tried again, when what it
+// reports is the same as before.
+func refusedPushes(hook string) int {
+	GinkgoHelper()
+	refused, err := os.ReadFile(refusedPushesFile(hook))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	Expect(err).NotTo(HaveOccurred())
+	return strings.Count(string(refused), "\n")
 }
 
 // handMoveRecords returns the records the controller wrote of an environment's tag being moved by hand
@@ -382,6 +420,17 @@ func (p *validatedPipeline) expectHandMoveRecorded(branch, drySha string) {
 		records := p.handMoveRecords(branch, drySha)
 		g.Expect(records).NotTo(BeEmpty())
 		g.Expect(records[len(records)-1].By).To(Equal("ValidatedCommitStatus/" + p.gate.Name))
+	}, constants.EventuallyTimeout).Should(Succeed())
+}
+
+// expectNotesApplied waits for the controller to have applied the validation notes up to their newest
+// commit, whoever wrote it.
+func (p *validatedPipeline) expectNotesApplied() {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		var gate promoterv1alpha1.ValidatedCommitStatus
+		g.Expect(k8sClient.Get(p.ctx, client.ObjectKeyFromObject(p.gate), &gate)).To(Succeed())
+		g.Expect(gate.Status.ValidationsCursor).To(Equal(p.remoteRef(git.PromoterValidationsNotesRef)))
 	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
@@ -414,9 +463,9 @@ func (p *validatedPipeline) setEnvironments(environments ...promoterv1alpha1.Val
 }
 
 // rewriteNotes replaces the newest commit of the validation notes with another that records the same
-// validations, the way pruning or repairing the notes does, and returns the new commit. The commit the
-// controller had applied the notes up to is then no longer part of their history.
-func (p *validatedPipeline) rewriteNotes() string {
+// validations, the way pruning or repairing the notes does. A controller that had applied the notes up
+// to the commit that is replaced no longer finds it in their history: see expectNotesApplied.
+func (p *validatedPipeline) rewriteNotes() {
 	GinkgoHelper()
 	ref := git.PromoterValidationsNotesRef
 	p.git("fetch", "origin", "+"+ref+":"+ref)
@@ -431,7 +480,6 @@ func (p *validatedPipeline) rewriteNotes() string {
 	rewritten := strings.TrimSpace(p.git(args...))
 	Expect(rewritten).NotTo(Equal(commits[0]))
 	p.git("push", "--force", "origin", rewritten+":"+ref)
-	return rewritten
 }
 
 // setAutoMerge changes whether an environment's promotion pull request merges by itself.
@@ -596,11 +644,11 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 
 			By("Starting every tag at what is live, and moving the root environment's on to the head of the dry branch")
 			p.expectTag(testBranchDevelopment, first)
-			p.expectTagSource(testBranchDevelopment, promoterv1alpha1.ValidatedTagSourceAutomatic)
+			p.expectFirstTagSource(testBranchDevelopment, promoterv1alpha1.ValidatedTagSourceAutomatic)
 			p.expectTag(testBranchStaging, live)
-			p.expectTagSource(testBranchStaging, promoterv1alpha1.ValidatedTagSourceSeeded)
+			p.expectFirstTagSource(testBranchStaging, promoterv1alpha1.ValidatedTagSourceSeeded)
 			p.expectTag(testBranchProduction, live)
-			p.expectTagSource(testBranchProduction, promoterv1alpha1.ValidatedTagSourceSeeded)
+			p.expectFirstTagSource(testBranchProduction, promoterv1alpha1.ValidatedTagSourceSeeded)
 			Eventually(func(g Gomega) {
 				var gate promoterv1alpha1.ValidatedCommitStatus
 				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(p.gate), &gate)).To(Succeed())
@@ -702,7 +750,7 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 			p.expectLive(testBranchProduction, head)
 
 			By("Reporting how each tag came to be")
-			p.expectTagSource(testBranchDevelopment, promoterv1alpha1.ValidatedTagSourceSeeded)
+			p.expectFirstTagSource(testBranchDevelopment, promoterv1alpha1.ValidatedTagSourceSeeded)
 			p.expectTagSource(testBranchStaging, promoterv1alpha1.ValidatedTagSourceAutomatic)
 			p.expectTagSource(testBranchProduction, promoterv1alpha1.ValidatedTagSourceAutomatic)
 		})
@@ -998,9 +1046,9 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 			By("Starting the tags at what is live in each environment")
 			p.expectTag(testBranchDevelopment, first)
 			p.expectTag(testBranchStaging, live)
-			p.expectTagSource(testBranchStaging, promoterv1alpha1.ValidatedTagSourceSeeded)
+			p.expectFirstTagSource(testBranchStaging, promoterv1alpha1.ValidatedTagSourceSeeded)
 			p.expectTag(testBranchProduction, live)
-			p.expectTagSource(testBranchProduction, promoterv1alpha1.ValidatedTagSourceSeeded)
+			p.expectFirstTagSource(testBranchProduction, promoterv1alpha1.ValidatedTagSourceSeeded)
 
 			By("Promoting with the old gate and hydrators that still read the dry branch")
 			for _, proposed := range []string{testBranchDevelopmentNext, testBranchStagingNext, testBranchProductionNext} {
@@ -1441,8 +1489,15 @@ var _ = Describe("ValidatedCommitStatus Controller: validations made by people",
 			Eventually(refused, constants.EventuallyTimeout).Should(Succeed())
 
 			By("Trying again on the next reconcile, rather than taking the tag for one that waits for a validation")
+			attempts := refusedPushes(hook)
+			Expect(attempts).To(BeNumerically(">", 0))
 			enqueueValidatedCommitStatus(p.gate.Namespace, p.gate.Name)
-			Consistently(refused, 5*time.Second, 500*time.Millisecond).Should(Succeed())
+			Eventually(func() int {
+				return refusedPushes(hook)
+			}, constants.EventuallyTimeout).Should(BeNumerically(">", attempts), "the controller pushes the tag again")
+			// The report is waited for, not asked for at every look: a reconcile that fails on something
+			// else, as one does when the API server refuses a write, reports that until the next one.
+			Eventually(refused, constants.EventuallyTimeout).Should(Succeed())
 			Expect(p.tag(testBranchDevelopment)).To(BeEmpty())
 
 			By("Lifting the protection")
@@ -1523,6 +1578,15 @@ var _ = Describe("ValidatedCommitStatus Controller: validations made by people",
 			live := p.dryParent(first)
 			p.expectTag(testBranchProduction, live)
 
+			By("Letting the controller validate for staging what development runs, which it does once for a new gate")
+			// It writes that to the notes as soon as it sees development succeed. Written after the notes
+			// are rewritten, it would be a commit on top of the one this spec waits for.
+			Eventually(func(g Gomega) {
+				validated := p.environmentStatus(g, testBranchStaging).AutomaticValidation
+				g.Expect(validated).NotTo(BeNil())
+				g.Expect(validated.Sha).To(Equal(live))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
 			By("Validating for production the commit it runs, and then the newer one")
 			p.validateByHand(testBranchProduction, live, "as it is")
 			p.validateByHand(testBranchProduction, first, "go")
@@ -1535,13 +1599,12 @@ var _ = Describe("ValidatedCommitStatus Controller: validations made by people",
 			p.expectHandMoveRecorded(testBranchProduction, live)
 
 			By("Rewriting the notes, so that the controller cannot tell how far it had applied them")
-			rewritten := p.rewriteNotes()
+			// The commit that is replaced has to be the one the controller has applied the notes up to. It
+			// gets there one reconcile after it wrote the record of the move.
+			p.expectNotesApplied()
+			p.rewriteNotes()
 			enqueueValidatedCommitStatus(p.gate.Namespace, p.gate.Name)
-			Eventually(func(g Gomega) {
-				var gate promoterv1alpha1.ValidatedCommitStatus
-				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(p.gate), &gate)).To(Succeed())
-				g.Expect(gate.Status.ValidationsCursor).To(Equal(rewritten))
-			}, constants.EventuallyTimeout).Should(Succeed())
+			p.expectNotesApplied()
 
 			By("Not applying the validation of the newer commit again: it is older than the move by hand")
 			Consistently(func(g Gomega) {
