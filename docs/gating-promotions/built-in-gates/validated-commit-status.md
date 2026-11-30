@@ -436,7 +436,7 @@ status:
 
 | Field | Meaning |
 | --- | --- |
-| `tag.source` | What last moved the tag. `Seeded`: the controller created it. `External`: it was moved by hand. |
+| `tag.source` | What last moved the tag. `Seeded`: the controller created it. `External`: it was moved by hand. Empty for a tag the controller found where it is when it [had no status](#when-the-gates-status-is-lost) to compare it with, and that no line in the notes accounts for. |
 | `upstreamCleared` | What is ready to validate for a `Manual` environment. For an environment with no upstream environments it is the head of the dry branch. |
 | `automaticValidation` | The newest commit the controller validated for the environment on its own. It validates again once `upstreamCleared` is a commit that one does not contain. Not set for a `Manual` environment. |
 | `held` | An automatic validation that has not been applied. `Pinned`: its commit does not contain the commit the tag is on. `Busy`: the environment advances `WhenIdle` and is not idle. |
