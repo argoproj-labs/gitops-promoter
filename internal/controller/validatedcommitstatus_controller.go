@@ -68,7 +68,9 @@ const (
 	validatedPollInterval = 15 * time.Second
 
 	// validatedNudgeWindow is how long after a tag moved the nudging goes on. A hydrator that has not
-	// caught up by then is slow, broken, or not reading the tag; the usual requeue takes over.
+	// caught up by then is slow, broken, or not reading the tag; the usual requeue takes over. For a
+	// tag the controller has no move on record for, it is how long after the gate was created: see
+	// nudgeFrom.
 	validatedNudgeWindow = 5 * time.Minute
 
 	// validatedLostCursorWalk bounds how many commits of the validation notes are searched for the
@@ -1689,7 +1691,7 @@ func (run *validatedRun) nudge(ctx context.Context) time.Duration {
 	var wait time.Duration
 	for _, env := range run.envs {
 		tag := env.next.Tag
-		if tag == nil || tag.Sha == "" || tag.MovedAt == nil || run.now.Sub(tag.MovedAt.Time) > validatedNudgeWindow {
+		if tag == nil || tag.Sha == "" || run.now.Sub(run.nudgeFrom(tag)) > validatedNudgeWindow {
 			continue
 		}
 		if getEffectiveHydratedDrySha(env.observed) == tag.Sha {
@@ -1705,6 +1707,21 @@ func (run *validatedRun) nudge(ctx context.Context) time.Duration {
 		run.r.EnqueueCTP(key.Namespace, key.Name)
 	}
 	return wait
+}
+
+// nudgeFrom returns the moment from which the hydrator of a tag's environment is given the nudge window
+// to catch up with the tag: when the tag moved.
+//
+// The controller has no such moment for a tag it found where it is, and it finds every tag when it has
+// no status. That is a gate that was created again, and it is also a new gate whose first status could
+// not be written: that one moved the tags itself a moment ago, and with nothing to go by would not nudge
+// for them at all. For a tag like that the moment is when the gate was created, so that a tag which was
+// found is nudged for only while the gate is new.
+func (run *validatedRun) nudgeFrom(tag *promoterv1alpha1.ValidatedCommitStatusTagStatus) time.Time {
+	if tag.MovedAt != nil {
+		return tag.MovedAt.Time
+	}
+	return run.vcs.CreationTimestamp.Time
 }
 
 // shouldNudge reports whether the ChangeTransferPolicy was last nudged at least an interval ago, and

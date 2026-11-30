@@ -889,6 +889,33 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 		})
 	})
 
+	Context("When a gate has no record of when the tags it finds were moved", func() {
+		It("nudges for them while it is new, so that a hydration that changed nothing is seen", func() {
+			p := newValidatedPipeline(ctx, "validated-found-no-op")
+			p.create()
+			first := p.dryHead()
+			live := p.dryParent(first)
+			p.expectTag(testBranchDevelopment, first)
+			p.expectTag(testBranchStaging, live)
+
+			By("Creating the gate again: it finds development's tag, and nothing says when that was moved")
+			// A new gate is in the same place when the write of its first status fails.
+			p.recreateGate()
+			Eventually(func(g Gomega) {
+				status := p.environmentStatus(g, testBranchDevelopment)
+				g.Expect(status.Tag).NotTo(BeNil())
+				g.Expect(status.Tag.Sha).To(Equal(first))
+				g.Expect(status.Tag.MovedAt).To(BeNil())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Hydrating development from its tag without a new hydrated commit: only the hydrator note moves")
+			// No webhook announces a note, and nothing else reconciles the ChangeTransferPolicy. The gate
+			// has to nudge it for the note to be read before the next requeue.
+			Expect(addNoteToEnvironment(ctx, p.gitPath, testBranchDevelopmentNext, first)).To(Succeed())
+			p.expectTag(testBranchStaging, first)
+		})
+	})
+
 	Context("When a second ValidatedCommitStatus references the same PromotionStrategy", func() {
 		It("leaves the tags to the one the PromotionStrategy uses", func() {
 			p := newValidatedPipeline(ctx, "validated-two-gates")
@@ -1887,6 +1914,58 @@ var _ = Describe("ValidatedCommitStatus rules", func() {
 		By("Forgetting a ChangeTransferPolicy that has not been nudged for longer than nudging goes on")
 		Expect(reconciler.shouldNudge(other, start.Add(time.Hour), 15*time.Second)).To(BeTrue())
 		Expect(reconciler.lastNudges).To(HaveLen(1))
+	})
+
+	It("nudges for a tag that moved lately, and for a tag it found only while the gate is new", func() {
+		now := metav1.Now()
+		ago := func(d time.Duration) *metav1.Time {
+			at := metav1.NewTime(now.Add(-d))
+			return &at
+		}
+		// nudge runs the nudging for one environment whose hydrator has not caught up with its tag, and
+		// returns how many nudges there were and how soon the gate would look again.
+		nudge := func(gateCreated, tagMoved *metav1.Time) (int, time.Duration) {
+			gate := &promoterv1alpha1.ValidatedCommitStatus{ObjectMeta: metav1.ObjectMeta{
+				Name: "gate", Namespace: "default", CreationTimestamp: *gateCreated,
+			}}
+			strategy := &promoterv1alpha1.PromotionStrategy{ObjectMeta: metav1.ObjectMeta{Name: "strategy", Namespace: "default"}}
+			strategy.Spec.OrderCommitStatusRef = promoterv1alpha1.OrderCommitStatusRef{
+				Group: promoterv1alpha1.GroupVersion.Group,
+				Kind:  promoterv1alpha1.ValidatedOrderCommitStatusKind,
+				Name:  gate.Name,
+			}
+			env := &validatedEnvironment{branch: testBranchStaging, tagName: "environment/staging-tag"}
+			env.observed.Proposed.Dry.Sha = shaOne
+			env.next.Tag = &promoterv1alpha1.ValidatedCommitStatusTagStatus{Name: env.tagName, Sha: shaTwo, MovedAt: tagMoved}
+
+			nudges := 0
+			run := &validatedRun{
+				r:    &ValidatedCommitStatusReconciler{EnqueueCTP: func(_, _ string) { nudges++ }},
+				vcs:  gate,
+				ps:   strategy,
+				now:  now,
+				envs: []*validatedEnvironment{env},
+			}
+			return nudges, run.nudge(context.Background())
+		}
+		longAgo := ago(time.Hour)
+
+		nudges, again := nudge(longAgo, ago(time.Minute))
+		Expect(nudges).To(Equal(1))
+		Expect(again).To(Equal(validatedPollInterval))
+
+		nudges, again = nudge(longAgo, ago(validatedNudgeWindow+time.Second))
+		Expect(nudges).To(BeZero(), "a hydrator that has not caught up by now is left to the usual requeue")
+		Expect(again).To(BeZero())
+
+		By("Going by when the gate was created for a tag it found, which is every tag when it has no status")
+		nudges, again = nudge(ago(time.Minute), nil)
+		Expect(nudges).To(Equal(1), "a new gate whose first status could not be written moved the tag itself, a moment ago")
+		Expect(again).To(Equal(validatedPollInterval))
+
+		nudges, again = nudge(longAgo, nil)
+		Expect(nudges).To(BeZero())
+		Expect(again).To(BeZero())
 	})
 
 	Describe("whether to work out where a tag would be seeded", func() {
