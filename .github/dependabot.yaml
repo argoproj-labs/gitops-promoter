@@ -11,6 +11,11 @@ updates:
   # See renovate.json5 for configuration.
   - package-ecosystem: "gomod"
     directory: "/"
+    # Produces `chore(deps): ...` so the release notes file these under "Dependency updates"
+    # (see changelog.groups in .goreleaser.yaml). Without this, Dependabot copies `ci:` from history.
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     schedule:
       interval: "daily"
     open-pull-requests-limit: 10
@@ -58,6 +63,11 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    # Produces `chore(deps): ...` so the release notes file these under "Dependency updates"
+    # (see changelog.groups in .goreleaser.yaml). Without this, Dependabot copies `ci:` from history.
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     schedule:
       interval: "weekly"
       day: "monday"
