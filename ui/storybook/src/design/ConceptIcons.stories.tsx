@@ -4,6 +4,8 @@ import { CommitBlock } from '@lib/components/PromotionExplorer/CommitBlock';
 import {
   CANDIDATES,
   FAMILIES,
+  MERGE_FAMILIES,
+  PrLinkIcon as GoGitMerge,
   type Candidate,
   type Concept,
   type Family,
@@ -112,7 +114,13 @@ const FamilyInContext: React.FC<{ f: Family }> = ({ f }) => (
       {(
         [
           ['active', 'cell cell--live', 'cell__pill cell__pill--live', 'LIVE', f.active],
-          ['proposed', 'cell cell--in-flight', 'cell__pill cell__pill--in-flight', 'PROPOSED', f.proposed],
+          [
+            'proposed',
+            'cell cell--in-flight',
+            'cell__pill cell__pill--in-flight',
+            'PROPOSED',
+            f.proposed,
+          ],
         ] as const
       ).map(([key, cellCls, pillCls, text, Icon]) => (
         <div key={key} className={cellCls} style={{ width: 200, cursor: 'default' }}>
@@ -125,6 +133,12 @@ const FamilyInContext: React.FC<{ f: Family }> = ({ f }) => (
                 <Icon style={{ fontSize: 9 }} />
                 9f8e7d6
               </span>
+              {key === 'proposed' && (
+                <span className="cell__pr">
+                  <GoGitMerge aria-hidden="true" />
+                  #42
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -173,11 +187,25 @@ export const Families: StoryObj = {
   render: () => (
     <div style={page}>
       <p style={{ fontSize: 12, color: MUTED, margin: '0 0 16px' }}>
-        Commit column (11px) · live and proposed cells (9px pill and SHA) · drawer header and
-        checks labels (~11-14px). Markup copied from the explorer; not wired into the real
-        components yet.
+        Commit column (11px) · live and proposed cells (9px pill and SHA) · drawer header and checks
+        labels (~11-14px). Markup copied from the explorer; not wired into the real components yet.
       </p>
       {FAMILIES.map((f) => (
+        <FamilyInContext key={f.id} f={f} />
+      ))}
+    </div>
+  ),
+};
+
+export const MergedUnmerged: StoryObj = {
+  name: 'Merged / unmerged',
+  render: () => (
+    <div style={page}>
+      <p style={{ fontSize: 12, color: MUTED, margin: '0 0 16px' }}>
+        Active = merged, proposed = unmerged. DRY stays the empty droplet. The proposed cell keeps
+        today&apos;s PR chip (GoGitMerge #42) to show the overlap.
+      </p>
+      {MERGE_FAMILIES.map((f) => (
         <FamilyInContext key={f.id} f={f} />
       ))}
     </div>
