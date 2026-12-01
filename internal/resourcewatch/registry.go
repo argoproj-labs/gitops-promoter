@@ -64,6 +64,9 @@ const (
 const (
 	defaultSyncTimeout = 10 * time.Second
 	defaultIdleTimeout = 5 * time.Minute
+	// defaultStaleAfter is twice client-go's maximum reflector backoff (30s): a watch that is still failing
+	// reports an error at least that often.
+	defaultStaleAfter = time.Minute
 	defaultBufferSize  = 1024
 )
 
@@ -81,8 +84,9 @@ func (k Key) String() string {
 	return k.GVK.String() + " in namespace " + k.Namespace
 }
 
-// WatchError reports that a watch could not sync: the API server refused the list (typically RBAC) or the sync
-// timed out. The watch keeps retrying with backoff, so the error clears once the cause is fixed.
+// WatchError reports that a watch cannot be trusted: it could not sync because the API server refused the list
+// (typically RBAC) or the sync timed out, or it synced earlier and is now failing to reconnect, so its data may be
+// stale. The watch keeps retrying with backoff, so the error clears once the cause is fixed.
 type WatchError struct {
 	Err error
 	Key Key
@@ -123,6 +127,10 @@ type Options struct {
 	// IdleTimeout is how long a watch nothing uses keeps running before it is stopped, so a gate that is
 	// recreated or briefly changes kind does not restart it. Default 5m.
 	IdleTimeout time.Duration
+	// StaleAfter is how long after its last error a synced watch is still reported as failing. A watch that
+	// lost access (for example a deleted RoleBinding) keeps serving its last data, so Acquire returns a
+	// WatchError rather than a reader that silently never changes. Default 1m.
+	StaleAfter time.Duration
 	// BufferSize is the size of the event channel. Default 1024.
 	BufferSize int
 }
@@ -150,20 +158,23 @@ type watch struct {
 	refs      int
 	idleSince time.Time
 
-	errMu   sync.Mutex
-	lastErr error
+	errMu     sync.Mutex
+	lastErr   error
+	lastErrAt time.Time
 }
 
 func (w *watch) setErr(err error) {
 	w.errMu.Lock()
 	defer w.errMu.Unlock()
 	w.lastErr = err
+	w.lastErrAt = time.Now()
 }
 
-func (w *watch) err() error {
+// err returns the last watch error and when it was reported.
+func (w *watch) err() (error, time.Time) { //nolint:revive // the error is the primary result
 	w.errMu.Lock()
 	defer w.errMu.Unlock()
-	return w.lastErr
+	return w.lastErr, w.lastErrAt
 }
 
 // New returns a Registry whose watches run until ctx is cancelled. It starts a goroutine that stops idle
@@ -180,6 +191,9 @@ func New(ctx context.Context, opts Options) (*Registry, error) {
 	}
 	if opts.IdleTimeout <= 0 {
 		opts.IdleTimeout = defaultIdleTimeout
+	}
+	if opts.StaleAfter <= 0 {
+		opts.StaleAfter = defaultStaleAfter
 	}
 	if opts.BufferSize <= 0 {
 		opts.BufferSize = defaultBufferSize
@@ -380,10 +394,14 @@ func (r *Registry) emit(ctx context.Context, obj any) {
 	}
 }
 
-// waitForSync waits until w has synced, its watch reported an error, or SyncTimeout passed.
+// waitForSync waits until w has synced, its watch reported an error, or SyncTimeout passed. A watch that synced
+// earlier but reported an error within StaleAfter is failing to reconnect and is reported as such.
 func (r *Registry) waitForSync(ctx context.Context, w *watch) error {
 	select {
 	case <-w.synced:
+		if err, at := w.err(); err != nil && time.Since(at) < r.opts.StaleAfter {
+			return &WatchError{Key: w.key, Err: fmt.Errorf("the watch is failing and its data may be stale: %w", err)}
+		}
 		return nil
 	default:
 	}
@@ -398,14 +416,14 @@ func (r *Registry) waitForSync(ctx context.Context, w *watch) error {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for the watch on %s: %w", w.key, ctx.Err())
 		case <-timeout.C:
-			if err := w.err(); err != nil {
+			if err, _ := w.err(); err != nil {
 				return &WatchError{Key: w.key, Err: err}
 			}
 			return &WatchError{Key: w.key, Err: fmt.Errorf("the watch did not sync within %s", r.opts.SyncTimeout)}
 		case <-poll.C:
 			// An error before the first sync is final for this attempt: the reflector backs off before retrying,
 			// so waiting longer only blocks the caller.
-			if err := w.err(); err != nil {
+			if err, _ := w.err(); err != nil {
 				return &WatchError{Key: w.key, Err: err}
 			}
 		}

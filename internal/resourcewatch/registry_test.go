@@ -147,6 +147,13 @@ var _ = Describe("Registry", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(listNames(reader, nsA)).To(ConsistOf("owned-a"))
+		// A list object reused across calls must not accumulate items (controller-runtime #3194).
+		reused := &unstructured.UnstructuredList{}
+		reused.SetGroupVersionKind(configMapGVK.GroupVersion().WithKind("ConfigMapList"))
+		for range 3 {
+			Expect(reader.List(ctx, reused, client.InNamespace(nsA))).To(Succeed())
+			Expect(reused.Items).To(HaveLen(1))
+		}
 		Expect(h.registry.Active()).To(ConsistOf(resourcewatch.Key{GVK: configMapGVK, Namespace: nsA}))
 
 		// Events follow the same filter: the labeled object in nsA, nothing from nsB or the unlabeled one.
