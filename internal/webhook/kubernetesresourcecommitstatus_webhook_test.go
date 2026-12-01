@@ -26,7 +26,9 @@ import (
 	. "github.com/onsi/gomega"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -164,14 +166,14 @@ spec:
 		expectDenied(err, "spec.template", "template is missing kind")
 	})
 
-	It("rejects a kind the controller is not configured to create", func() {
-		err := create(newGate("unconfigured", "{apiVersion: apps/v1, kind: Deployment, spec: {}}", "true"))
-		expectDenied(err, "spec.template.kind", "not listed in ControllerConfiguration")
+	It("rejects a cluster-scoped kind", func() {
+		err := create(newGate("cluster-scoped", "{apiVersion: v1, kind: Namespace}", "true"))
+		expectDenied(err, "spec.template.kind", "is cluster-scoped; gates can only create namespaced kinds")
 	})
 
 	It("rejects a kind the cluster does not serve", func() {
 		err := create(newGate("unserved", "{apiVersion: example.com/v1, kind: Widget, spec: {}}", "true"))
-		expectDenied(err, "spec.template.kind", "the cluster does not serve this kind")
+		expectDenied(err, "spec.template.kind", "the cluster does not serve kind")
 	})
 
 	It("rejects a phase expression that does not compile or returns the wrong type", func() {
@@ -211,16 +213,17 @@ status: {}
 		gate := newGate("updated", jobTemplate(""), jobPhase)
 		Expect(create(gate)).To(Succeed())
 
-		// Simulate the kind disappearing from the controller's configuration after the gate was created.
-		delete(validator.Configured, jobGVK)
-		defer func() { validator.Configured[jobGVK] = struct{}{} }()
+		// Simulate the kind's API disappearing from the cluster after the gate was created.
+		served := validator.Mapper
+		validator.Mapper = unservedKindMapper{RESTMapper: served, unserved: jobGVK.GroupKind()}
+		defer func() { validator.Mapper = served }()
 
 		gate.Labels = map[string]string{"team": "a"}
 		Expect(k8sClient.Update(ctx, gate)).To(Succeed(), "metadata-only update is not validated")
 
 		gate.Spec.Key = "smoke-2"
 		err := k8sClient.Update(ctx, gate)
-		expectDenied(err, "spec.template.kind", "not listed in ControllerConfiguration")
+		expectDenied(err, "spec.template.kind", "the cluster does not serve kind")
 	})
 
 	It("rejects an update that introduces a type error", func() {
@@ -360,3 +363,16 @@ var _ = Describe("KubernetesResourceCommitStatus validating webhook with the doc
 		})
 	}
 })
+
+// unservedKindMapper answers like the wrapped mapper, except that one kind is not served.
+type unservedKindMapper struct {
+	meta.RESTMapper
+	unserved schema.GroupKind
+}
+
+func (m unservedKindMapper) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	if gk == m.unserved {
+		return nil, &meta.NoKindMatchError{GroupKind: gk, SearchedVersions: versions}
+	}
+	return m.RESTMapper.RESTMapping(gk, versions...) //nolint:wrapcheck // test double
+}

@@ -340,26 +340,26 @@ type ScheduledCommitStatusConfiguration struct {
 
 // KubernetesResourceCommitStatusConfiguration defines the configuration for the KubernetesResourceCommitStatus controller.
 //
-// Besides the WorkQueue, it lists the resource kinds (group/version/kind) that KubernetesResourceCommitStatus
-// gates may instantiate. The controller watches every listed kind and needs RBAC on it (get, list, watch,
-// create, patch, delete).
+// Gates may create any namespaced kind the controller's ServiceAccount is allowed to manage in the gate's
+// namespace (get, list, watch, create, patch, delete); RBAC is the only allowlist. The controller starts a watch
+// for a kind in a namespace when the first gate there needs it and stops it when none does.
 type KubernetesResourceCommitStatusConfiguration struct {
 	// WorkQueue contains the work queue configuration for the KubernetesResourceCommitStatus controller.
 	// This includes requeue duration, maximum concurrent reconciles, and rate limiter settings.
 	// +required
 	WorkQueue WorkQueue `json:"workQueue"`
 
-	// Resources lists the namespaced resource kinds that KubernetesResourceCommitStatus gates may create.
-	// Each entry produces one informer on the kind.
-	// Changing this list requires a controller restart; the ControllerConfiguration controller shuts the
-	// process down when it detects a change, like spec.instanceID.
+	// Watches tunes how the controller watches the resources gates create, per kind. A kind that is not listed
+	// is watched per namespace, which needs list and watch only in the namespaces that have gates. List a kind
+	// with scope Cluster to use one cluster-wide watch for it instead, which needs cluster-wide list and watch
+	// and saves watch connections when the kind is used in many namespaces.
+	// Changes apply to each gate on its next reconcile; no restart is needed.
 	// +optional
 	// +listType=map
 	// +listMapKey=group
-	// +listMapKey=version
 	// +listMapKey=kind
 	// +kubebuilder:validation:MaxItems=50
-	Resources []ResourceGroupVersionKind `json:"resources,omitempty"`
+	Watches []KubernetesResourceWatch `json:"watches,omitempty"`
 
 	// NamespaceMetadata enables or disables reading the Namespace for the NamespaceMetadata expression variable
 	// (the labels and annotations of the gate's namespace). When Disabled, NamespaceMetadata is empty.
@@ -368,20 +368,24 @@ type KubernetesResourceCommitStatusConfiguration struct {
 	NamespaceMetadata FeatureMode `json:"namespaceMetadata,omitempty"`
 }
 
-// ResourceGroupVersionKind identifies an API kind installed in the cluster.
-type ResourceGroupVersionKind struct {
+// KubernetesResourceWatchScope is how widely the controller watches a kind that gates create.
+// +kubebuilder:validation:Enum=Namespace;Cluster
+type KubernetesResourceWatchScope string
+
+const (
+	// KubernetesResourceWatchScopeNamespace runs one watch per namespace that has a gate creating the kind.
+	KubernetesResourceWatchScopeNamespace KubernetesResourceWatchScope = "Namespace"
+	// KubernetesResourceWatchScopeCluster runs one cluster-wide watch for the kind.
+	KubernetesResourceWatchScopeCluster KubernetesResourceWatchScope = "Cluster"
+)
+
+// KubernetesResourceWatch sets the watch scope for one kind, in every version.
+type KubernetesResourceWatch struct {
 	// Group is the API group. Use the empty string for the core group (for example core/v1 ConfigMap).
 	// +required
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$`
 	Group string `json:"group"`
-
-	// Version is the API version, for example v1 or v1alpha1.
-	// +required
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]+$`
-	Version string `json:"version"`
 
 	// Kind is the API kind, for example Job.
 	// +required
@@ -389,6 +393,11 @@ type ResourceGroupVersionKind struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*$`
 	Kind string `json:"kind"`
+
+	// Scope is Namespace (one watch per namespace with gates, the default for unlisted kinds) or Cluster (one
+	// cluster-wide watch).
+	// +required
+	Scope KubernetesResourceWatchScope `json:"scope"`
 }
 
 // RestoreActiveCommitConfiguration defines the configuration for the RestoreActiveCommit controller.

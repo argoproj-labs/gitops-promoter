@@ -95,8 +95,8 @@ var _ = Describe("Setup", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 		check, err := Setup(ctx, mgr, server, opts, namespace, &KubernetesResourceCommitStatusValidator{
-			Compiler:   validator.Compiler,
-			Configured: validator.Configured,
+			Compiler: validator.Compiler,
+			Mapper:   validator.Mapper,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		readyz := &healthz.Handler{Checks: map[string]healthz.Checker{"webhook": check}}

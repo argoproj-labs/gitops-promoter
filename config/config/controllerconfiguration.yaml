@@ -256,9 +256,10 @@ spec:
               fastDelay: "1s"
               slowDelay: "5m"
               maxFastAttempts: 3
-    # Resource kinds KubernetesResourceCommitStatus gates may create. The controller needs RBAC on each
-    # listed kind. Changing this list restarts the controller.
-    resources: []
+    # Per-kind watch tuning. A kind that is not listed is watched per namespace, which needs list and watch
+    # only in the namespaces that have gates. List a kind with scope Cluster to use one cluster-wide watch,
+    # for example: [{group: batch, kind: Job, scope: Cluster}]. Changes apply without a restart.
+    watches: []
   restoreActiveCommit:
     workQueue:
       maxConcurrentReconciles: 10

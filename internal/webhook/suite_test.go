@@ -155,9 +155,7 @@ var _ = BeforeSuite(func() {
 	}
 	validator = &KubernetesResourceCommitStatusValidator{
 		Compiler: compiler,
-		Configured: map[schema.GroupVersionKind]struct{}{
-			jobGVK: {}, configMapGVK: {}, widgetGVK: {}, workflowGVK: {}, minimalWorkflowGVK: {}, pipelineRunGVK: {}, analysisRunGVK: {},
-		},
+		Mapper:   mgr.GetRESTMapper(),
 	}
 	Expect(validator.SetupWithManager(mgr)).To(Succeed())
 

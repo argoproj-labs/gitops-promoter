@@ -203,6 +203,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &apiv1alpha1.KubernetesResourceReferenceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("KubernetesResourceTemplateValidation"):
 		return &apiv1alpha1.KubernetesResourceTemplateValidationApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("KubernetesResourceWatch"):
+		return &apiv1alpha1.KubernetesResourceWatchApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MetricsConfiguration"):
 		return &apiv1alpha1.MetricsConfigurationApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MetricsLabelsConfiguration"):
@@ -245,8 +247,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &apiv1alpha1.RateLimiterApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("RateLimiterTypes"):
 		return &apiv1alpha1.RateLimiterTypesApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("ResourceGroupVersionKind"):
-		return &apiv1alpha1.ResourceGroupVersionKindApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResponseOutputSpec"):
 		return &apiv1alpha1.ResponseOutputSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("RestoreActiveCommit"):

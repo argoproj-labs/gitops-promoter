@@ -132,6 +132,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		apiv1alpha1.KubernetesResourcePhaseSpec{}.OpenAPIModelName():                          schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourcePhaseSpec(ref),
 		apiv1alpha1.KubernetesResourceReference{}.OpenAPIModelName():                          schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceReference(ref),
 		apiv1alpha1.KubernetesResourceTemplateValidation{}.OpenAPIModelName():                 schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceTemplateValidation(ref),
+		apiv1alpha1.KubernetesResourceWatch{}.OpenAPIModelName():                              schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceWatch(ref),
 		apiv1alpha1.MetricsConfiguration{}.OpenAPIModelName():                                 schema_argoproj_labs_gitops_promoter_api_v1alpha1_MetricsConfiguration(ref),
 		apiv1alpha1.MetricsLabelsConfiguration{}.OpenAPIModelName():                           schema_argoproj_labs_gitops_promoter_api_v1alpha1_MetricsLabelsConfiguration(ref),
 		apiv1alpha1.ModeSpec{}.OpenAPIModelName():                                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ModeSpec(ref),
@@ -155,7 +156,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		apiv1alpha1.PullRequestTemplate{}.OpenAPIModelName():                                  schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestTemplate(ref),
 		apiv1alpha1.RateLimiter{}.OpenAPIModelName():                                          schema_argoproj_labs_gitops_promoter_api_v1alpha1_RateLimiter(ref),
 		apiv1alpha1.RateLimiterTypes{}.OpenAPIModelName():                                     schema_argoproj_labs_gitops_promoter_api_v1alpha1_RateLimiterTypes(ref),
-		apiv1alpha1.ResourceGroupVersionKind{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ResourceGroupVersionKind(ref),
 		apiv1alpha1.ResponseOutputSpec{}.OpenAPIModelName():                                   schema_argoproj_labs_gitops_promoter_api_v1alpha1_ResponseOutputSpec(ref),
 		apiv1alpha1.RestoreActiveCommit{}.OpenAPIModelName():                                  schema_argoproj_labs_gitops_promoter_api_v1alpha1_RestoreActiveCommit(ref),
 		apiv1alpha1.RestoreActiveCommitConfiguration{}.OpenAPIModelName():                     schema_argoproj_labs_gitops_promoter_api_v1alpha1_RestoreActiveCommitConfiguration(ref),
@@ -4586,7 +4586,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceCommitS
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "KubernetesResourceCommitStatusConfiguration defines the configuration for the KubernetesResourceCommitStatus controller.\n\nBesides the WorkQueue, it lists the resource kinds (group/version/kind) that KubernetesResourceCommitStatus gates may instantiate. The controller watches every listed kind and needs RBAC on it (get, list, watch, create, patch, delete).",
+				Description: "KubernetesResourceCommitStatusConfiguration defines the configuration for the KubernetesResourceCommitStatus controller.\n\nGates may create any namespaced kind the controller's ServiceAccount is allowed to manage in the gate's namespace (get, list, watch, create, patch, delete); RBAC is the only allowlist. The controller starts a watch for a kind in a namespace when the first gate there needs it and stops it when none does.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"workQueue": {
@@ -4596,24 +4596,23 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceCommitS
 							Ref:         ref(apiv1alpha1.WorkQueue{}.OpenAPIModelName()),
 						},
 					},
-					"resources": {
+					"watches": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
 								"x-kubernetes-list-map-keys": []interface{}{
 									"group",
-									"version",
 									"kind",
 								},
 								"x-kubernetes-list-type": "map",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Resources lists the namespaced resource kinds that KubernetesResourceCommitStatus gates may create. Each entry produces one informer on the kind. Changing this list requires a controller restart; the ControllerConfiguration controller shuts the process down when it detects a change, like spec.instanceID.",
+							Description: "Watches tunes how the controller watches the resources gates create, per kind. A kind that is not listed is watched per namespace, which needs list and watch only in the namespaces that have gates. List a kind with scope Cluster to use one cluster-wide watch for it instead, which needs cluster-wide list and watch and saves watch connections when the kind is used in many namespaces. Changes apply to each gate on its next reconcile; no restart is needed.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Ref: ref(apiv1alpha1.ResourceGroupVersionKind{}.OpenAPIModelName()),
+										Ref: ref(apiv1alpha1.KubernetesResourceWatch{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -4631,7 +4630,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceCommitS
 			},
 		},
 		Dependencies: []string{
-			apiv1alpha1.ResourceGroupVersionKind{}.OpenAPIModelName(), apiv1alpha1.WorkQueue{}.OpenAPIModelName()},
+			apiv1alpha1.KubernetesResourceWatch{}.OpenAPIModelName(), apiv1alpha1.WorkQueue{}.OpenAPIModelName()},
 	}
 }
 
@@ -5058,6 +5057,44 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceTemplat
 		},
 		Dependencies: []string{
 			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_argoproj_labs_gitops_promoter_api_v1alpha1_KubernetesResourceWatch(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "KubernetesResourceWatch sets the watch scope for one kind, in every version.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group is the API group. Use the empty string for the core group (for example core/v1 ConfigMap).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is the API kind, for example Job.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"scope": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Scope is Namespace (one watch per namespace with gates, the default for unlisted kinds) or Cluster (one cluster-wide watch).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"group", "kind", "scope"},
+			},
+		},
 	}
 }
 
@@ -6115,44 +6152,6 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_RateLimiterTypes(ref comm
 		},
 		Dependencies: []string{
 			apiv1alpha1.Bucket{}.OpenAPIModelName(), apiv1alpha1.ExponentialFailure{}.OpenAPIModelName(), apiv1alpha1.FastSlow{}.OpenAPIModelName()},
-	}
-}
-
-func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ResourceGroupVersionKind(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "ResourceGroupVersionKind identifies an API kind installed in the cluster.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"group": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Group is the API group. Use the empty string for the core group (for example core/v1 ConfigMap).",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"version": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Version is the API version, for example v1 or v1alpha1.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"kind": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Kind is the API kind, for example Job.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-				},
-				Required: []string{"group", "version", "kind"},
-			},
-		},
 	}
 }
 

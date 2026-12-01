@@ -1071,13 +1071,13 @@ var _ = Describe("KubernetesResourceCommitStatus Controller", Ordered, func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 
-		It("reports Ready=False when the kind is not configured", func() {
+		It("reports Ready=False when the kind is cluster-scoped", func() {
 			krcs := &promoterv1alpha1.KubernetesResourceCommitStatus{
-				Name: name + "-unconfigured-kind", Namespace: "default",
+				Name: name + "-cluster-scoped-kind", Namespace: "default",
 				Spec: promoterv1alpha1.KubernetesResourceCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  k8sResourceFailureGateKey,
-					Template:             templateJSON(map[string]any{"apiVersion": "apps/v1", "kind": "Deployment"}),
+					Template:             templateJSON(map[string]any{"apiVersion": "v1", "kind": "Namespace"}),
 					Phase:                promoterv1alpha1.KubernetesResourcePhaseSpec{Expression: "true"},
 				},
 			}
@@ -1089,7 +1089,7 @@ var _ = Describe("KubernetesResourceCommitStatus Controller", Ordered, func() {
 				ready := meta.FindStatusCondition(fetched.Status.Conditions, string(promoterConditions.Ready))
 				g.Expect(ready).NotTo(BeNil())
 				g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-				g.Expect(ready.Message).To(ContainSubstring("not listed in ControllerConfiguration"))
+				g.Expect(ready.Message).To(ContainSubstring("is cluster-scoped; gates can only create namespaced kinds"))
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 

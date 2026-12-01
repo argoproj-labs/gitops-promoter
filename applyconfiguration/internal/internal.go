@@ -1306,15 +1306,14 @@ var schemaYAML = typed.YAMLObject(`types:
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.FeatureMode
       default: Enabled
-    - name: resources
+    - name: watches
       type:
         list:
           elementType:
-            namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ResourceGroupVersionKind
+            namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatch
           elementRelationship: associative
           keys:
           - group
-          - version
           - kind
     - name: workQueue
       type:
@@ -1469,6 +1468,20 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: valid
       type:
         scalar: boolean
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatch
+  map:
+    fields:
+    - name: group
+      type:
+        scalar: string
+    - name: kind
+      type:
+        scalar: string
+    - name: scope
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatchScope
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatchScope
+  scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricLabelMode
   scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricsConfiguration
@@ -1813,18 +1826,6 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: fastSlow
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.FastSlow
-- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ResourceGroupVersionKind
-  map:
-    fields:
-    - name: group
-      type:
-        scalar: string
-    - name: kind
-      type:
-        scalar: string
-    - name: version
-      type:
-        scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ResponseOutputSpec
   map:
     fields:

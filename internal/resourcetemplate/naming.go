@@ -4,16 +4,30 @@
 package resourcetemplate
 
 import (
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 )
 
-// GVKOf converts a configured ResourceGroupVersionKind to a schema.GroupVersionKind.
-func GVKOf(r promoterv1alpha1.ResourceGroupVersionKind) schema.GroupVersionKind {
-	return schema.GroupVersionKind{Group: r.Group, Version: r.Version, Kind: r.Kind}
+// CheckCreatableKind reports why a gate cannot create gvk: the cluster does not serve it, or it is cluster-scoped.
+// Gates create resources in their own namespace, so only namespaced kinds qualify. Whether the controller is
+// allowed to manage the kind there is decided by RBAC, not here.
+func CheckCreatableKind(mapper meta.RESTMapper, gvk schema.GroupVersionKind) error {
+	mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	if meta.IsNoMatchError(err) {
+		return fmt.Errorf("the cluster does not serve kind %s", gvk)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to look up kind %s: %w", gvk, err)
+	}
+	if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
+		return fmt.Errorf("kind %s is cluster-scoped; gates can only create namespaced kinds", gvk)
+	}
+	return nil
 }
 
 // ResourceNameMaxLength bounds the names of created resources. Kinds such as batch/v1 Job copy their name into

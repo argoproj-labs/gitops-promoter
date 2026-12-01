@@ -26,18 +26,19 @@ import (
 //
 // KubernetesResourceCommitStatusConfiguration defines the configuration for the KubernetesResourceCommitStatus controller.
 //
-// Besides the WorkQueue, it lists the resource kinds (group/version/kind) that KubernetesResourceCommitStatus
-// gates may instantiate. The controller watches every listed kind and needs RBAC on it (get, list, watch,
-// create, patch, delete).
+// Gates may create any namespaced kind the controller's ServiceAccount is allowed to manage in the gate's
+// namespace (get, list, watch, create, patch, delete); RBAC is the only allowlist. The controller starts a watch
+// for a kind in a namespace when the first gate there needs it and stops it when none does.
 type KubernetesResourceCommitStatusConfigurationApplyConfiguration struct {
 	// WorkQueue contains the work queue configuration for the KubernetesResourceCommitStatus controller.
 	// This includes requeue duration, maximum concurrent reconciles, and rate limiter settings.
 	WorkQueue *WorkQueueApplyConfiguration `json:"workQueue,omitempty"`
-	// Resources lists the namespaced resource kinds that KubernetesResourceCommitStatus gates may create.
-	// Each entry produces one informer on the kind.
-	// Changing this list requires a controller restart; the ControllerConfiguration controller shuts the
-	// process down when it detects a change, like spec.instanceID.
-	Resources []ResourceGroupVersionKindApplyConfiguration `json:"resources,omitempty"`
+	// Watches tunes how the controller watches the resources gates create, per kind. A kind that is not listed
+	// is watched per namespace, which needs list and watch only in the namespaces that have gates. List a kind
+	// with scope Cluster to use one cluster-wide watch for it instead, which needs cluster-wide list and watch
+	// and saves watch connections when the kind is used in many namespaces.
+	// Changes apply to each gate on its next reconcile; no restart is needed.
+	Watches []KubernetesResourceWatchApplyConfiguration `json:"watches,omitempty"`
 	// NamespaceMetadata enables or disables reading the Namespace for the NamespaceMetadata expression variable
 	// (the labels and annotations of the gate's namespace). When Disabled, NamespaceMetadata is empty.
 	NamespaceMetadata *apiv1alpha1.FeatureMode `json:"namespaceMetadata,omitempty"`
@@ -57,15 +58,15 @@ func (b *KubernetesResourceCommitStatusConfigurationApplyConfiguration) WithWork
 	return b
 }
 
-// WithResources adds the given value to the Resources field in the declarative configuration
+// WithWatches adds the given value to the Watches field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the Resources field.
-func (b *KubernetesResourceCommitStatusConfigurationApplyConfiguration) WithResources(values ...*ResourceGroupVersionKindApplyConfiguration) *KubernetesResourceCommitStatusConfigurationApplyConfiguration {
+// If called multiple times, values provided by each call will be appended to the Watches field.
+func (b *KubernetesResourceCommitStatusConfigurationApplyConfiguration) WithWatches(values ...*KubernetesResourceWatchApplyConfiguration) *KubernetesResourceCommitStatusConfigurationApplyConfiguration {
 	for i := range values {
 		if values[i] == nil {
-			panic("nil value passed to WithResources")
+			panic("nil value passed to WithWatches")
 		}
-		b.Resources = append(b.Resources, *values[i])
+		b.Watches = append(b.Watches, *values[i])
 	}
 	return b
 }

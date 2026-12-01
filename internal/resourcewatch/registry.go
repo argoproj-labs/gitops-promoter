@@ -67,7 +67,7 @@ const (
 	// defaultStaleAfter is twice client-go's maximum reflector backoff (30s): a watch that is still failing
 	// reports an error at least that often.
 	defaultStaleAfter = time.Minute
-	defaultBufferSize  = 1024
+	defaultBufferSize = 1024
 )
 
 // Key identifies one watch: a kind and the namespace it is limited to, or "" for a cluster-wide watch.

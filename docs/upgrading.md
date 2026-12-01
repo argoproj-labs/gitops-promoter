@@ -5,7 +5,7 @@ This page documents breaking changes and migration steps between releases.
 ## 0.51 — KubernetesResourceCommitStatus configuration section
 
 `ControllerConfiguration.spec.kubernetesResourceCommitStatus` is a new required section (like every other controller
-section). The installation manifests include it with the standard work-queue defaults and an empty `resources` list.
+section). The installation manifests include it with the standard work-queue defaults.
 If you maintain your own ControllerConfiguration, add:
 
 ```yaml
@@ -23,10 +23,9 @@ spec:
               fastDelay: "1s"
               slowDelay: "5m"
               maxFastAttempts: 3
-    resources: []
 ```
 
-RBAC for the kinds you list is not generated; see
+RBAC for the kinds gates create is not generated; see
 [Kubernetes Resource Commit Status](gating-promotions/built-in-gates/kubernetes-resource-commit-status.md#rbac).
 
 Every install bundle now also includes the gate's [admission webhook](advanced-usage/admission-webhook.md): a

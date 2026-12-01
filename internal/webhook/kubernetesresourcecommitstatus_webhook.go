@@ -24,7 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/cel/openapi/resolver"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -37,7 +37,7 @@ import (
 // +kubebuilder:webhook:path=/validate-promoter-argoproj-io-v1alpha1-kubernetesresourcecommitstatus,mutating=false,failurePolicy=fail,sideEffects=None,groups=promoter.argoproj.io,resources=kubernetesresourcecommitstatuses,verbs=create;update,versions=v1alpha1,name=vkubernetesresourcecommitstatus.promoter.argoproj.io,admissionReviewVersions=v1,timeoutSeconds=10
 
 // KubernetesResourceCommitStatusValidator rejects gates whose template or expressions cannot work before they are
-// stored: the template's kind must be one the controller is configured to create and one the cluster serves, every
+// stored: the template's kind must be a namespaced kind the cluster serves, every
 // ${ } expression must compile against its variables, expressions and literals must match the types of the fields
 // they populate, and template fields must exist in the kind's schema. It evaluates nothing, so it needs no
 // PromotionStrategy and makes no changes.
@@ -48,9 +48,9 @@ type KubernetesResourceCommitStatusValidator struct {
 	// Compiler resolves kind schemas and compiles expressions. Share the controller's so both see the same
 	// schemas.
 	Compiler *resourcetemplate.Compiler
-	// Configured is the set of kinds gates may create: the namespaced kinds listed in
-	// ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources that the cluster served at startup.
-	Configured map[schema.GroupVersionKind]struct{}
+	// Mapper tells whether the template's kind is served and namespaced. Whether the controller may manage the
+	// kind in the gate's namespace is an RBAC question the controller reports in the gate's status.
+	Mapper meta.RESTMapper
 }
 
 var _ admission.Validator[*promoterv1alpha1.KubernetesResourceCommitStatus] = (*KubernetesResourceCommitStatusValidator)(nil)
@@ -94,9 +94,8 @@ func (v *KubernetesResourceCommitStatusValidator) validate(ctx context.Context, 
 	if err != nil {
 		return nil, invalid(field.ErrorList{field.Invalid(templatePath, "", err.Error())})
 	}
-	if _, ok := v.Configured[gvk]; !ok {
-		return nil, invalid(field.ErrorList{field.Invalid(templatePath.Child("kind"), gvk.String(),
-			"the kind is not listed in ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources, is cluster-scoped, or was not served when the controller started; the controller reads the list at startup")})
+	if err := resourcetemplate.CheckCreatableKind(v.Mapper, gvk); err != nil {
+		return nil, invalid(field.ErrorList{field.Invalid(templatePath.Child("kind"), gvk.String(), err.Error())})
 	}
 
 	ks, err := v.Compiler.ResolveKindSchema(gvk)

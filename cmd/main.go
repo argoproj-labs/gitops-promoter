@@ -449,8 +449,7 @@ func runController(
 		Recorder:            localManager.GetEventRecorder("ControllerConfiguration"),
 		ControllerNamespace: controllerNamespace,
 		StartupInstanceID:   instanceID,
-		StartupKubernetesResourceCommitStatusResources: startup.kubernetesResources,
-		Shutdown: shutdown,
+		Shutdown:            shutdown,
 	}).SetupWithManager(runCtx, localManager); err != nil {
 		panic(fmt.Errorf("unable to create ControllerConfiguration controller: %w", err))
 	}
@@ -522,11 +521,11 @@ func runController(
 		panic(fmt.Errorf("unable to create KubernetesResourceCommitStatus controller: %w", err))
 	}
 	if admissionWebhook.Enabled {
-		// Shares the controller's compiler and kind list so admission and reconciliation agree.
+		// Shares the controller's compiler and REST mapper so admission and reconciliation agree.
 		webhookReady, err := promoterwebhook.Setup(runCtx, localManager, webhookServer, admissionWebhook, controllerNamespace,
 			&promoterwebhook.KubernetesResourceCommitStatusValidator{
-				Compiler:   krcsReconciler.Compiler(),
-				Configured: krcsReconciler.ConfiguredKinds(),
+				Compiler: krcsReconciler.Compiler(),
+				Mapper:   localManager.GetRESTMapper(),
 			})
 		if err != nil {
 			panic(fmt.Errorf("unable to set up the KubernetesResourceCommitStatus admission webhook: %w", err))
@@ -602,11 +601,10 @@ func runController(
 type startupSettings struct {
 	scope                  promoterv1alpha1.ControllerScope
 	clusterScmProviderMode promoterv1alpha1.FeatureMode
-	kubernetesResources    []promoterv1alpha1.ResourceGroupVersionKind
 }
 
-// getStartupSettings reads spec.scope, spec.clusterScmProvider.mode, and the KubernetesResourceCommitStatus
-// resource list directly from the API server, before the manager cache starts.
+// getStartupSettings reads spec.scope and spec.clusterScmProvider.mode
+// directly from the API server, before the manager cache starts.
 func getStartupSettings(
 	ctx context.Context,
 	restCfg *rest.Config,
@@ -627,10 +625,6 @@ func getStartupSettings(
 		return startupSettings{}, fmt.Errorf("bootstrap read of ControllerConfiguration: %w", err)
 	}
 	if out.clusterScmProviderMode, err = bootstrapSettings.GetClusterScmProviderModeDirect(readCtx); err != nil {
-		return startupSettings{}, fmt.Errorf("bootstrap read of ControllerConfiguration: %w", err)
-	}
-	out.kubernetesResources, err = bootstrapSettings.GetKubernetesResourceCommitStatusResourcesDirect(readCtx)
-	if err != nil {
 		return startupSettings{}, fmt.Errorf("bootstrap read of ControllerConfiguration: %w", err)
 	}
 	return out, nil

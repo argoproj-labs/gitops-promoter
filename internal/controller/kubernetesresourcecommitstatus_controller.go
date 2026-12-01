@@ -30,8 +30,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	acmetav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -47,7 +49,9 @@ import (
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	acv1alpha1 "github.com/argoproj-labs/gitops-promoter/applyconfiguration/api/v1alpha1"
+	promotercache "github.com/argoproj-labs/gitops-promoter/internal/cache"
 	"github.com/argoproj-labs/gitops-promoter/internal/resourcetemplate"
+	"github.com/argoproj-labs/gitops-promoter/internal/resourcewatch"
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
@@ -64,13 +68,15 @@ type KubernetesResourceCommitStatusReconciler struct {
 	SettingsMgr *settings.Manager
 	EnqueueCTP  CTPEnqueueFunc
 
-	// configured is the startup snapshot of ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources,
-	// read in SetupWithManager. Gates referencing a kind outside this set fail reconcile.
-	configured map[schema.GroupVersionKind]struct{}
-	compiler   *resourcetemplate.Compiler
-	// dryRunClient is an uncached client for template dry-runs: the manager client's read-your-writes
-	// consistency cannot handle dry-run responses, which carry no resourceVersion.
-	dryRunClient client.Client
+	compiler *resourcetemplate.Compiler
+	// directClient is an uncached client for everything the controller does to the kinds gates create, apart
+	// from the reads served by watches. The manager client must not touch those kinds: its read-your-writes
+	// consistency starts a cluster-wide informer for the kind on the first write and blocks until it syncs,
+	// which needs cluster-wide RBAC the controller is not expected to have.
+	directClient client.Client
+	// watches starts a watch for a kind in a namespace when a gate first needs it and stops it when none does.
+	watches *resourcewatch.Registry
+	mapper  meta.RESTMapper
 }
 
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=kubernetesresourcecommitstatuses,verbs=get;list;watch
@@ -99,6 +105,7 @@ func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context
 	if err = r.Get(ctx, req.NamespacedName, &krcs); err != nil {
 		if k8serrors.IsNotFound(err) {
 			logger.Info("KubernetesResourceCommitStatus not found")
+			r.watches.Release(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to get KubernetesResourceCommitStatus %q: %w", req.Name, err)
@@ -133,7 +140,12 @@ func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context
 		return ctrl.Result{}, err
 	}
 
-	commitStatuses, transitioned, requeueSoon, err := r.processEnvironments(ctx, &krcs, &ps, template, sourceGVK, namespaceMeta)
+	resources, err := r.watches.Acquire(ctx, req.NamespacedName, sourceGVK, krcs.Namespace)
+	if err != nil {
+		return ctrl.Result{}, r.withRBACHint(err, sourceGVK, krcs.Namespace)
+	}
+
+	commitStatuses, transitioned, requeueSoon, err := r.processEnvironments(ctx, &krcs, &ps, resources, template, sourceGVK, namespaceMeta)
 	// An invalid template for some environments is reported as Ready=False, but the other environments, pruning,
 	// and CommitStatus cleanup still run with what was reconciled.
 	var templateErr *templateInvalidError
@@ -141,7 +153,7 @@ func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context
 		return ctrl.Result{}, err
 	}
 
-	if err := r.pruneResources(ctx, &krcs, &ps, sourceGVK); err != nil {
+	if err := r.pruneResources(ctx, &krcs, &ps, resources, sourceGVK); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -210,7 +222,7 @@ func (r *KubernetesResourceCommitStatusReconciler) validateTemplate(ctx context.
 	if err != nil {
 		return invalid(err.Error()), nil
 	}
-	err = r.dryRunClient.Create(ctx, rendered, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
+	err = r.directClient.Create(ctx, rendered, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
 	switch {
 	case err == nil, k8serrors.IsAlreadyExists(err):
 		logger.Info("template validated with a server-side dry-run", "kind", in.sourceGVK.Kind, "generation", in.gate.Generation)
@@ -271,6 +283,7 @@ func (r *KubernetesResourceCommitStatusReconciler) handleFinalizer(ctx context.C
 	if err := r.releaseResourceFinalizers(ctx, krcs); err != nil {
 		return true, err
 	}
+	r.watches.Release(client.ObjectKeyFromObject(krcs))
 	if controllerutil.RemoveFinalizer(krcs, finalizer) {
 		if err := r.Update(ctx, krcs); err != nil {
 			return true, fmt.Errorf("failed to remove finalizer: %w", err)
@@ -314,15 +327,31 @@ func (r *KubernetesResourceCommitStatusReconciler) settleResourceFinalizer(ctx c
 	}
 }
 
-// releaseResourceFinalizers releases the resource finalizer from every resource the gate controls, across all
-// configured kinds (the template may have changed kind over the gate's life).
+// releaseResourceFinalizers releases the resource finalizer from every resource the gate controls. It covers the
+// kinds the gate is known to have created: the template's kind and the kinds its status names (the template may
+// have changed kind). It lists from the API server, so it needs no watch and works for a kind the gate no longer
+// uses. Missing RBAC on a kind is skipped: the controller cannot have left a finalizer it may not patch away.
 func (r *KubernetesResourceCommitStatusReconciler) releaseResourceFinalizers(ctx context.Context, krcs *promoterv1alpha1.KubernetesResourceCommitStatus) error {
-	for gvk := range r.configured {
+	kinds := map[schema.GroupVersionKind]struct{}{}
+	if _, gvk, err := resourcetemplate.ParseTemplate(krcs.Spec.Template); err == nil {
+		kinds[gvk] = struct{}{}
+	}
+	for _, e := range krcs.Status.Environments {
+		if e.Resource != nil {
+			kinds[schema.FromAPIVersionAndKind(e.Resource.APIVersion, e.Resource.Kind)] = struct{}{}
+		}
+	}
+	for gvk := range kinds {
 		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
-		if err := r.List(ctx, list, client.InNamespace(krcs.Namespace), client.MatchingLabels{
+		err := r.directClient.List(ctx, list, client.InNamespace(krcs.Namespace), client.MatchingLabels{
 			utils.CommitStatusGateLabelKeyForParent(krcs): utils.KubeSafeLabel(krcs.Name),
-		}); err != nil {
+		})
+		if meta.IsNoMatchError(err) || k8serrors.IsForbidden(err) {
+			log.FromContext(ctx).Info("skipping finalizer release for a kind that is not served or not permitted", "gvk", gvk.String(), "error", err.Error())
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("failed to list %s resources to release finalizers: %w", gvk.Kind, err)
 		}
 		for i := range list.Items {
@@ -344,7 +373,7 @@ func (r *KubernetesResourceCommitStatusReconciler) releaseResourceFinalizer(ctx 
 	}
 	patch := client.MergeFrom(obj.DeepCopy())
 	controllerutil.RemoveFinalizer(obj, promoterv1alpha1.KubernetesResourceCommitStatusResourceFinalizer)
-	if err := r.Patch(ctx, obj, patch); err != nil && !k8serrors.IsNotFound(err) {
+	if err := r.directClient.Patch(ctx, obj, patch); err != nil && !k8serrors.IsNotFound(err) {
 		return fmt.Errorf("failed to release the finalizer of %s %q: %w", obj.GetKind(), obj.GetName(), err)
 	}
 	log.FromContext(ctx).V(4).Info("released resource finalizer", "kind", obj.GetKind(), "resource", obj.GetName())
@@ -372,7 +401,7 @@ func isTerminalPhase(phase promoterv1alpha1.CommitStatusPhase) bool {
 	return phase == promoterv1alpha1.CommitPhaseSuccess || phase == promoterv1alpha1.CommitPhaseFailure
 }
 
-// parseTemplate decodes spec.template and checks that its kind is one the controller was configured to create.
+// parseTemplate decodes spec.template and checks that its kind is served by the cluster and namespaced.
 // parseTemplate parses spec.template and runs the admission webhook's static checks, so a gate stored while the
 // webhook was off reports the same errors as Ready=False and creates nothing. When the kind's schema cannot be
 // resolved, only the checks that need no schema run; the API server validates the rendered object.
@@ -381,8 +410,8 @@ func (r *KubernetesResourceCommitStatusReconciler) parseTemplate(ctx context.Con
 	if err != nil {
 		return nil, schema.GroupVersionKind{}, fmt.Errorf("invalid spec.template: %w", err)
 	}
-	if _, ok := r.configured[sourceGVK]; !ok {
-		return nil, schema.GroupVersionKind{}, fmt.Errorf("resource kind %s is not listed in ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources", sourceGVK)
+	if err := resourcetemplate.CheckCreatableKind(r.mapper, sourceGVK); err != nil {
+		return nil, schema.GroupVersionKind{}, fmt.Errorf("invalid spec.template: %w", err)
 	}
 	ks, err := r.compiler.ResolveKindSchema(sourceGVK)
 	if err != nil {
@@ -400,6 +429,7 @@ func (r *KubernetesResourceCommitStatusReconciler) processEnvironments(
 	ctx context.Context,
 	krcs *promoterv1alpha1.KubernetesResourceCommitStatus,
 	ps *promoterv1alpha1.PromotionStrategy,
+	resources client.Reader,
 	template map[string]any,
 	sourceGVK schema.GroupVersionKind,
 	namespaceMeta map[string]any,
@@ -446,7 +476,7 @@ func (r *KubernetesResourceCommitStatusReconciler) processEnvironments(
 			prevPtr = &prev
 		}
 		entry, cs, envRequeueSoon, err := r.reconcileEnvironment(ctx, environmentInput{
-			gate: krcs, snapshot: snapshot, ps: ps, psObject: psObject, namespaceMeta: namespaceMeta, template: template, sourceGVK: sourceGVK,
+			gate: krcs, snapshot: snapshot, ps: ps, psObject: psObject, resources: resources, namespaceMeta: namespaceMeta, template: template, sourceGVK: sourceGVK,
 			branch: env.Branch, envStatus: envStatus, sha: sha, previous: prevPtr,
 		})
 		requeueSoon = requeueSoon || envRequeueSoon
@@ -495,6 +525,8 @@ func reportedSha(envStatus *promoterv1alpha1.EnvironmentStatus, reportOn string)
 type environmentInput struct {
 	gate *promoterv1alpha1.KubernetesResourceCommitStatus
 	ps   *promoterv1alpha1.PromotionStrategy
+	// resources reads the created kind from the gate's watch.
+	resources client.Reader
 	// snapshot and psObject are the gate (as of the previous reconcile) and the PromotionStrategy in the map
 	// form expressions read.
 	snapshot      map[string]any
@@ -552,12 +584,9 @@ func (in environmentInput) isTerminalForSha() bool {
 func (r *KubernetesResourceCommitStatusReconciler) reconcileEnvironment(ctx context.Context, in environmentInput) (promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus, *promoterv1alpha1.CommitStatus, bool, error) {
 	logger := log.FromContext(ctx).WithValues("branch", in.branch, "sha", in.sha)
 	name := in.resourceName()
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(in.sourceGVK)
-	err := r.Get(ctx, client.ObjectKey{Namespace: in.gate.Namespace, Name: name}, live)
-	exists := err == nil
-	if err != nil && !k8serrors.IsNotFound(err) {
-		return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, fmt.Errorf("failed to get %s %q: %w", in.sourceGVK.Kind, name, err)
+	live, exists, err := r.getResource(ctx, in, name)
+	if err != nil {
+		return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, err
 	}
 
 	envObject, err := resourcetemplate.ToActivationObject(in.envStatus)
@@ -616,8 +645,8 @@ func (r *KubernetesResourceCommitStatusReconciler) reconcileEnvironment(ctx cont
 		}
 		// Server-Side Apply of the rendered template. The unstructured object was built from the template, not
 		// from a typed API object, so zero values are explicit and ApplyConfigurationFromUnstructured is safe.
-		if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(desired), client.FieldOwner(constants.KubernetesResourceCommitStatusControllerFieldOwner), client.ForceOwnership); err != nil {
-			return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, fmt.Errorf("failed to apply %s %q: %w", in.sourceGVK.Kind, name, err)
+		if err := r.directClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(desired), client.FieldOwner(constants.KubernetesResourceCommitStatusControllerFieldOwner), client.ForceOwnership); err != nil {
+			return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, r.withRBACHint(fmt.Errorf("failed to apply %s %q: %w", in.sourceGVK.Kind, name, err), in.sourceGVK, in.gate.Namespace)
 		}
 		if !exists {
 			r.Recorder.Eventf(in.gate, nil, "Normal", constants.KubernetesResourceCreatedReason, "CreatingResource",
@@ -632,8 +661,8 @@ func (r *KubernetesResourceCommitStatusReconciler) reconcileEnvironment(ctx cont
 		// The finalizer keeps the resource around until the gate has recorded its terminal phase, so a
 		// ttlSecondsAfterFinished shorter than a controller outage cannot make the gate re-run the work.
 		desired.SetFinalizers([]string{promoterv1alpha1.KubernetesResourceCommitStatusResourceFinalizer})
-		if err := r.Create(ctx, desired, client.FieldValidation(metav1.FieldValidationStrict)); err != nil && !k8serrors.IsAlreadyExists(err) {
-			return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, fmt.Errorf("failed to create %s %q: %w", in.sourceGVK.Kind, name, err)
+		if err := r.directClient.Create(ctx, desired, client.FieldValidation(metav1.FieldValidationStrict)); err != nil && !k8serrors.IsAlreadyExists(err) {
+			return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, r.withRBACHint(fmt.Errorf("failed to create %s %q: %w", in.sourceGVK.Kind, name, err), in.sourceGVK, in.gate.Namespace)
 		}
 		logger.Info("created resource from template", "kind", in.sourceGVK.Kind, "resource", name)
 		r.Recorder.Eventf(in.gate, nil, "Normal", constants.KubernetesResourceCreatedReason, "CreatingResource",
@@ -678,6 +707,43 @@ func (r *KubernetesResourceCommitStatusReconciler) reconcileEnvironment(ctx cont
 		LastEvaluationTime: &now,
 		TemplateValidation: validation,
 	}, cs, requeueSoon, nil
+}
+
+// getResource reads the environment's resource from the gate's watch. A miss is confirmed with the API server:
+// the watch trails the controller's own writes, and treating a resource it just created as absent would create
+// or re-run it.
+func (r *KubernetesResourceCommitStatusReconciler) getResource(ctx context.Context, in environmentInput, name string) (*unstructured.Unstructured, bool, error) {
+	key := client.ObjectKey{Namespace: in.gate.Namespace, Name: name}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(in.sourceGVK)
+	err := in.resources.Get(ctx, key, live)
+	if k8serrors.IsNotFound(err) {
+		err = r.directClient.Get(ctx, key, live)
+	}
+	switch {
+	case err == nil:
+		return live, true, nil
+	case k8serrors.IsNotFound(err):
+		return live, false, nil
+	default:
+		return nil, false, r.withRBACHint(fmt.Errorf("failed to get %s %q: %w", in.sourceGVK.Kind, name, err), in.sourceGVK, in.gate.Namespace)
+	}
+}
+
+// withRBACHint appends how to grant access when err is a missing permission on the created kind, so the fix is
+// in the gate's Ready condition where the namespace's owner can read it. The API server's message, which err
+// carries, names the controller's identity and the verb it was refused.
+func (r *KubernetesResourceCommitStatusReconciler) withRBACHint(err error, gvk schema.GroupVersionKind, namespace string) error {
+	if !k8serrors.IsForbidden(err) || isAdmissionDenial(err) {
+		return err
+	}
+	resource := strings.ToLower(gvk.Kind)
+	if mapping, mapErr := r.mapper.RESTMapping(gvk.GroupKind(), gvk.Version); mapErr == nil {
+		resource = mapping.Resource.Resource
+	}
+	return fmt.Errorf("%w. Grant the controller's ServiceAccount get, list, watch, create, patch, and delete on %q (API group %q) "+
+		"with a Role and RoleBinding in namespace %q; the gate recovers on its own once access is granted",
+		err, resource, gvk.Group, namespace)
 }
 
 func (r *KubernetesResourceCommitStatusReconciler) buildObject(in environmentInput, name string, data resourcetemplate.TemplateData, createdAt time.Time) (*unstructured.Unstructured, error) {
@@ -807,11 +873,11 @@ func (r *KubernetesResourceCommitStatusReconciler) upsertCommitStatus(ctx contex
 
 // pruneResources deletes created resources whose environment is no longer gated and, in PerSha mode, older
 // per-SHA resources beyond spec.lifecycle.historyLimit. The resource named in each status entry is always kept.
-func (r *KubernetesResourceCommitStatusReconciler) pruneResources(ctx context.Context, krcs *promoterv1alpha1.KubernetesResourceCommitStatus, ps *promoterv1alpha1.PromotionStrategy, sourceGVK schema.GroupVersionKind) error {
+func (r *KubernetesResourceCommitStatusReconciler) pruneResources(ctx context.Context, krcs *promoterv1alpha1.KubernetesResourceCommitStatus, ps *promoterv1alpha1.PromotionStrategy, resources client.Reader, sourceGVK schema.GroupVersionKind) error {
 	logger := log.FromContext(ctx)
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(sourceGVK.GroupVersion().WithKind(sourceGVK.Kind + "List"))
-	if err := r.List(ctx, list, client.InNamespace(krcs.Namespace), client.MatchingLabels{
+	if err := resources.List(ctx, list, client.InNamespace(krcs.Namespace), client.MatchingLabels{
 		utils.CommitStatusGateLabelKeyForParent(krcs): utils.KubeSafeLabel(krcs.Name),
 	}); err != nil {
 		return fmt.Errorf("failed to list %s resources for pruning: %w", sourceGVK.Kind, err)
@@ -882,7 +948,7 @@ func (r *KubernetesResourceCommitStatusReconciler) deleteResource(ctx context.Co
 	if err := r.releaseResourceFinalizer(ctx, obj); err != nil {
 		return err
 	}
-	if err := r.Delete(ctx, obj, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !k8serrors.IsNotFound(err) {
+	if err := r.directClient.Delete(ctx, obj, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !k8serrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete %s %q: %w", obj.GetKind(), obj.GetName(), err)
 	}
 	r.Recorder.Eventf(krcs, nil, "Normal", constants.KubernetesResourcePrunedReason, "PruningResource",
@@ -896,15 +962,38 @@ func (r *KubernetesResourceCommitStatusReconciler) Compiler() *resourcetemplate.
 	return r.compiler
 }
 
-// ConfiguredKinds returns the kinds gates may create: the namespaced kinds listed in
-// ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources that were served when SetupWithManager ran.
-func (r *KubernetesResourceCommitStatusReconciler) ConfiguredKinds() map[schema.GroupVersionKind]struct{} {
-	return r.configured
+// Watches returns the registry of resource watches. It is set by SetupWithManager.
+func (r *KubernetesResourceCommitStatusReconciler) Watches() *resourcewatch.Registry {
+	return r.watches
 }
 
-// SetupWithManager registers the controller: it watches KubernetesResourceCommitStatus, PromotionStrategy, and
-// every configured kind (enqueuing the owning gate). Configured kinds that are not served by the API server
-// are skipped with an error log.
+// resourceSelector limits the watches to resources this controller instance created: they carry the gate label,
+// and the instance-id label when the controller runs with one.
+func resourceSelector() (labels.Selector, error) {
+	gateLabel, err := labels.NewRequirement(utils.CommitStatusGateLabelKeyForParent(&promoterv1alpha1.KubernetesResourceCommitStatus{}), selection.Exists, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build the resource label selector: %w", err)
+	}
+	selector := labels.NewSelector().Add(*gateLabel)
+	instance, _ := promotercache.InstanceIDSelector(settings.ControllerInstanceID()).Requirements()
+	return selector.Add(instance...), nil
+}
+
+// watchScope resolves a kind's watch scope from ControllerConfiguration.spec.kubernetesResourceCommitStatus.watches.
+func (r *KubernetesResourceCommitStatusReconciler) watchScope(ctx context.Context, gk schema.GroupKind) (resourcewatch.Scope, error) {
+	scope, err := r.SettingsMgr.GetKubernetesResourceCommitStatusWatchScope(ctx, gk.Group, gk.Kind)
+	if err != nil {
+		return "", fmt.Errorf("failed to get the watch scope: %w", err)
+	}
+	if scope == promoterv1alpha1.KubernetesResourceWatchScopeCluster {
+		return resourcewatch.ScopeCluster, nil
+	}
+	return resourcewatch.ScopeNamespace, nil
+}
+
+// SetupWithManager registers the controller: it watches KubernetesResourceCommitStatus and PromotionStrategy, and
+// receives the events of the resources gates create from watches that start when a gate first needs them
+// (enqueuing the owning gate). ctx bounds the lifetime of those watches.
 func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	logger := log.FromContext(ctx).WithName("kubernetesresourcecommitstatus-setup")
 	discoveryClient, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
@@ -916,17 +1005,29 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 	if err != nil {
 		return fmt.Errorf("failed to create expression compiler: %w", err)
 	}
-	if r.dryRunClient == nil {
-		r.dryRunClient, err = client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	r.mapper = mgr.GetRESTMapper()
+	if r.directClient == nil {
+		r.directClient, err = client.New(mgr.GetConfig(), client.Options{HTTPClient: mgr.GetHTTPClient(), Scheme: mgr.GetScheme(), Mapper: r.mapper})
 		if err != nil {
-			return fmt.Errorf("failed to create dry-run client: %w", err)
+			return fmt.Errorf("failed to create the uncached client: %w", err)
 		}
 	}
-
-	resources, err := r.SettingsMgr.GetKubernetesResourceCommitStatusResourcesDirect(ctx)
+	selector, err := resourceSelector()
 	if err != nil {
-		return fmt.Errorf("failed to get KubernetesResourceCommitStatus resources: %w", err)
+		return err
 	}
+	r.watches, err = resourcewatch.New(ctx, resourcewatch.Options{
+		Config:     mgr.GetConfig(),
+		HTTPClient: mgr.GetHTTPClient(),
+		Scheme:     mgr.GetScheme(),
+		Mapper:     r.mapper,
+		Selector:   selector,
+		ScopeFor:   r.watchScope,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create the resource watch registry: %w", err)
+	}
+
 	rateLimiter, err := settings.GetRateLimiterDirect[promoterv1alpha1.KubernetesResourceCommitStatusConfiguration, ctrl.Request](ctx, r.SettingsMgr)
 	if err != nil {
 		return fmt.Errorf("failed to get KubernetesResourceCommitStatus rate limiter: %w", err)
@@ -936,31 +1037,12 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 		return fmt.Errorf("failed to get KubernetesResourceCommitStatus max concurrent reconciles: %w", err)
 	}
 
-	b := ctrl.NewControllerManagedBy(mgr).
+	owned := handler.EnqueueRequestForOwner(mgr.GetScheme(), r.mapper, &promoterv1alpha1.KubernetesResourceCommitStatus{}, handler.OnlyControllerOwner())
+	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.KubernetesResourceCommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.KubernetesResourceCommitStatusList](r.Client))
-
-	r.configured = make(map[schema.GroupVersionKind]struct{}, len(resources))
-	mapper := mgr.GetRESTMapper()
-	for _, res := range resources {
-		gvk := resourcetemplate.GVKOf(res)
-		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-		if err != nil {
-			logger.Error(err, "configured resource kind is not served by the API server; gates referencing it will fail", "gvk", gvk.String())
-			continue
-		}
-		if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
-			logger.Error(nil, "configured resource kind is cluster-scoped and cannot be used as a template; skipping", "gvk", gvk.String())
-			continue
-		}
-		r.configured[gvk] = struct{}{}
-
-		realKind := &unstructured.Unstructured{}
-		realKind.SetGroupVersionKind(gvk)
-		b = b.Watches(realKind, handler.EnqueueRequestForOwner(mgr.GetScheme(), mapper, &promoterv1alpha1.KubernetesResourceCommitStatus{}, handler.OnlyControllerOwner()))
-	}
-
-	if err := b.WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
+		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.KubernetesResourceCommitStatusList](r.Client)).
+		WatchesRawSource(r.watches.Source(owned)).
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Named("kubernetesresourcecommitstatus").
 		Complete(r); err != nil {
 		return fmt.Errorf("failed to create controller: %w", err)

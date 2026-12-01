@@ -506,6 +506,11 @@ func (in KubernetesResourceTemplateValidation) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in KubernetesResourceWatch) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.KubernetesResourceWatch"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MetricsConfiguration) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.MetricsConfiguration"
 }
@@ -618,11 +623,6 @@ func (in RateLimiter) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in RateLimiterTypes) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.RateLimiterTypes"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in ResourceGroupVersionKind) OpenAPIModelName() string {
-	return "io.argoproj.promoter.v1alpha1.ResourceGroupVersionKind"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
