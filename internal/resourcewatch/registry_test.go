@@ -1,0 +1,288 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package resourcewatch_test
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/argoproj-labs/gitops-promoter/internal/resourcewatch"
+)
+
+const ownedLabel = "test.promoter.argoproj.io/owned"
+
+var configMapGVK = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+
+var nsCounter atomic.Int32
+
+func newNamespace() string {
+	name := fmt.Sprintf("rw-%d", nsCounter.Add(1))
+	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+	return name
+}
+
+func createConfigMap(namespace, name string, owned bool) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+	if owned {
+		cm.Labels = map[string]string{ownedLabel: "gate"}
+	}
+	Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+}
+
+func ownedSelector() labels.Selector {
+	req, err := labels.NewRequirement(ownedLabel, selection.Exists, nil)
+	Expect(err).NotTo(HaveOccurred())
+	return labels.NewSelector().Add(*req)
+}
+
+type registryHarness struct {
+	registry *resourcewatch.Registry
+	queue    workqueue.TypedRateLimitingInterface[reconcile.Request]
+	cancel   context.CancelFunc
+}
+
+// newRegistry builds a Registry that connects as restCfg and feeds a work queue that records the name of every
+// object the watches observe.
+func newRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idle time.Duration) *registryHarness {
+	rctx, rcancel := context.WithCancel(ctx)
+	httpClient, err := rest.HTTPClientFor(restCfg)
+	Expect(err).NotTo(HaveOccurred())
+	mapper, err := apiutil.NewDynamicRESTMapper(restCfg, httpClient)
+	Expect(err).NotTo(HaveOccurred())
+	registry, err := resourcewatch.New(rctx, resourcewatch.Options{
+		Config:      restCfg,
+		HTTPClient:  httpClient,
+		Scheme:      scheme.Scheme,
+		Mapper:      mapper,
+		Selector:    ownedSelector(),
+		ScopeFor:    scopeFor,
+		SyncTimeout: 5 * time.Second,
+		IdleTimeout: idle,
+	})
+	Expect(err).NotTo(HaveOccurred())
+
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	src := registry.Source(handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
+	}))
+	Expect(src.Start(rctx, queue)).To(Succeed())
+	DeferCleanup(func() {
+		rcancel()
+		queue.ShutDown()
+	})
+	return &registryHarness{registry: registry, queue: queue, cancel: rcancel}
+}
+
+// drained returns the requests queued so far.
+func (h *registryHarness) drained() []types.NamespacedName {
+	var out []types.NamespacedName
+	for h.queue.Len() > 0 {
+		item, _ := h.queue.Get()
+		out = append(out, item.NamespacedName)
+		h.queue.Done(item)
+		h.queue.Forget(item)
+	}
+	return out
+}
+
+func listNames(reader client.Reader, namespace string) []string {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(configMapGVK.GroupVersion().WithKind("ConfigMapList"))
+	ExpectWithOffset(1, reader.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+	names := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		names = append(names, item.GetName())
+	}
+	return names
+}
+
+func gate(namespace, name string) types.NamespacedName {
+	return types.NamespacedName{Namespace: namespace, Name: name}
+}
+
+var _ = Describe("Registry", func() {
+	It("watches only the requested namespace and only labeled objects", func() {
+		nsA, nsB := newNamespace(), newNamespace()
+		createConfigMap(nsA, "owned-a", true)
+		createConfigMap(nsA, "foreign-a", false)
+		createConfigMap(nsB, "owned-b", true)
+
+		h := newRegistry(cfg, nil, time.Minute)
+		reader, err := h.registry.Acquire(ctx, gate(nsA, "g1"), configMapGVK, nsA)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(listNames(reader, nsA)).To(ConsistOf("owned-a"))
+		Expect(h.registry.Active()).To(ConsistOf(resourcewatch.Key{GVK: configMapGVK, Namespace: nsA}))
+
+		// Events follow the same filter: the labeled object in nsA, nothing from nsB or the unlabeled one.
+		createConfigMap(nsA, "owned-a2", true)
+		createConfigMap(nsA, "foreign-a2", false)
+		createConfigMap(nsB, "owned-b2", true)
+		Eventually(func(g Gomega) {
+			g.Expect(listNames(reader, nsA)).To(ConsistOf("owned-a", "owned-a2"))
+		}).Should(Succeed())
+		Consistently(h.drained, "500ms").ShouldNot(ContainElement(
+			Or(Equal(gate(nsA, "foreign-a2")), Equal(gate(nsB, "owned-b2")), Equal(gate(nsB, "owned-b")))))
+	})
+
+	It("shares a watch between users and stops it once idle", func() {
+		ns := newNamespace()
+		h := newRegistry(cfg, nil, 300*time.Millisecond)
+		key := resourcewatch.Key{GVK: configMapGVK, Namespace: ns}
+
+		_, err := h.registry.Acquire(ctx, gate(ns, "g1"), configMapGVK, ns)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = h.registry.Acquire(ctx, gate(ns, "g2"), configMapGVK, ns)
+		Expect(err).NotTo(HaveOccurred())
+		// Re-acquiring is idempotent.
+		_, err = h.registry.Acquire(ctx, gate(ns, "g1"), configMapGVK, ns)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.registry.Active()).To(Equal([]resourcewatch.Key{key}))
+
+		h.registry.Release(gate(ns, "g1"))
+		Consistently(h.registry.Active, "700ms").Should(Equal([]resourcewatch.Key{key}), "g2 still holds the watch")
+
+		h.registry.Release(gate(ns, "g2"))
+		Eventually(h.registry.Active, "5s").Should(BeEmpty())
+	})
+
+	It("moves a user to its new key and releases the old one", func() {
+		nsA, nsB := newNamespace(), newNamespace()
+		h := newRegistry(cfg, nil, 200*time.Millisecond)
+		_, err := h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsB)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(h.registry.Active, "5s").Should(Equal([]resourcewatch.Key{{GVK: configMapGVK, Namespace: nsB}}))
+	})
+
+	It("uses one cluster-wide watch when the scope hint says Cluster, and applies hint changes on the next acquire", func() {
+		nsA, nsB := newNamespace(), newNamespace()
+		createConfigMap(nsA, "owned-a", true)
+		createConfigMap(nsB, "owned-b", true)
+
+		var scope atomic.Value
+		scope.Store(resourcewatch.ScopeCluster)
+		h := newRegistry(cfg, func(context.Context, schema.GroupKind) (resourcewatch.Scope, error) {
+			return scope.Load().(resourcewatch.Scope), nil
+		}, 200*time.Millisecond)
+
+		readerA, err := h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = h.registry.Acquire(ctx, gate(nsB, "g"), configMapGVK, nsB)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.registry.Active()).To(Equal([]resourcewatch.Key{{GVK: configMapGVK}}))
+		Expect(listNames(readerA, nsB)).To(ConsistOf("owned-b"), "a cluster-wide watch serves every namespace")
+
+		scope.Store(resourcewatch.ScopeNamespace)
+		_, err = h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = h.registry.Acquire(ctx, gate(nsB, "g"), configMapGVK, nsB)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(h.registry.Active, "5s").Should(ConsistOf(
+			resourcewatch.Key{GVK: configMapGVK, Namespace: nsA},
+			resourcewatch.Key{GVK: configMapGVK, Namespace: nsB},
+		))
+	})
+
+	Context("with an identity that has only namespace RBAC", func() {
+		var (
+			restricted *rest.Config
+			userName   string
+		)
+		BeforeEach(func() {
+			userName = fmt.Sprintf("promoter-%d", nsCounter.Add(1))
+			user, err := testEnv.AddUser(envtest.User{Name: userName}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			restricted = user.Config()
+		})
+
+		grant := func(namespace string) {
+			Expect(k8sClient.Create(ctx, &rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "promoter-configmaps"},
+				Rules: []rbacv1.PolicyRule{{
+					APIGroups: []string{""}, Resources: []string{"configmaps"},
+					Verbs: []string{"get", "list", "watch", "create", "patch", "delete"},
+				}},
+			})).To(Succeed())
+			Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "promoter-configmaps"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "promoter-configmaps"},
+				Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: userName}},
+			})).To(Succeed())
+		}
+
+		It("reports forbidden promptly, then works once the namespace grants access", func() {
+			ns := newNamespace()
+			createConfigMap(ns, "owned", true)
+			h := newRegistry(restricted, nil, time.Minute)
+
+			start := time.Now()
+			_, err := h.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+			Expect(err).To(HaveOccurred())
+			Expect(resourcewatch.IsForbidden(err)).To(BeTrue(), "got %v", err)
+			Expect(err.Error()).To(ContainSubstring(userName))
+			Expect(time.Since(start)).To(BeNumerically("<", 4*time.Second), "a forbidden list must not wait for the sync timeout")
+
+			grant(ns)
+			// The reflector retries with backoff; no restart or re-creation is needed.
+			Eventually(func(g Gomega) {
+				reader, err := h.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(listNames(reader, ns)).To(ConsistOf("owned"))
+			}, "60s", "500ms").Should(Succeed())
+		})
+
+		It("works in a granted namespace while a cluster-wide hint stays forbidden", func() {
+			ns := newNamespace()
+			grant(ns)
+			createConfigMap(ns, "owned", true)
+
+			nsScoped := newRegistry(restricted, nil, time.Minute)
+			reader, err := nsScoped.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(listNames(reader, ns)).To(ConsistOf("owned"))
+
+			clusterScoped := newRegistry(restricted, func(context.Context, schema.GroupKind) (resourcewatch.Scope, error) {
+				return resourcewatch.ScopeCluster, nil
+			}, time.Minute)
+			_, err = clusterScoped.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+			Expect(resourcewatch.IsForbidden(err)).To(BeTrue(), "got %v", err)
+		})
+	})
+})
