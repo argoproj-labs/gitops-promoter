@@ -50,6 +50,7 @@ import (
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	acv1alpha1 "github.com/argoproj-labs/gitops-promoter/applyconfiguration/api/v1alpha1"
 	promotercache "github.com/argoproj-labs/gitops-promoter/internal/cache"
+	"github.com/argoproj-labs/gitops-promoter/internal/metrics"
 	"github.com/argoproj-labs/gitops-promoter/internal/resourcetemplate"
 	"github.com/argoproj-labs/gitops-promoter/internal/resourcewatch"
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
@@ -986,6 +987,24 @@ func resourceSelector() (labels.Selector, error) {
 	return selector.Add(instance...), nil
 }
 
+// resourceWatchCounts aggregates the running watches for the promoter_resource_watches metric.
+func (r *KubernetesResourceCommitStatusReconciler) resourceWatchCounts() []metrics.ResourceWatchCount {
+	counts := map[metrics.ResourceWatchCount]int{}
+	for _, stat := range r.watches.Stats() {
+		scope := resourcewatch.ScopeNamespace
+		if stat.Key.Namespace == "" {
+			scope = resourcewatch.ScopeCluster
+		}
+		counts[metrics.ResourceWatchCount{Group: stat.Key.GVK.Group, Kind: stat.Key.GVK.Kind, Scope: string(scope), State: string(stat.State)}]++
+	}
+	out := make([]metrics.ResourceWatchCount, 0, len(counts))
+	for labels, count := range counts {
+		labels.Count = count
+		out = append(out, labels)
+	}
+	return out
+}
+
 // watchScope resolves a kind's watch scope from ControllerConfiguration.spec.kubernetesResourceCommitStatus.watches.
 func (r *KubernetesResourceCommitStatusReconciler) watchScope(ctx context.Context, gk schema.GroupKind) (resourcewatch.Scope, error) {
 	scope, err := r.SettingsMgr.GetKubernetesResourceCommitStatusWatchScope(ctx, gk.Group, gk.Kind)
@@ -1034,6 +1053,7 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 	if err != nil {
 		return fmt.Errorf("failed to create the resource watch registry: %w", err)
 	}
+	metrics.SetResourceWatchesSource(r.resourceWatchCounts)
 
 	rateLimiter, err := settings.GetRateLimiterDirect[promoterv1alpha1.KubernetesResourceCommitStatusConfiguration, ctrl.Request](ctx, r.SettingsMgr)
 	if err != nil {

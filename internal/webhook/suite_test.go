@@ -60,12 +60,7 @@ var (
 	cancel     context.CancelFunc
 )
 
-var (
-	jobGVK       = schema.GroupVersionKind{Group: "batch", Version: "v1", Kind: "Job"}
-	configMapGVK = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
-	// widgetGVK is configured but not served, as when a CRD was removed after the controller started.
-	widgetGVK = schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Widget"}
-)
+var jobGVK = schema.GroupVersionKind{Group: "batch", Version: "v1", Kind: "Job"}
 
 // warningRecorder collects the admission warnings the API server relays.
 type warningRecorder struct {

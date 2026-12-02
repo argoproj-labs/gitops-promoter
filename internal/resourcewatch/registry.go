@@ -139,29 +139,28 @@ type Options struct {
 // Registry starts watches on demand and stops them once no user has needed them for IdleTimeout. A user (a
 // gate) holds at most one watch at a time; acquiring another releases the previous one.
 type Registry struct {
-	opts    Options
-	baseCtx context.Context
+	// baseCtx bounds every watch. A watch outlives the Acquire call that starts it, so it cannot use the
+	// caller's context.
+	baseCtx context.Context //nolint:containedctx // see above
 	events  chan event.GenericEvent
-
-	mu      sync.Mutex
 	watches map[Key]*watch
 	users   map[types.NamespacedName]Key
+	opts    Options
+	mu      sync.Mutex
 }
 
 type watch struct {
-	key      Key
 	cache    cache.Cache
 	informer cache.Informer
+	lastErr  error
 	cancel   context.CancelFunc
 	synced   chan struct{}
-
-	// refs and idleSince are guarded by Registry.mu.
-	refs      int
+	// idleSince and refs are guarded by Registry.mu.
 	idleSince time.Time
-
-	errMu     sync.Mutex
-	lastErr   error
 	lastErrAt time.Time
+	key       Key
+	refs      int
+	errMu     sync.Mutex
 }
 
 func (w *watch) setErr(err error) {
@@ -171,11 +170,11 @@ func (w *watch) setErr(err error) {
 	w.lastErrAt = time.Now()
 }
 
-// err returns the last watch error and when it was reported.
-func (w *watch) err() (error, time.Time) { //nolint:revive // the error is the primary result
+// lastError returns when the watch last reported an error, and the error (nil when it has none).
+func (w *watch) lastError() (time.Time, error) {
 	w.errMu.Lock()
 	defer w.errMu.Unlock()
-	return w.lastErr, w.lastErrAt
+	return w.lastErrAt, w.lastErr
 }
 
 // New returns a Registry whose watches run until ctx is cancelled. It starts a goroutine that stops idle
@@ -277,6 +276,53 @@ func (r *Registry) Active() []Key {
 	return keys
 }
 
+// State is the health of a watch.
+type State string
+
+const (
+	// StateSyncing is a watch that has not completed its first list and has reported no error.
+	StateSyncing State = "syncing"
+	// StateSynced is a watch that is serving current data.
+	StateSynced State = "synced"
+	// StateFailing is a watch that cannot list or reconnect, typically for missing RBAC.
+	StateFailing State = "failing"
+)
+
+// Stat describes one running watch.
+type Stat struct {
+	Key   Key
+	State State
+	// Users is the number of users holding the watch; 0 means it is idle and will be stopped.
+	Users int
+}
+
+// Stats returns a snapshot of the running watches.
+func (r *Registry) Stats() []Stat {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stats := make([]Stat, 0, len(r.watches))
+	for key, w := range r.watches {
+		stats = append(stats, Stat{Key: key, State: r.state(w), Users: w.refs})
+	}
+	return stats
+}
+
+func (r *Registry) state(w *watch) State {
+	at, err := w.lastError()
+	select {
+	case <-w.synced:
+		if err != nil && time.Since(at) < r.opts.StaleAfter {
+			return StateFailing
+		}
+		return StateSynced
+	default:
+		if err != nil {
+			return StateFailing
+		}
+		return StateSyncing
+	}
+}
+
 func compareStrings(a, b string) int {
 	switch {
 	case a < b:
@@ -323,7 +369,10 @@ func (r *Registry) unref(key Key) {
 	}
 }
 
-// start creates and starts the watch for key. Callers hold r.mu. It does not wait for the sync.
+// start creates and starts the watch for key. Callers hold r.mu. It does not wait for the sync. The watch runs
+// on the registry's context, not ctx: it outlives the call that starts it.
+//
+//nolint:contextcheck // see above
 func (r *Registry) start(ctx context.Context, key Key) (*watch, error) {
 	logger := log.FromContext(ctx).WithValues("watch", key.String())
 	w := &watch{key: key, synced: make(chan struct{})}
@@ -400,7 +449,7 @@ func (r *Registry) emit(ctx context.Context, obj any) {
 func (r *Registry) waitForSync(ctx context.Context, w *watch) error {
 	select {
 	case <-w.synced:
-		if err, at := w.err(); err != nil && time.Since(at) < r.opts.StaleAfter {
+		if at, err := w.lastError(); err != nil && time.Since(at) < r.opts.StaleAfter {
 			return &WatchError{Key: w.key, Err: fmt.Errorf("the watch is failing and its data may be stale: %w", err)}
 		}
 		return nil
@@ -417,14 +466,14 @@ func (r *Registry) waitForSync(ctx context.Context, w *watch) error {
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for the watch on %s: %w", w.key, ctx.Err())
 		case <-timeout.C:
-			if err, _ := w.err(); err != nil {
+			if _, err := w.lastError(); err != nil {
 				return &WatchError{Key: w.key, Err: err}
 			}
 			return &WatchError{Key: w.key, Err: fmt.Errorf("the watch did not sync within %s", r.opts.SyncTimeout)}
 		case <-poll.C:
 			// An error before the first sync is final for this attempt: the reflector backs off before retrying,
 			// so waiting longer only blocks the caller.
-			if err, _ := w.err(); err != nil {
+			if _, err := w.lastError(); err != nil {
 				return &WatchError{Key: w.key, Err: err}
 			}
 		}

@@ -39,12 +39,14 @@ var (
 )
 
 func TestResourceWatch(t *testing.T) {
+	t.Parallel()
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "resourcewatch Suite")
 }
 
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	//nolint:fatcontext // ctx is intentionally reassigned in test setup
 	ctx, cancel = context.WithCancel(context.Background())
 
 	testEnv = &envtest.Environment{}

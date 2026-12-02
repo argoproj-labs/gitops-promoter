@@ -203,10 +203,11 @@ var _ = Describe("Registry", func() {
 		createConfigMap(nsA, "owned-a", true)
 		createConfigMap(nsB, "owned-b", true)
 
-		var scope atomic.Value
-		scope.Store(resourcewatch.ScopeCluster)
+		var scope atomic.Pointer[resourcewatch.Scope]
+		setScope := func(s resourcewatch.Scope) { scope.Store(&s) }
+		setScope(resourcewatch.ScopeCluster)
 		h := newRegistry(cfg, func(context.Context, schema.GroupKind) (resourcewatch.Scope, error) {
-			return scope.Load().(resourcewatch.Scope), nil
+			return *scope.Load(), nil
 		}, 200*time.Millisecond)
 
 		readerA, err := h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
@@ -216,7 +217,7 @@ var _ = Describe("Registry", func() {
 		Expect(h.registry.Active()).To(Equal([]resourcewatch.Key{{GVK: configMapGVK}}))
 		Expect(listNames(readerA, nsB)).To(ConsistOf("owned-b"), "a cluster-wide watch serves every namespace")
 
-		scope.Store(resourcewatch.ScopeNamespace)
+		setScope(resourcewatch.ScopeNamespace)
 		_, err = h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = h.registry.Acquire(ctx, gate(nsB, "g"), configMapGVK, nsB)
@@ -265,6 +266,9 @@ var _ = Describe("Registry", func() {
 			Expect(resourcewatch.IsForbidden(err)).To(BeTrue(), "got %v", err)
 			Expect(err.Error()).To(ContainSubstring(userName))
 			Expect(time.Since(start)).To(BeNumerically("<", 4*time.Second), "a forbidden list must not wait for the sync timeout")
+			Expect(h.registry.Stats()).To(ConsistOf(resourcewatch.Stat{
+				Key: resourcewatch.Key{GVK: configMapGVK, Namespace: ns}, State: resourcewatch.StateFailing, Users: 1,
+			}))
 
 			grant(ns)
 			// The reflector retries with backoff; no restart or re-creation is needed.
@@ -273,6 +277,9 @@ var _ = Describe("Registry", func() {
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(listNames(reader, ns)).To(ConsistOf("owned"))
 			}, "60s", "500ms").Should(Succeed())
+			Expect(h.registry.Stats()).To(ConsistOf(resourcewatch.Stat{
+				Key: resourcewatch.Key{GVK: configMapGVK, Namespace: ns}, State: resourcewatch.StateSynced, Users: 1,
+			}))
 		})
 
 		It("works in a granted namespace while a cluster-wide hint stays forbidden", func() {

@@ -11,8 +11,8 @@ created kind's schema.
 
 ## How it works
 
-1. **Configure the kinds.** List the resource kinds gates may create in
-   `ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources`.
+1. **Grant access.** Give the controller's ServiceAccount access to the kind in the gate's namespace (see
+   [RBAC](#rbac)). RBAC is the only allowlist: there is no list of kinds to configure.
 2. **Write the gate.** `KubernetesResourceCommitStatus` holds the template (an ordinary Kubernetes object whose
    string values may contain `${ }` expressions), declares the commit status `key`, and holds the phase expression.
 3. **The controller reconciles.** Per applicable environment it renders the template, creates (or re-applies) the
@@ -22,13 +22,82 @@ created kind's schema.
 
 ```mermaid
 flowchart LR
-  CC[ControllerConfiguration<br/>resources: batch/v1 Job] -->|allows| G
+  RB[RoleBinding in the gate's namespace] -->|allows| G
   G[KubernetesResourceCommitStatus<br/>spec.template] -->|creates per environment + SHA| J[batch/v1 Job]
   J -->|status → CEL| G
   G -->|upserts| CS[CommitStatus]
 ```
 
+## RBAC
+
+The controller manages the created resources as its own ServiceAccount (`promoter-controller-manager` in
+`promoter-system` in the default install). It needs `get`, `list`, `watch`, `create`, `patch`, and `delete` on the
+kind **in each namespace that has a gate for it**, and nothing anywhere else. The shipped manifests grant none of
+this, so the controller can only create what a namespace has opted into.
+
+A Role and RoleBinding in the gate's namespace is enough:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: promoter-jobs
+  namespace: team-a
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: promoter-jobs
+  namespace: team-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: promoter-jobs
+subjects:
+  - kind: ServiceAccount
+    name: promoter-controller-manager
+    namespace: promoter-system
+```
+
+A namespace administrator can create both objects without help from the platform team: Kubernetes lets you grant
+permissions you hold yourself, so anyone who may manage Jobs and RoleBindings in the namespace may delegate Jobs to
+the controller. The same rule means a namespace can never give the controller more than its own administrators
+have.
+
+Platform teams that prefer to hand out a ready-made rule set can publish a `ClusterRole` per kind and have each
+namespace bind it with a `RoleBinding`; binding it with a `ClusterRoleBinding` grants the kind in every namespace.
+
+> [!IMPORTANT]
+> Anyone who can create a `KubernetesResourceCommitStatus` in a namespace can make the controller create the kinds
+> that namespace has granted, with the controller's permissions there. Grant kinds whose impact is bounded to the
+> namespace (Jobs, Workflows, AnalysisRuns), and treat permission to create gates like permission to create those
+> kinds.
+
+### When access is missing
+
+The gate reports the problem in its `Ready` condition, in the namespace where the fix belongs. The message carries
+the API server's refusal, which names the controller's identity and the verb, and what to grant:
+
+```text
+cannot watch Job (batch/v1) in namespace team-a: failed to list batch/v1, Kind=Job: jobs.batch is forbidden:
+User "system:serviceaccount:promoter-system:promoter-controller-manager" cannot list resource "jobs" in API group
+"batch" in the namespace "team-a". Grant the controller's ServiceAccount get, list, watch, create, patch, and delete
+on "jobs" (API group "batch") with a Role and RoleBinding in namespace "team-a"; the gate recovers on its own once
+access is granted
+```
+
+Nothing needs restarting or re-creating after the grant: the watch retries, and the gate reconciles within seconds.
+A namespace without access does not affect gates in other namespaces. If access is revoked later, the gate returns
+to `Ready=False` when the controller next fails to write the resource or to reconnect its watch.
+
 ## Controller configuration
+
+No configuration is required. The controller starts a watch for a kind in a namespace when the first gate there
+needs it, limited to the resources it created, and stops it a few minutes after the last such gate is gone.
 
 ```yaml
 apiVersion: promoter.argoproj.io/v1alpha1
@@ -39,69 +108,24 @@ metadata:
 spec:
   kubernetesResourceCommitStatus:
     workQueue: { ... }
-    resources:
+    watches:
       - group: batch
-        version: v1
         kind: Job
-      - group: argoproj.io
-        version: v1alpha1
-        kind: Workflow
-      - group: tekton.dev
-        version: v1
-        kind: PipelineRun
-      - group: argoproj.io
-        version: v1alpha1
-        kind: AnalysisRun
-      - group: ""            # core group, for example core/v1 ConfigMap
-        version: v1
-        kind: ConfigMap
+        scope: Cluster
 ```
 
 | Field | Values | Description |
 | --- | --- | --- |
-| `resources[]` | `{group, version, kind}` | Namespaced kinds gates may create. Each entry produces one informer on the kind. Cluster-scoped kinds are rejected. |
+| `watches[]` | `{group, kind, scope}` | Watch scope per kind. `Namespace` (the default for kinds that are not listed) runs one watch per namespace that has a gate for the kind. `Cluster` runs a single cluster-wide watch for the kind. Use the empty string as `group` for core kinds such as ConfigMap. |
+| `namespaceMetadata` | `Enabled` (default), `Disabled` | Whether the controller reads the gate's namespace to fill the `NamespaceMetadata` expression variable. |
 
-`resources` is a **startup setting**: the ControllerConfiguration controller shuts the process down when it changes so
-the informers are rebuilt on restart (single-replica installs restart automatically; HA installs need a rolling
-restart, the same as [`instanceID`](../../multi-install.md)).
+`scope: Cluster` trades privilege for connections: it needs `list` and `watch` on the kind in **every** namespace
+(a `ClusterRole` and `ClusterRoleBinding`), and replaces one watch per namespace with one watch in total. Consider it
+when a kind has gates in hundreds of namespaces; the [`promoter_resource_watches`](../../monitoring/metrics.md#promoter_resource_watches)
+metric shows how many watches each kind uses. `create`, `patch`, and `delete` can still be granted per namespace.
 
-`spec.kubernetesResourceCommitStatus.namespaceMetadata` (`Enabled` by default) controls whether the controller reads
-the gate's namespace to fill the `NamespaceMetadata` expression variable; set it to `Disabled` to skip the read.
-
-### RBAC
-
-RBAC for the configured kinds cannot be generated ahead of time; grant the controller ServiceAccount
-(`promoter-controller-manager` in `promoter-system`) `get`, `list`, `watch`, `create`, `patch`, and `delete` on every
-listed kind:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: promoter-kubernetesresource-jobs
-rules:
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "watch", "create", "patch", "delete"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: promoter-kubernetesresource-jobs
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: promoter-kubernetesresource-jobs
-subjects:
-  - kind: ServiceAccount
-    name: promoter-controller-manager
-    namespace: promoter-system
-```
-
-> [!IMPORTANT]
-> Anyone who can create a `KubernetesResourceCommitStatus` can make the controller create the configured kinds in
-> that namespace with the controller's permissions. Only list kinds you are comfortable delegating this way, and
-> prefer kinds whose impact is bounded to the namespace (Jobs, Workflows, AnalysisRuns).
+Changes to `watches` apply to each gate on its next reconcile (at the latest after the work queue's
+`requeueDuration`); the controller does not restart.
 
 ## The gate
 
@@ -128,7 +152,7 @@ spec:
 | `key` | Commit status key matched against `proposedCommitStatuses` / `activeCommitStatuses`. |
 | `reportOn` | `proposed` (default) creates the resource for the proposed hydrated SHA and reports on it; `active` uses the active hydrated SHA. |
 | `publishTo` | Copied to the child CommitStatus. Default `["scm"]`. |
-| `template` | The object to create, see below. Its `apiVersion`/`kind` must be listed in the ControllerConfiguration. |
+| `template` | The object to create, see below. Its `apiVersion`/`kind` must be a namespaced kind the cluster serves, and the controller needs [RBAC](#rbac) on it in the gate's namespace. |
 | `lifecycle.mode` | `PerSha` (default) or `InPlace`, see below. |
 | `lifecycle.historyLimit` | Resources kept per environment in `PerSha` mode, including the current one (default 1). |
 | `phase.expression` | CEL expression, see below. |
@@ -348,8 +372,8 @@ The [examples](#examples) below show phase expressions for Argo Workflows, Tekto
 
 Every example on this page is a file in the repository's test data, included here verbatim. The test suite admits
 each one through the admission webhook against the real CRD of its kind, then runs it in the controller: it checks
-the created resource and reports a phase from the status the kind's own controller would write. For each kind, list
-it in the [ControllerConfiguration](#controller-configuration) and grant the controller [RBAC](#rbac) on it.
+the created resource and reports a phase from the status the kind's own controller would write. For each kind,
+grant the controller [RBAC](#rbac) on it in the gate's namespace.
 
 ### Job
 
@@ -432,9 +456,9 @@ status:
         lastValidationTime: "2026-10-31T00:59:58Z"
 ```
 
-`Ready=False` reports configuration problems: a template without `apiVersion`/`kind`, a kind that is not listed in the
-ControllerConfiguration, an expression that does not compile or type-check, a rendered object the API server rejects,
-an invalid phase expression result, or missing RBAC on the kind (the API server's `forbidden` error names the verb).
+`Ready=False` reports configuration problems: a template without `apiVersion`/`kind`, a kind the cluster does not
+serve or that is cluster-scoped, an expression that does not compile or type-check, a rendered object the API server rejects,
+an invalid phase expression result, or [missing RBAC](#when-access-is-missing) on the kind in the gate's namespace.
 
 Created resources carry these labels, which also drive pruning:
 

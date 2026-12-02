@@ -196,6 +196,24 @@ A counter for the number of times the ArgoCD application watch event handler is 
 
 No labels.
 
+## promoter_resource_watches
+
+A gauge of the watches the [KubernetesResourceCommitStatus](../gating-promotions/built-in-gates/kubernetes-resource-commit-status.md)
+controller currently runs on the kinds gates create. The controller starts a watch when the first gate needs it and
+stops it a few minutes after the last one is gone, so the value follows the gates that exist.
+
+Use it to find namespaces that have not granted the controller access (`state="failing"`), and to decide whether a
+kind used in many namespaces is worth a `scope: Cluster` entry in
+`ControllerConfiguration.spec.kubernetesResourceCommitStatus.watches`.
+
+Labels:
+
+* `group`: API group of the watched kind (empty for core kinds).
+* `kind`: API kind of the watched kind, for example `Job`.
+* `scope`: `Namespace` (one watch per namespace with gates) or `Cluster` (one cluster-wide watch).
+* `state`: `syncing` (first list in progress), `synced`, or `failing` (the list or watch is refused or cannot
+  reconnect, usually for missing RBAC).
+
 ## promoter_kubernetes_resources
 
 A gauge of how many `promoter.argoproj.io` custom resources currently exist in the **local** Kubernetes cluster, broken out by API kind and readiness (for example `PromotionStrategy`, `GitRepository`).

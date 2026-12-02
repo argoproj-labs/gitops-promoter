@@ -10,7 +10,7 @@ spec:
   promotionStrategyRef:
     name: promotionstrategy-sample
   reportOn: proposed
-  # Requires batch/v1 Job in ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources.
+  # Requires RBAC for the controller on batch/v1 Job in this namespace (a Role and RoleBinding are enough).
   template:
     apiVersion: batch/v1
     kind: Job

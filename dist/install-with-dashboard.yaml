@@ -3955,15 +3955,16 @@ spec:
                     - Enabled
                     - Disabled
                     type: string
-                  resources:
+                  watches:
                     description: |-
-                      Resources lists the namespaced resource kinds that KubernetesResourceCommitStatus gates may create.
-                      Each entry produces one informer on the kind.
-                      Changing this list requires a controller restart; the ControllerConfiguration controller shuts the
-                      process down when it detects a change, like spec.instanceID.
+                      Watches tunes how the controller watches the resources gates create, per kind. A kind that is not listed
+                      is watched per namespace, which needs list and watch only in the namespaces that have gates. List a kind
+                      with scope Cluster to use one cluster-wide watch for it instead, which needs cluster-wide list and watch
+                      and saves watch connections when the kind is used in many namespaces.
+                      Changes apply to each gate on its next reconcile; no restart is needed.
                     items:
-                      description: ResourceGroupVersionKind identifies an API kind
-                        installed in the cluster.
+                      description: KubernetesResourceWatch sets the watch scope for
+                        one kind, in every version.
                       properties:
                         group:
                           description: Group is the API group. Use the empty string
@@ -3977,23 +3978,23 @@ spec:
                           minLength: 1
                           pattern: ^[A-Z][A-Za-z0-9]*$
                           type: string
-                        version:
-                          description: Version is the API version, for example v1
-                            or v1alpha1.
-                          maxLength: 63
-                          minLength: 1
-                          pattern: ^[a-z0-9]+$
+                        scope:
+                          description: |-
+                            Scope is Namespace (one watch per namespace with gates, the default for unlisted kinds) or Cluster (one
+                            cluster-wide watch).
+                          enum:
+                          - Namespace
+                          - Cluster
                           type: string
                       required:
                       - group
                       - kind
-                      - version
+                      - scope
                       type: object
                     maxItems: 50
                     type: array
                     x-kubernetes-list-map-keys:
                     - group
-                    - version
                     - kind
                     x-kubernetes-list-type: map
                   workQueue:
@@ -12944,7 +12945,7 @@ spec:
             slowDelay: 5m
       requeueDuration: 5m
   kubernetesResourceCommitStatus:
-    resources: []
+    watches: []
     workQueue:
       maxConcurrentReconciles: 10
       rateLimiter:

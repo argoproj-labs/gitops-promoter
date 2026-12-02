@@ -68,6 +68,7 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 	)
 
 	BeforeAll(func() {
+		//nolint:fatcontext // ctx is intentionally reassigned in test setup
 		ctx, cancel = context.WithCancel(context.Background())
 		var adminCfg *rest.Config
 		env, adminCfg, admin = createAndStartTestEnv()
