@@ -10,8 +10,8 @@ spec:
   key: smoke-test
   # proposed (default) creates the resource for the proposed hydrated SHA; active uses the live SHA.
   reportOn: proposed
-  # The object created per environment. Its kind must be listed in
-  # ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources (here batch/v1 Job).
+  # The object created per environment. Any namespaced kind works once promoter-gate-resources has access to it
+  # in this namespace (here batch/v1 Job).
   # String values may contain ${ } CEL expressions; a value that is exactly one expression keeps its type.
   template:
     apiVersion: batch/v1

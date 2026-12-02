@@ -12,9 +12,10 @@ errors in its status and creates nothing.
 
 ## What is checked
 
-- `spec.template` must carry a literal `apiVersion` and `kind`, the kind must be one of the
-  [configured resources](../gating-promotions/built-in-gates/kubernetes-resource-commit-status.md#controller-configuration),
-  and the cluster must serve it.
+- `spec.template` must carry a literal `apiVersion` and `kind`, and the kind must be a namespaced kind the cluster
+  serves. Whether gates may create it in the gate's namespace is an
+  [RBAC](../gating-promotions/built-in-gates/kubernetes-resource-commit-status.md#rbac) question, which the
+  controller reports in the gate's status.
 - Every `${ }` expression must compile against its variables. A misspelled variable or a misspelled field of a typed
   variable (`Environment.propsed`) is an error.
 - A standalone expression, or a literal, must have the type of the field it populates: `parallelism: ${ Sha }`
@@ -95,10 +96,9 @@ installs and are validated by theirs.
 ### Several controllers in one cluster
 
 `ValidatingWebhookConfiguration` is cluster-scoped, so each install needs its own name for it, its Service, and its
-Secret (pass the matching `--webhook-*` flags), just as each needs its own namespace and `namePrefix`. Each webhook
-validates only against its controller's configured kinds, so an install that does not reconcile a gate should not
-validate it either: give every install's webhook a `namespaceSelector` (or an `objectSelector` on the instance-id
-label) that matches the gates it owns.
+Secret (pass the matching `--webhook-*` flags), just as each needs its own namespace and `namePrefix`. An install
+should validate only the gates it reconciles: give every install's webhook a `namespaceSelector` (or an
+`objectSelector` on the instance-id label) that matches the gates it owns.
 
 ## Failure behavior
 

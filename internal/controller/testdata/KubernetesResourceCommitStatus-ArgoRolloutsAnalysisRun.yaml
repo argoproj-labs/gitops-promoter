@@ -10,7 +10,7 @@ spec:
   # Analyze what is live in each environment; list the key in activeCommitStatuses so a bad error rate
   # blocks promotion to the next environment.
   reportOn: active
-  # Requires argoproj.io/v1alpha1 AnalysisRun in ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources.
+  # Requires promoter-gate-resources to have access to argoproj.io/v1alpha1 AnalysisRun in this namespace.
   template:
     apiVersion: argoproj.io/v1alpha1
     kind: AnalysisRun

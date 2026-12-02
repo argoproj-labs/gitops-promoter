@@ -8,7 +8,7 @@ spec:
     name: demo
   key: security-scan
   reportOn: proposed
-  # Requires tekton.dev/v1 PipelineRun in ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources.
+  # Requires promoter-gate-resources to have access to tekton.dev/v1 PipelineRun in this namespace.
   template:
     apiVersion: tekton.dev/v1
     kind: PipelineRun

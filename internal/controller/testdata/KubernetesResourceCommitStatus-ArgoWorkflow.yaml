@@ -8,7 +8,7 @@ spec:
     name: demo
   key: integration-tests
   reportOn: proposed
-  # Requires argoproj.io/v1alpha1 Workflow in ControllerConfiguration.spec.kubernetesResourceCommitStatus.resources.
+  # Requires promoter-gate-resources to have access to argoproj.io/v1alpha1 Workflow in this namespace.
   template:
     apiVersion: argoproj.io/v1alpha1
     kind: Workflow

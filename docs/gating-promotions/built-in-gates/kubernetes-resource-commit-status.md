@@ -9,41 +9,12 @@ status phase (`pending`, `success`, or `failure`). The CEL environment is the on
 rules and admission policies, with the same extension libraries, and expressions are type-checked against the
 created kind's schema.
 
-## How it works
+## Quick start
 
-1. **Grant access.** Give the `promoter-gate-resources` ServiceAccount access to the kind in the gate's namespace (see
-   [RBAC](#rbac)). RBAC is the only allowlist: there is no list of kinds to configure.
-2. **Write the gate.** `KubernetesResourceCommitStatus` holds the template (an ordinary Kubernetes object whose
-   string values may contain `${ }` expressions), declares the commit status `key`, and holds the phase expression.
-3. **The controller reconciles.** Per applicable environment it renders the template, creates (or re-applies) the
-   resource in the gate's namespace, evaluates the phase expression against the live object, writes a child
-   `CommitStatus`, and mirrors the result in `status.environments[]`. Status changes on the resource trigger a
-   reconcile immediately through a watch.
+Three objects make a gate. This one runs a smoke-test Job against every proposed commit.
 
-```mermaid
-flowchart LR
-  RB[RoleBinding in the gate's namespace] -->|allows| G
-  G[KubernetesResourceCommitStatus<br/>spec.template] -->|creates per environment + SHA| J[batch/v1 Job]
-  J -->|status → CEL| G
-  G -->|upserts| CS[CommitStatus]
-```
-
-## RBAC
-
-The controller does not create gate resources as itself. It acts as a separate ServiceAccount,
-`promoter-gate-resources` in the controller's namespace (`promoter-system` in the default install), for everything it
-does to them: reading, watching, creating, patching, and deleting.
-
-The separation is deliberate. The controller's own permissions exist for its own work: it may create CommitStatuses
-and PullRequests, for example. If gates created resources with those permissions, anyone who could create a gate
-could have the controller create such an object for them. Access granted to `promoter-gate-resources` is, by
-definition, access meant for gates, and the controller is only allowed to impersonate that one ServiceAccount.
-
-`promoter-gate-resources` ships with no access to any kind a gate could create. It needs `get`, `list`, `watch`,
-`create`, `patch`, and `delete` on the kind **in each namespace that has a gate for it**, and nothing anywhere else,
-so gates can only create what a namespace has opted into.
-
-A Role and RoleBinding in the gate's namespace is enough:
+**1. Allow gates to manage Jobs in your namespace.** Gates create resources as the `promoter-gate-resources`
+ServiceAccount, which starts with no access. A namespace administrator can grant it:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -71,24 +42,75 @@ subjects:
     namespace: promoter-system
 ```
 
+**2. Write the gate.** It holds the object to create, with `${ }` expressions for the commit and environment, and an
+expression that turns the object's status into `pending`, `success`, or `failure`:
+
+```yaml
+{!internal/controller/testdata/KubernetesResourceCommitStatus.yaml!}
+```
+
+**3. Require the gate's key on the PromotionStrategy:**
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: PromotionStrategy
+metadata:
+  name: demo
+spec:
+  proposedCommitStatuses:
+    - key: smoke-test
+```
+
+If something is wrong, the gate's `Ready` condition says what: a template the kind's schema rejects, an expression
+that does not compile, or [missing access](#when-access-is-missing).
+
+## How a gate behaves
+
+```mermaid
+flowchart LR
+  RB[RoleBinding in the gate's namespace] -->|allows| G
+  G[KubernetesResourceCommitStatus<br/>spec.template] -->|creates per environment + SHA| J[batch/v1 Job]
+  J -->|status → CEL| G
+  G -->|upserts| CS[CommitStatus]
+```
+
+**When the resource is created.** As soon as the PromotionStrategy reports a hydrated SHA for an environment, the
+controller creates that environment's resource: the proposed SHA with `reportOn: proposed` (the default), the live
+SHA with `reportOn: active`. With `proposed`, that usually means every environment's resource is created when a commit
+is hydrated, before earlier environments have promoted. It does not wait for promotion to reach the environment. To
+hold a later environment's run, compute a field from `Environment`, as the `suspend` line in the gate above does.
+
+**Where it runs.** In the gate's namespace, in the cluster the controller runs in. A check against an environment in
+another cluster has to reach it over the network.
+
+**What blocks promotion.** Promotion needs a `success` report for the exact SHA being promoted. Anything else blocks
+it: a resource still running, a failure, and also a gate that cannot reconcile. A gate with missing access or an
+invalid template reports nothing for a new SHA, and Promoter treats a missing report as `pending`.
+
+**No timeout.** A resource that never finishes leaves the gate `pending` indefinitely. Bound the run in the
+template, for example `activeDeadlineSeconds` on a Job or Workflow, or `timeouts` on a PipelineRun.
+
+**Rerunning a failure.** A failed SHA stays failed: the controller does not create the resource again. Either push
+a new commit, or set [`lifecycle.retryOnDelete`](#lifecycle-modes) and delete the failed resource to run it again.
+
+**What the resource can do.** The gate only creates the object. What runs afterwards runs with the permissions its
+own spec gives it: a Job's pod uses the `serviceAccountName` in the template, or the namespace's default
+ServiceAccount. That is unrelated to `promoter-gate-resources`.
+
+## RBAC
+
+`promoter-gate-resources` needs `get`, `list`, `watch`, `create`, `patch`, and `delete` on the kind **in each
+namespace that has a gate for it**. The Role and RoleBinding in the [quick start](#quick-start) are enough.
+
 A namespace administrator can create both objects without help from the platform team: Kubernetes lets you grant
 permissions you hold yourself, so anyone who may manage Jobs and RoleBindings in the namespace may delegate Jobs to
 gates. The same rule means a namespace can never give gates more than its own administrators have.
-
-Platform teams that prefer to hand out a ready-made rule set can publish a `ClusterRole` per kind and have each
-namespace bind it with a `RoleBinding`; binding it with a `ClusterRoleBinding` grants the kind in every namespace, and
-also switches the controller to a single watch for the kind (see [Watches and scale](#watches-and-scale)).
 
 > [!IMPORTANT]
 > Anyone who can create a `KubernetesResourceCommitStatus` in a namespace can have the kinds that namespace granted
 > to `promoter-gate-resources` created there. Grant kinds whose impact is bounded to the namespace (Jobs, Workflows,
 > AnalysisRuns), and treat permission to create gates like permission to create those kinds. Do not grant it
 > Promoter's own kinds, such as CommitStatus or PullRequest.
-
-The install grants `promoter-gate-resources` one thing: `update` on the finalizers of
-`KubernetesResourceCommitStatus`. Created resources are owned by their gate, and clusters that enforce owner
-reference permissions require that of whoever sets the reference. If your installation uses another name for the
-ServiceAccount, pass it to the controller with `--gate-resources-service-account`.
 
 ### When access is missing
 
@@ -108,57 +130,7 @@ within seconds and at most after about a minute.
 A namespace without access does not affect gates in other namespaces. If access is revoked later, the gate returns
 to `Ready=False` when the controller next fails to write the resource or to reconnect its watch.
 
-## Watches and scale
-
-The controller watches the resources it creates so a status change triggers a reconcile immediately. How it
-watches a kind follows from the access you gave `promoter-gate-resources`:
-
-- **Namespace access only** (a `RoleBinding` per namespace): one watch per namespace, started when the first gate
-  there needs the kind and stopped a few minutes after the last such gate is gone.
-- **Cluster-wide `list` and `watch` on the kind** (a `ClusterRoleBinding`): a single watch for the kind, serving
-  every namespace.
-
-There is nothing to configure: granting cluster-wide access is how you opt a kind into the single watch. `create`,
-`patch`, and `delete` can still be granted per namespace. Either way the watch is limited to the resources the
-controller created.
-
-The controller decides once per kind, the first time a gate needs it, and keeps that choice until it restarts.
-**Restart the controller after granting or revoking cluster-wide `list` and `watch` on a kind.** Until then:
-
-- access granted later is not used for watching: the kind keeps its per-namespace watches, which still work;
-- access revoked later leaves the cluster-wide watch unable to reconnect, and gates for the kind report
-  `Ready=False` once it drops.
-
-Each namespace watch costs the controller roughly 100 KiB of memory and 14 goroutines, and one watch stream on the API
-server. After a restart the controller starts at most 20 watches per second, so gates in 600 namespaces take about half
-a minute to all be watched again. Namespace watches are fine for hundreds of namespaces; for a kind with gates in
-thousands, grant cluster-wide `list` and `watch`. The
-[`promoter_resource_watches`](../../monitoring/metrics.md#promoter_resource_watches) metric shows how many watches each
-kind uses.
-
-`ControllerConfiguration.spec.kubernetesResourceCommitStatus.namespaceMetadata` (`Enabled` by default) controls whether
-the controller reads the gate's namespace to fill the `NamespaceMetadata` expression variable; set it to `Disabled`
-to skip the read.
-
-## The gate
-
-A gate that runs a smoke-test Job against every proposed commit:
-
-```yaml
-{!internal/controller/testdata/KubernetesResourceCommitStatus.yaml!}
-```
-
-Declare the key on the PromotionStrategy as usual:
-
-```yaml
-apiVersion: promoter.argoproj.io/v1alpha1
-kind: PromotionStrategy
-metadata:
-  name: demo
-spec:
-  proposedCommitStatuses:
-    - key: smoke-test
-```
+## Fields
 
 | Field | Description |
 | --- | --- |
@@ -173,8 +145,8 @@ spec:
 
 ## The template
 
-`spec.template` is an ordinary Kubernetes object. `apiVersion` and `kind` must be literal and name a configured
-kind. `metadata.name`, `metadata.namespace`, and `status` are ignored because the controller sets them;
+`spec.template` is an ordinary Kubernetes object. `apiVersion` and `kind` must be literal and name a namespaced kind
+the cluster serves. `metadata.name`, `metadata.namespace`, and `status` are ignored because the controller sets them;
 `metadata.labels` and `metadata.annotations` are kept and merged under the controller's labels. Everything else is
 copied into the created resource.
 
@@ -379,7 +351,19 @@ For a Job, counting pods instead of reading conditions:
 {!internal/controller/testdata/KubernetesResourceCommitStatus-JobPodCountsPhase.cel!}
 ```
 
-The [examples](#examples) below show phase expressions for Argo Workflows, Tekton, and Argo Rollouts.
+### Phase expressions for common kinds
+
+Each of these is a tested example on this page that you can copy and adjust:
+
+| Kind | `success` when | `failure` when | Expression |
+| --- | --- | --- | --- |
+| `batch/v1` Job | condition `Complete` is `True` | condition `Failed` is `True` | [quick start](#quick-start) |
+| `batch/v1` Job, by pod counts | `status.succeeded` is above 0 | `status.failed` is above 0 | above |
+| Argo Workflows `Workflow` | `status.phase` is `Succeeded` | `status.phase` is `Failed` or `Error` | [Argo Workflows](#argo-workflows) |
+| Tekton `PipelineRun` | condition `Succeeded` is `True` and a result has the expected value | condition `Succeeded` is `False`, or the result is missing or wrong | [Tekton](#tekton) |
+| Argo Rollouts `AnalysisRun` | `status.phase` is `Successful` | `status.phase` is `Failed`, `Error`, or `Inconclusive` | [Argo Rollouts AnalysisRun](#argo-rollouts-analysisrun) |
+
+Everything else is `pending`.
 
 ## Examples
 
@@ -390,7 +374,7 @@ grant `promoter-gate-resources` [RBAC](#rbac) on it in the gate's namespace.
 
 ### Job
 
-See [the gate](#the-gate) above. `suspend` holds the first production run until something is live there, and a
+See the [quick start](#quick-start). `suspend` holds the first production run until something is live there, and a
 standalone expression computes the whole `env` list.
 
 ### Argo Workflows
@@ -489,7 +473,64 @@ pruning orders by because `metadata.creationTimestamp` only has second granulari
 The gate is the controller owner of every resource it creates and of its CommitStatuses, so deleting the gate garbage
 collects them.
 
-## Multiple controller installs
+## Operating
+
+This section is for whoever installs and runs the controller.
+
+### The gate-resources ServiceAccount
+
+The controller does not create gate resources as itself. It acts as a separate ServiceAccount,
+`promoter-gate-resources` in the controller's namespace (`promoter-system` in the default install), for everything it
+does to them: reading, watching, creating, patching, and deleting.
+
+The separation is deliberate. The controller's own permissions exist for its own work: it may create CommitStatuses
+and PullRequests, for example. If gates created resources with those permissions, anyone who could create a gate
+could have the controller create such an object for them. Access granted to `promoter-gate-resources` is, by
+definition, access meant for gates, and the controller is only allowed to impersonate that one ServiceAccount.
+
+The install grants `promoter-gate-resources` one thing: `update` on the finalizers of
+`KubernetesResourceCommitStatus`. Created resources are owned by their gate, and clusters that enforce owner
+reference permissions require that of whoever sets the reference. It has no access to any kind a gate could create
+until someone grants it, so gates can only create what a namespace has opted into. If your installation uses another
+name for the ServiceAccount, pass it to the controller with `--gate-resources-service-account`.
+
+To hand out a ready-made rule set, publish a `ClusterRole` per kind and have each namespace bind it to
+`promoter-gate-resources` with a `RoleBinding`. Binding it with a `ClusterRoleBinding` grants the kind in every
+namespace, and also switches the controller to a single watch for the kind, as described next.
+
+### Watches and scale
+
+The controller watches the resources it creates so a status change triggers a reconcile immediately. How it
+watches a kind follows from the access you gave `promoter-gate-resources`:
+
+- **Namespace access only** (a `RoleBinding` per namespace): one watch per namespace, started when the first gate
+  there needs the kind and stopped a few minutes after the last such gate is gone.
+- **Cluster-wide `list` and `watch` on the kind** (a `ClusterRoleBinding`): a single watch for the kind, serving
+  every namespace.
+
+There is nothing to configure: granting cluster-wide access is how you opt a kind into the single watch. `create`,
+`patch`, and `delete` can still be granted per namespace. Either way the watch is limited to the resources the
+controller created.
+
+The controller decides once per kind, the first time a gate needs it, and keeps that choice until it restarts.
+**Restart the controller after granting or revoking cluster-wide `list` and `watch` on a kind.** Until then:
+
+- access granted later is not used for watching: the kind keeps its per-namespace watches, which still work;
+- access revoked later leaves the cluster-wide watch unable to reconnect, and gates for the kind report
+  `Ready=False` once it drops.
+
+Each namespace watch costs the controller roughly 100 KiB of memory and 14 goroutines, and one watch stream on the API
+server. After a restart the controller starts at most 20 watches per second, so gates in 600 namespaces take about half
+a minute to all be watched again. Namespace watches are fine for hundreds of namespaces; for a kind with gates in
+thousands, grant cluster-wide `list` and `watch`. The
+[`promoter_resource_watches`](../../monitoring/metrics.md#promoter_resource_watches) metric shows how many watches each
+kind uses.
+
+`ControllerConfiguration.spec.kubernetesResourceCommitStatus.namespaceMetadata` (`Enabled` by default) controls whether
+the controller reads the gate's namespace to fill the `NamespaceMetadata` expression variable; set it to `Disabled`
+to skip the read.
+
+### Multiple controller installs
 
 Created resources are stamped with the `promoter.argoproj.io/instance-id` label automatically when the controller runs
 with one; no extra labeling is needed.
