@@ -235,7 +235,7 @@ func (r *KubernetesResourceCommitStatusReconciler) validateTemplate(ctx context.
 	case k8serrors.IsInvalid(err), k8serrors.IsBadRequest(err), isAdmissionDenial(err):
 		return invalid(err.Error()), nil
 	default:
-		return nil, fmt.Errorf("failed to dry-run the template for %s %q: %w", in.sourceGVK.Kind, name, err)
+		return nil, r.withRBACHint(fmt.Errorf("failed to dry-run the template for %s %q: %w", in.sourceGVK.Kind, name, err), in.sourceGVK, in.gate.Namespace)
 	}
 }
 
