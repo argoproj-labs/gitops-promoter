@@ -501,7 +501,6 @@ func runController(
 		Scheme:      localManager.GetScheme(),
 		SettingsMgr: settingsMgr,
 		Recorder:    localManager.GetEventRecorder("SCMCheckCommitStatus"),
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(runCtx, localManager); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "scmcheckcommitstatus")
 		panic(fmt.Errorf("unable to create SCMCheckCommitStatus controller: %w", err))

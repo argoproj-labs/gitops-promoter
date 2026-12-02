@@ -57,9 +57,6 @@ type SCMCheckCommitStatusReconciler struct {
 	Recorder    events.EventRecorder
 	SettingsMgr *settings.Manager
 
-	// EnqueueCTP is a function to enqueue CTP reconcile requests without modifying the CTP object
-	EnqueueCTP CTPEnqueueFunc
-
 	// expressionCache caches compiled expressions for filters to avoid it being recompiled on every reconciliation.
 	// Key = expression string
 	// Value = compiled *vm.Program
@@ -120,7 +117,7 @@ func (r *SCMCheckCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	// Process each environment by checking their checks on the PR
-	transitionedEnvironments, commitStatuses, err := r.processEnvironments(ctx, &scs, &ps)
+	commitStatuses, err := r.processEnvironments(ctx, &scs, &ps)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to process environments: %w", err)
 	}
@@ -132,9 +129,6 @@ func (r *SCMCheckCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl
 
 	// Inherit conditions from CommitStatus objects
 	utils.InheritNotReadyConditionFromObjects(&scs, promoterConditions.CommitStatusesNotReady, commitStatuses...)
-
-	// If any validations transitioned to success, enqueue the corresponding ChangeTransferPolicies
-	utils.EnqueueChangeTransferPolicies(ctx, r.EnqueueCTP, &ps, transitionedEnvironments, "validation transition")
 
 	// Get the requeue duration from the controller configuration for requeue
 	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.SCMCheckCommitStatusConfiguration](ctx, r.SettingsMgr)
@@ -173,8 +167,8 @@ func (r *SCMCheckCommitStatusReconciler) SetupWithManager(ctx context.Context, m
 }
 
 // processEnvironments processes each environment if it is applicable and checks the SCM's check on the open PR
-// to create CommitStatuses for.
-func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context, scs *promoterv1alpha1.SCMCheckCommitStatus, ps *promoterv1alpha1.PromotionStrategy) ([]string, []*promoterv1alpha1.CommitStatus, error) {
+// to create CommitStatuses for. Returns the CommitStatus objects created/updated.
+func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context, scs *promoterv1alpha1.SCMCheckCommitStatus, ps *promoterv1alpha1.PromotionStrategy) ([]*promoterv1alpha1.CommitStatus, error) {
 	logger := log.FromContext(ctx)
 
 	applicableEnvs := utils.GetApplicableEnvironments(ps, scs.Spec.Key, constants.CommitRefProposed)
@@ -189,10 +183,9 @@ func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context
 
 	checkParser, err := r.getCheckParser(ctx, ps)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get check parser for scm: %w", err)
+		return nil, fmt.Errorf("failed to get check parser for scm: %w", err)
 	}
 
-	transitionedEnvs := make([]string, 0)
 	commitStatuses := make([]*promoterv1alpha1.CommitStatus, 0, len(ps.Status.Environments))
 	scs.Status.Environments = make([]promoterv1alpha1.SCMCheckCommitStatusEnvironmentStatus, 0, len(applicableEnvs))
 
@@ -218,7 +211,7 @@ func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context
 			checkResults = []scms.SCMCheckResult{}
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to get checks for environment %s: %w", env.Branch, err)
+			return nil, fmt.Errorf("failed to get checks for environment %s: %w", env.Branch, err)
 		}
 
 		if promoterv1alpha1.PublishesToSCM(scs.Spec.PublishTo) {
@@ -229,7 +222,7 @@ func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context
 
 		filteredResults, err := r.filterChecks(scs, checkResults)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to filter checks: %w", err)
+			return nil, fmt.Errorf("failed to filter checks: %w", err)
 		}
 
 		checksToUse := filteredResults
@@ -241,7 +234,7 @@ func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context
 
 		newEnvStatus := r.buildEnvironmentStatus(checkResults, filteredResults, env.Branch, proposedSha, len(scs.Spec.Filters) > 0)
 
-		// Check if the new status transitioned
+		// Find the previous phase for this environment
 		var previousPhase string
 		for _, prevEnv := range previousStatus.Environments {
 			if prevEnv.Branch == env.Branch {
@@ -249,17 +242,12 @@ func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context
 				break
 			}
 		}
-		if previousPhase != string(promoterv1alpha1.CommitPhaseSuccess) &&
-			promoterv1alpha1.CommitStatusPhase(newEnvStatus.Phase) == promoterv1alpha1.CommitPhaseSuccess {
-			transitionedEnvs = append(transitionedEnvs, env.Branch)
-			logger.Info("SCM Checks are now all successful", "branch", env.Branch, "sha", proposedSha)
-		}
 
 		scs.Status.Environments = append(scs.Status.Environments, newEnvStatus)
 
 		cs, err := r.upsertCheckCommitStatus(ctx, scs, ps, env.Branch, proposedSha, checksToUse, envStatus, promoterv1alpha1.CommitStatusPhase(newEnvStatus.Phase))
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed upserting commit statuses: %w", err)
+			return nil, fmt.Errorf("failed upserting commit statuses: %w", err)
 		}
 		commitStatuses = append(commitStatuses, cs)
 
@@ -273,7 +261,7 @@ func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context
 			"key", scs.Spec.Key)
 	}
 
-	return transitionedEnvs, commitStatuses, nil
+	return commitStatuses, nil
 }
 
 // getCheckParser returns which CheckParser needs to be used based on the scm found in the repository reference in the PromotionStrategy.
