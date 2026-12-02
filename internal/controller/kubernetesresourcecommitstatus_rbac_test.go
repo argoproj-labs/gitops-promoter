@@ -46,8 +46,8 @@ import (
 )
 
 // These specs run the reconciler as an identity that, like the shipped ClusterRole, can manage Promoter resources
-// cluster-wide but has no access to the kinds gates create. Access to those is granted per namespace, the way a
-// namespace owner would, against an API server that enforces RBAC. The manager uses the production cache and
+// cluster-wide but has no access to the kinds gates create, so it watches them per namespace. Access to those is
+// granted per namespace, the way a namespace owner would, against an API server that enforces RBAC. The manager uses the production cache and
 // client options, so a code path that starts a cluster-wide informer for a created kind would fail here.
 var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", Ordered, func() {
 	const (
@@ -228,36 +228,6 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 		Eventually(func() error {
 			return admin.Get(ctx, cmKey, &corev1.ConfigMap{})
 		}, 20*time.Second, interval).Should(Succeed(), "a deleted InPlace resource is re-applied on the watch event, well before the requeue interval")
-	})
-
-	It("applies a Cluster scope hint without a restart, and falls back when it is removed", func() {
-		cc := &promoterv1alpha1.ControllerConfiguration{}
-		ccKey := types.NamespacedName{Namespace: "default", Name: settings.ControllerConfigurationName}
-		Expect(admin.Get(ctx, ccKey, cc)).To(Succeed())
-		cc.Spec.KubernetesResourceCommitStatus.Watches = []promoterv1alpha1.KubernetesResourceWatch{
-			{Group: "", Kind: "ConfigMap", Scope: promoterv1alpha1.KubernetesResourceWatchScopeCluster},
-		}
-		Expect(admin.Update(ctx, cc)).To(Succeed())
-
-		// Nudge the gate; in production the periodic requeue picks the hint up.
-		touch := func() {
-			gate := &promoterv1alpha1.KubernetesResourceCommitStatus{}
-			Expect(admin.Get(ctx, types.NamespacedName{Namespace: "team-a", Name: "gate"}, gate)).To(Succeed())
-			gate.Spec.Description = "touched " + time.Now().Format(time.RFC3339Nano)
-			Expect(admin.Update(ctx, gate)).To(Succeed())
-		}
-		touch()
-		expectForbidden("team-a", "ConfigMap (v1) cluster-wide", "at the cluster scope", "through a ClusterRole and ClusterRoleBinding")
-
-		Expect(admin.Get(ctx, ccKey, cc)).To(Succeed())
-		cc.Spec.KubernetesResourceCommitStatus.Watches = nil
-		Expect(admin.Update(ctx, cc)).To(Succeed())
-		touch()
-		Eventually(func(g Gomega) {
-			ready := meta.FindStatusCondition(getGate(g, "team-a").Status.Conditions, string(promoterConditions.Ready))
-			g.Expect(ready).NotTo(BeNil())
-			g.Expect(ready.Message).NotTo(ContainSubstring("forbidden"))
-		}, timeout, interval).Should(Succeed())
 	})
 
 	It("releases the gate's watch when the gate is deleted", func() {

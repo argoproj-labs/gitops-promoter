@@ -320,22 +320,6 @@ func (m *Manager) GetKubernetesResourceCommitStatusNamespaceMetadata(ctx context
 	return cc.Spec.KubernetesResourceCommitStatus.NamespaceMetadata, nil
 }
 
-// GetKubernetesResourceCommitStatusWatchScope returns the watch scope configured for the kind in
-// spec.kubernetesResourceCommitStatus.watches, or Namespace when the kind is not listed. It reads the cached
-// configuration, so a change applies to the next call.
-func (m *Manager) GetKubernetesResourceCommitStatusWatchScope(ctx context.Context, group, kind string) (promoterv1alpha1.KubernetesResourceWatchScope, error) {
-	cc, err := m.getControllerConfiguration(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to get controller configuration: %w", err)
-	}
-	for _, w := range cc.Spec.KubernetesResourceCommitStatus.Watches {
-		if w.Group == group && w.Kind == kind {
-			return w.Scope, nil
-		}
-	}
-	return promoterv1alpha1.KubernetesResourceWatchScopeNamespace, nil
-}
-
 // getWorkQueueForController retrieves the WorkQueue configuration for a specific controller type.
 // The type parameter T must satisfy the ControllerConfigurationTypes constraint.
 //

@@ -42,10 +42,8 @@ By default, GitOps Promoter watches all namespaces and requires a `ClusterRole`.
 | `spec.scope` | `Cluster` (default), `Namespace` | Which namespaces are watched. `Namespace` watches only the install namespace. |
 | `spec.clusterScmProvider.mode` | `Enabled` (default), `Disabled` | Whether `ClusterScmProvider` resources can be used. |
 | `spec.webRequestCommitStatus.namespaceMetadata` | `Enabled` (default), `Disabled` | Whether `NamespaceMetadata` is available to WebRequestCommitStatus templates and expressions. When disabled, it is empty. |
-| `spec.kubernetesResourceCommitStatus.watches` | list of `{group, kind, scope}` | Watch scope per kind that [KubernetesResourceCommitStatus](../gating-promotions/built-in-gates/kubernetes-resource-commit-status.md) gates create: `Namespace` (default for unlisted kinds) or `Cluster`. Which kinds gates may create is decided by the controller's RBAC, not by this list. |
 
-Restart the controller after changing `spec.scope` or `spec.clusterScmProvider.mode`. Changes to
-`spec.kubernetesResourceCommitStatus.watches` apply without a restart.
+Restart the controller after changing `spec.scope` or `spec.clusterScmProvider.mode`.
 
 ### Cluster (default)
 

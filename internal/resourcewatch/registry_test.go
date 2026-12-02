@@ -155,6 +155,12 @@ func listNames(reader client.Reader, namespace string) []string {
 	return names
 }
 
+// namespaced forces one watch per namespace. The suite's own identity is a cluster administrator, for which the
+// registry would otherwise choose cluster-wide watches.
+func namespaced(context.Context, schema.GroupKind) (resourcewatch.Scope, error) {
+	return resourcewatch.ScopeNamespace, nil
+}
+
 // user identifies a user of the registry. Any comparable type works; these specs use strings.
 func user(namespace, name string) string {
 	return namespace + "/" + name
@@ -175,7 +181,7 @@ var _ = Describe("Registry", func() {
 		createConfigMap(nsA, "foreign-a", false)
 		createConfigMap(nsB, "owned-b", true)
 
-		h := newRegistry(cfg, nil, time.Minute)
+		h := newRegistry(cfg, namespaced, time.Minute)
 		reader, err := h.registry.Acquire(ctx, user(nsA, "g1"), target(nsA))
 		Expect(err).NotTo(HaveOccurred())
 
@@ -202,7 +208,7 @@ var _ = Describe("Registry", func() {
 
 	It("shares a watch between users and stops it once idle", func() {
 		ns := newNamespace()
-		h := newRegistry(cfg, nil, 300*time.Millisecond)
+		h := newRegistry(cfg, namespaced, 300*time.Millisecond)
 		key := resourcewatch.Key{GVK: configMapGVK, Namespace: ns}
 
 		_, err := h.registry.Acquire(ctx, user(ns, "g1"), target(ns))
@@ -223,7 +229,7 @@ var _ = Describe("Registry", func() {
 
 	It("lets a user hold several targets and drop the ones it no longer needs", func() {
 		nsA, nsB, nsC := newNamespace(), newNamespace(), newNamespace()
-		h := newRegistry(cfg, nil, 200*time.Millisecond)
+		h := newRegistry(cfg, namespaced, 200*time.Millisecond)
 		key := func(ns string) resourcewatch.Key { return resourcewatch.Key{GVK: configMapGVK, Namespace: ns} }
 		for _, ns := range []string{nsA, nsB, nsC} {
 			_, err := h.registry.Acquire(ctx, "u", target(ns))
@@ -241,7 +247,7 @@ var _ = Describe("Registry", func() {
 	It("starts one watch when many users acquire the same target at once", func() {
 		ns := newNamespace()
 		createConfigMap(ns, "owned", true)
-		h := newRegistry(cfg, nil, time.Minute)
+		h := newRegistry(cfg, namespaced, time.Minute)
 
 		const users = 20
 		errs := make(chan error, users)
@@ -265,7 +271,7 @@ var _ = Describe("Registry", func() {
 	It("serves only unstructured reads of the watched kind, and refuses reads once the watch has stopped", func() {
 		ns := newNamespace()
 		createConfigMap(ns, "owned", true)
-		h := newRegistry(cfg, nil, 200*time.Millisecond)
+		h := newRegistry(cfg, namespaced, 200*time.Millisecond)
 		reader, err := h.registry.Acquire(ctx, "u", target(ns))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(reader.Get(ctx, objectKey(ns, "owned"), newConfigMap())).To(Succeed())
@@ -286,7 +292,7 @@ var _ = Describe("Registry", func() {
 
 	It("delivers every event to every source, and does not stall when there is none", func() {
 		ns := newNamespace()
-		registry, rctx := newBareRegistry(cfg, nil, time.Minute)
+		registry, rctx := newBareRegistry(cfg, namespaced, time.Minute)
 
 		// No source yet: more events than any buffer would hold must not block the watch.
 		reader, err := registry.Acquire(ctx, "u", target(ns))
@@ -306,7 +312,7 @@ var _ = Describe("Registry", func() {
 
 	It("reports who holds a target, so events can be routed without owner references", func() {
 		nsA, nsB := newNamespace(), newNamespace()
-		h := newRegistry(cfg, nil, time.Minute)
+		h := newRegistry(cfg, namespaced, time.Minute)
 		for _, hold := range []struct{ user, ns string }{{"a", nsA}, {"b", nsA}, {"b", nsB}} {
 			_, err := h.registry.Acquire(ctx, hold.user, target(hold.ns))
 			Expect(err).NotTo(HaveOccurred())
@@ -326,7 +332,7 @@ var _ = Describe("Registry", func() {
 		// The handler runs on the watch's goroutine and takes the registry lock through Holders, while the
 		// idle sweep takes it too. Holding a lock across the handler call deadlocks the two.
 		nsBusy, nsIdle := newNamespace(), newNamespace()
-		registry, rctx := newBareRegistry(cfg, nil, 20*time.Millisecond)
+		registry, rctx := newBareRegistry(cfg, namespaced, 20*time.Millisecond)
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(queue.ShutDown)
 		src := registry.Source(handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
@@ -362,7 +368,20 @@ var _ = Describe("Registry", func() {
 		Eventually(func() []types.NamespacedName { return drain(queue) }, "5s").Should(ContainElement(types.NamespacedName{Name: "busy"}))
 	})
 
-	It("uses one cluster-wide watch when the scope hint says Cluster, and applies hint changes on the next acquire", func() {
+	It("uses one cluster-wide watch for an identity with cluster-wide access", func() {
+		nsA, nsB := newNamespace(), newNamespace()
+		createConfigMap(nsA, "owned-a", true)
+		createConfigMap(nsB, "owned-b", true)
+		h := newRegistry(cfg, nil, time.Minute)
+		readerA, err := h.registry.Acquire(ctx, "a", target(nsA))
+		Expect(err).NotTo(HaveOccurred())
+		_, err = h.registry.Acquire(ctx, "b", target(nsB))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.registry.Active()).To(Equal([]resourcewatch.Key{{GVK: configMapGVK}}))
+		Expect(listNames(readerA, nsB)).To(ConsistOf("owned-b"))
+	})
+
+	It("follows a scope override, and applies a changed override on the next acquire", func() {
 		nsA, nsB := newNamespace(), newNamespace()
 		createConfigMap(nsA, "owned-a", true)
 		createConfigMap(nsB, "owned-b", true)
@@ -446,7 +465,50 @@ var _ = Describe("Registry", func() {
 			}))
 		})
 
-		It("works in a granted namespace while a cluster-wide hint stays forbidden", func() {
+		It("chooses the scope from the access it has when a kind is first needed, and keeps that choice", func() {
+			var auto resourcewatch.ScopeFunc // no override: the registry chooses
+			nsA, nsB := newNamespace(), newNamespace()
+			grant(nsA)
+			createConfigMap(nsA, "owned", true)
+			createConfigMap(nsB, "owned", true)
+
+			// Only namespace access: one watch per namespace.
+			first := newRegistry(restricted, auto, time.Minute)
+			reader, err := first.registry.Acquire(ctx, "u", target(nsA))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(listNames(reader, nsA)).To(ConsistOf("owned"))
+			Expect(first.registry.Active()).To(ConsistOf(resourcewatch.Key{GVK: configMapGVK, Namespace: nsA}))
+
+			// Cluster-wide access granted later is not noticed by the running registry...
+			Expect(k8sClient.Create(ctx, &rbacv1.ClusterRole{
+				ObjectMeta: metav1.ObjectMeta{Name: userName},
+				Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "list", "watch"}}},
+			})).To(Succeed())
+			Expect(k8sClient.Create(ctx, &rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: userName},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: userName},
+				Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: userName}},
+			})).To(Succeed())
+			Eventually(func(g Gomega) {
+				_, err := first.registry.Acquire(ctx, "u", target(nsB))
+				g.Expect(err).NotTo(HaveOccurred())
+			}, "60s", "500ms").Should(Succeed(), "the new access does reach namespace watches")
+			Expect(first.registry.Active()).To(ConsistOf(
+				resourcewatch.Key{GVK: configMapGVK, Namespace: nsA},
+				resourcewatch.Key{GVK: configMapGVK, Namespace: nsB},
+			), "the scope decided at first use is kept")
+
+			// ...but a registry started afterwards, as after a restart, uses one cluster-wide watch.
+			second := newRegistry(restricted, auto, time.Minute)
+			reader, err = second.registry.Acquire(ctx, "u", target(nsA))
+			Expect(err).NotTo(HaveOccurred())
+			_, err = second.registry.Acquire(ctx, "u", target(nsB))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(second.registry.Active()).To(ConsistOf(resourcewatch.Key{GVK: configMapGVK}))
+			Expect(listNames(reader, nsB)).To(ConsistOf("owned"))
+		})
+
+		It("works in a granted namespace while a forced cluster scope stays forbidden", func() {
 			ns := newNamespace()
 			grant(ns)
 			createConfigMap(ns, "owned", true)

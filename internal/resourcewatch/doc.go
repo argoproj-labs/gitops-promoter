@@ -28,9 +28,22 @@ limitations under the License.
 // comparable key: typically the namespaced name of the object being reconciled. Users that need the same target
 // share one watch. A watch that no user holds is stopped after Options.IdleTimeout.
 //
-// A Target resolves to a watch on that namespace, or to one cluster-wide watch for the kind when
-// Options.ScopeFor returns ScopeCluster. Callers always name the namespace; the scope only decides how many
-// watches serve them and which RBAC the controller needs.
+// A Target resolves to a watch on that namespace, or to one cluster-wide watch for the kind. Callers always name
+// the namespace; the scope only decides how many watches serve them.
+//
+// # Scope follows access
+//
+// The registry chooses the scope of a kind from what the controller is allowed to do. If it may list and watch
+// the kind in every namespace, the kind gets one cluster-wide watch; otherwise it gets a watch per namespace.
+// Granting the controller cluster-wide access is how an administrator opts a kind into the single watch, and
+// there is nothing else to configure.
+//
+// The registry asks the API server (a SelfSubjectAccessReview) once per kind, the first time the kind is
+// needed, and keeps the answer for its lifetime. It does not retry: access granted later leaves the kind on
+// namespace watches, and access revoked later leaves a cluster-wide watch that cannot reconnect and is reported
+// as failing. Restart the controller after changing cluster-wide access to a kind.
+//
+// Options.ScopeFor overrides the choice per kind, which is mostly useful in tests.
 //
 // # Setup
 //
@@ -127,9 +140,8 @@ limitations under the License.
 // Measured with controller-runtime 0.25, each namespace watch costs about 14 goroutines and 150 KiB of memory
 // (heap and goroutine stacks), a third of it response decompression state; see Options.HTTPClient for turning
 // that off. That is fine for hundreds of watches and adds up to over a gigabyte at ten thousand. For a kind used
-// in very many namespaces, return ScopeCluster from Options.ScopeFor: one watch then serves every namespace, at
-// the price of cluster-wide list and watch RBAC. ScopeFor is consulted on every Acquire, so the choice can
-// change while the controller runs.
+// in very many namespaces, grant the controller cluster-wide list and watch on it: one watch then serves every
+// namespace.
 //
 // New watches are started at Options.StartQPS (20 per second by default), because every watch has its own
 // client-side rate limiter and a controller that needs hundreds at once would otherwise send their requests in

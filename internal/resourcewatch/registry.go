@@ -26,12 +26,15 @@ import (
 	"sync"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/flowcontrol"
@@ -45,7 +48,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
-// Scope is how widely a kind is watched.
+// Scope is how widely a kind is watched. The registry chooses it from the access the controller has: ScopeCluster
+// when it may list and watch the kind in every namespace, ScopeNamespace otherwise. Granting the controller
+// cluster-wide access is therefore how an administrator opts a kind into a single watch.
+//
+// The registry asks the API server once per kind, the first time the kind is needed, and keeps the answer for its
+// lifetime. Access granted or revoked later does not change the scope: restart the controller to pick it up.
 type Scope string
 
 const (
@@ -108,8 +116,7 @@ func IsForbidden(err error) bool {
 	return errors.As(err, &we) && k8serrors.IsForbidden(we.Err)
 }
 
-// ScopeFunc returns the scope for a kind. It is called on every Acquire, so a configuration change applies to
-// the next acquisition without a restart.
+// ScopeFunc overrides the scope the registry would choose for a kind. It is called on every Acquire.
 type ScopeFunc func(ctx context.Context, gk schema.GroupKind) (Scope, error)
 
 // Options configures a Registry.
@@ -125,7 +132,8 @@ type Options struct {
 	// Selector limits every watch to matching objects, for example the label the controller stamps on objects it
 	// creates. Required: an empty selector would cache every object of the kind.
 	Selector labels.Selector
-	// ScopeFor returns the scope for a kind. Nil means ScopeNamespace for every kind.
+	// ScopeFor overrides how the scope of a kind is chosen. Leave it nil to have the registry choose from the
+	// controller's access (see Scope); set it to force a scope, for example in tests.
 	ScopeFor ScopeFunc
 	// SyncTimeout bounds how long Acquire waits for a new watch to sync. Default 10s.
 	SyncTimeout time.Duration
@@ -153,6 +161,10 @@ type Registry[U comparable] struct {
 	watches map[Key]*watch
 	// holds records, per user, the watch each of its targets currently resolves to.
 	holds map[U]map[Target]*watch
+	// scopes records the scope chosen for each kind from the controller's access, for the registry's lifetime.
+	scopes map[schema.GroupKind]Scope
+	// accessReviews asks the API server what this identity may do; set on first use.
+	accessReviews authorizationv1client.SelfSubjectAccessReviewInterface
 	// holders is the reverse of holds: the users of each target.
 	holders map[Target]map[U]struct{}
 	// startLimiter paces watch starts; nil means unlimited.
@@ -235,6 +247,7 @@ func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) 
 		watches: map[Key]*watch{},
 		holds:   map[U]map[Target]*watch{},
 		holders: map[Target]map[U]struct{}{},
+		scopes:  map[schema.GroupKind]Scope{},
 	}
 	if opts.StartQPS >= 0 {
 		qps, burst := opts.StartQPS, opts.StartBurst
@@ -271,12 +284,9 @@ func (r *Registry[U]) Source(h handler.EventHandler) source.Source {
 // When the watch cannot sync it returns a *WatchError. The user still holds the target and the watch keeps
 // retrying, so a later Acquire succeeds once the cause (typically missing RBAC) is fixed.
 func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target) (client.Reader, error) {
-	scope := ScopeNamespace
-	if r.opts.ScopeFor != nil {
-		var err error
-		if scope, err = r.opts.ScopeFor(ctx, target.GVK.GroupKind()); err != nil {
-			return nil, fmt.Errorf("failed to resolve the watch scope of %s: %w", target.GVK.GroupKind(), err)
-		}
+	scope, err := r.scopeOf(ctx, target.GVK)
+	if err != nil {
+		return nil, err
 	}
 	key := Key(target)
 	if scope == ScopeCluster {
@@ -291,6 +301,83 @@ func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target) (clien
 		return nil, err
 	}
 	return &reader{watch: w}, nil
+}
+
+// scopeOf returns the scope for gvk: the override when there is one, otherwise the scope chosen from the
+// controller's access the first time the kind was needed.
+func (r *Registry[U]) scopeOf(ctx context.Context, gvk schema.GroupVersionKind) (Scope, error) {
+	gk := gvk.GroupKind()
+	if r.opts.ScopeFor != nil {
+		scope, err := r.opts.ScopeFor(ctx, gk)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve the watch scope of %s: %w", gk, err)
+		}
+		return scope, nil
+	}
+
+	r.mu.Lock()
+	resolved, ok := r.scopes[gk]
+	r.mu.Unlock()
+	if ok {
+		return resolved, nil
+	}
+	// Asked outside the lock; concurrent first uses of a kind may each ask, and get the same answer.
+	allowed, err := r.mayWatchEverywhere(ctx, gvk)
+	if err != nil {
+		return "", fmt.Errorf("failed to check cluster-wide access to %s: %w", gk, err)
+	}
+	resolved = ScopeNamespace
+	if allowed {
+		resolved = ScopeCluster
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if earlier, ok := r.scopes[gk]; ok {
+		return earlier, nil
+	}
+	r.scopes[gk] = resolved
+	log.FromContext(ctx).Info("chose the watch scope from the controller's access; it is kept until the controller restarts",
+		"kind", gk.String(), "scope", string(resolved))
+	return resolved, nil
+}
+
+// mayWatchEverywhere asks the API server whether this identity may list and watch gvk in every namespace.
+func (r *Registry[U]) mayWatchEverywhere(ctx context.Context, gvk schema.GroupVersionKind) (bool, error) {
+	mapping, err := r.opts.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	if err != nil {
+		return false, fmt.Errorf("failed to map %s to a resource: %w", gvk, err)
+	}
+	r.mu.Lock()
+	reviews := r.accessReviews
+	r.mu.Unlock()
+	if reviews == nil {
+		authz, err := authorizationv1client.NewForConfigAndClient(r.opts.Config, r.opts.HTTPClient)
+		if err != nil {
+			return false, fmt.Errorf("failed to create the access review client: %w", err)
+		}
+		reviews = authz.SelfSubjectAccessReviews()
+		r.mu.Lock()
+		r.accessReviews = reviews
+		r.mu.Unlock()
+	}
+	for _, verb := range []string{"list", "watch"} {
+		review, err := reviews.Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Group:    mapping.Resource.Group,
+				Version:  mapping.Resource.Version,
+				Resource: mapping.Resource.Resource,
+				Verb:     verb,
+				// An empty namespace asks about every namespace.
+			}},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return false, fmt.Errorf("access review for %s %s: %w", verb, mapping.Resource.Resource, err)
+		}
+		if !review.Status.Allowed {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // Retain declares that targets are everything user still needs: every other target the user holds is dropped. It

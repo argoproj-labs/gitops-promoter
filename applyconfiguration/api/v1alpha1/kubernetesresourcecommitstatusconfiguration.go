@@ -27,18 +27,16 @@ import (
 // KubernetesResourceCommitStatusConfiguration defines the configuration for the KubernetesResourceCommitStatus controller.
 //
 // Gates may create any namespaced kind the controller's ServiceAccount is allowed to manage in the gate's
-// namespace (get, list, watch, create, patch, delete); RBAC is the only allowlist. The controller starts a watch
-// for a kind in a namespace when the first gate there needs it and stops it when none does.
+// namespace (get, list, watch, create, patch, delete); RBAC is the only allowlist.
+//
+// RBAC also decides how the controller watches a kind. When it may list and watch the kind in every namespace,
+// it uses one cluster-wide watch; otherwise it starts a watch per namespace when the first gate there needs it
+// and stops it when none does. The controller decides once per kind, the first time a gate needs the kind, so
+// restart it after granting or revoking cluster-wide access.
 type KubernetesResourceCommitStatusConfigurationApplyConfiguration struct {
 	// WorkQueue contains the work queue configuration for the KubernetesResourceCommitStatus controller.
 	// This includes requeue duration, maximum concurrent reconciles, and rate limiter settings.
 	WorkQueue *WorkQueueApplyConfiguration `json:"workQueue,omitempty"`
-	// Watches tunes how the controller watches the resources gates create, per kind. A kind that is not listed
-	// is watched per namespace, which needs list and watch only in the namespaces that have gates. List a kind
-	// with scope Cluster to use one cluster-wide watch for it instead, which needs cluster-wide list and watch
-	// and saves watch connections when the kind is used in many namespaces.
-	// Changes apply to each gate on its next reconcile; no restart is needed.
-	Watches []KubernetesResourceWatchApplyConfiguration `json:"watches,omitempty"`
 	// NamespaceMetadata enables or disables reading the Namespace for the NamespaceMetadata expression variable
 	// (the labels and annotations of the gate's namespace). When Disabled, NamespaceMetadata is empty.
 	NamespaceMetadata *apiv1alpha1.FeatureMode `json:"namespaceMetadata,omitempty"`
@@ -55,19 +53,6 @@ func KubernetesResourceCommitStatusConfiguration() *KubernetesResourceCommitStat
 // If called multiple times, the WorkQueue field is set to the value of the last call.
 func (b *KubernetesResourceCommitStatusConfigurationApplyConfiguration) WithWorkQueue(value *WorkQueueApplyConfiguration) *KubernetesResourceCommitStatusConfigurationApplyConfiguration {
 	b.WorkQueue = value
-	return b
-}
-
-// WithWatches adds the given value to the Watches field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the Watches field.
-func (b *KubernetesResourceCommitStatusConfigurationApplyConfiguration) WithWatches(values ...*KubernetesResourceWatchApplyConfiguration) *KubernetesResourceCommitStatusConfigurationApplyConfiguration {
-	for i := range values {
-		if values[i] == nil {
-			panic("nil value passed to WithWatches")
-		}
-		b.Watches = append(b.Watches, *values[i])
-	}
 	return b
 }
 

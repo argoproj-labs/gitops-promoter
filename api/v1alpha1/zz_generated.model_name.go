@@ -506,11 +506,6 @@ func (in KubernetesResourceTemplateValidation) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in KubernetesResourceWatch) OpenAPIModelName() string {
-	return "io.argoproj.promoter.v1alpha1.KubernetesResourceWatch"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MetricsConfiguration) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.MetricsConfiguration"
 }

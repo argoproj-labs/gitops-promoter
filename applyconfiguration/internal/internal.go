@@ -1306,15 +1306,6 @@ var schemaYAML = typed.YAMLObject(`types:
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.FeatureMode
       default: Enabled
-    - name: watches
-      type:
-        list:
-          elementType:
-            namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatch
-          elementRelationship: associative
-          keys:
-          - group
-          - kind
     - name: workQueue
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WorkQueue
@@ -1468,20 +1459,6 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: valid
       type:
         scalar: boolean
-- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatch
-  map:
-    fields:
-    - name: group
-      type:
-        scalar: string
-    - name: kind
-      type:
-        scalar: string
-    - name: scope
-      type:
-        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatchScope
-- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.KubernetesResourceWatchScope
-  scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricLabelMode
   scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricsConfiguration

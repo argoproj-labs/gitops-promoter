@@ -69,7 +69,8 @@ the controller. The same rule means a namespace can never give the controller mo
 have.
 
 Platform teams that prefer to hand out a ready-made rule set can publish a `ClusterRole` per kind and have each
-namespace bind it with a `RoleBinding`; binding it with a `ClusterRoleBinding` grants the kind in every namespace.
+namespace bind it with a `RoleBinding`; binding it with a `ClusterRoleBinding` grants the kind in every namespace, and
+also switches the controller to a single watch for the kind (see [Watches and scale](#watches-and-scale)).
 
 > [!IMPORTANT]
 > Anyone who can create a `KubernetesResourceCommitStatus` in a namespace can make the controller create the kinds
@@ -95,42 +96,37 @@ within seconds and at most after about a minute.
 A namespace without access does not affect gates in other namespaces. If access is revoked later, the gate returns
 to `Ready=False` when the controller next fails to write the resource or to reconnect its watch.
 
-## Controller configuration
+## Watches and scale
 
-No configuration is required. The controller starts a watch for a kind in a namespace when the first gate there
-needs it, limited to the resources it created, and stops it a few minutes after the last such gate is gone.
+The controller watches the resources it creates so a status change triggers a reconcile immediately. How it
+watches a kind follows from the access you gave it:
 
-```yaml
-apiVersion: promoter.argoproj.io/v1alpha1
-kind: ControllerConfiguration
-metadata:
-  name: promoter-controller-configuration
-  namespace: promoter-system
-spec:
-  kubernetesResourceCommitStatus:
-    workQueue: { ... }
-    watches:
-      - group: batch
-        kind: Job
-        scope: Cluster
-```
+- **Namespace access only** (a `RoleBinding` per namespace): one watch per namespace, started when the first gate
+  there needs the kind and stopped a few minutes after the last such gate is gone.
+- **Cluster-wide `list` and `watch` on the kind** (a `ClusterRoleBinding`): a single watch for the kind, serving
+  every namespace.
 
-| Field | Values | Description |
-| --- | --- | --- |
-| `watches[]` | `{group, kind, scope}` | Watch scope per kind. `Namespace` (the default for kinds that are not listed) runs one watch per namespace that has a gate for the kind. `Cluster` runs a single cluster-wide watch for the kind. Use the empty string as `group` for core kinds such as ConfigMap. |
-| `namespaceMetadata` | `Enabled` (default), `Disabled` | Whether the controller reads the gate's namespace to fill the `NamespaceMetadata` expression variable. |
+There is nothing to configure: granting cluster-wide access is how you opt a kind into the single watch. `create`,
+`patch`, and `delete` can still be granted per namespace. Either way the watch is limited to the resources the
+controller created.
+
+The controller decides once per kind, the first time a gate needs it, and keeps that choice until it restarts.
+**Restart the controller after granting or revoking cluster-wide `list` and `watch` on a kind.** Until then:
+
+- access granted later is not used for watching: the kind keeps its per-namespace watches, which still work;
+- access revoked later leaves the cluster-wide watch unable to reconnect, and gates for the kind report
+  `Ready=False` once it drops.
 
 Each namespace watch costs the controller roughly 100 KiB of memory and 14 goroutines, and one watch stream on the API
 server. After a restart the controller starts at most 20 watches per second, so gates in 600 namespaces take about half
-a minute to all be watched again.
+a minute to all be watched again. Namespace watches are fine for hundreds of namespaces; for a kind with gates in
+thousands, grant cluster-wide `list` and `watch`. The
+[`promoter_resource_watches`](../../monitoring/metrics.md#promoter_resource_watches) metric shows how many watches each
+kind uses.
 
-`scope: Cluster` trades privilege for connections: it needs `list` and `watch` on the kind in **every** namespace
-(a `ClusterRole` and `ClusterRoleBinding`), and replaces one watch per namespace with one watch in total. Consider it
-when a kind has gates in hundreds of namespaces; the [`promoter_resource_watches`](../../monitoring/metrics.md#promoter_resource_watches)
-metric shows how many watches each kind uses. `create`, `patch`, and `delete` can still be granted per namespace.
-
-Changes to `watches` apply to each gate on its next reconcile (at the latest after the work queue's
-`requeueDuration`); the controller does not restart.
+`ControllerConfiguration.spec.kubernetesResourceCommitStatus.namespaceMetadata` (`Enabled` by default) controls whether
+the controller reads the gate's namespace to fill the `NamespaceMetadata` expression variable; set it to `Disabled`
+to skip the read.
 
 ## The gate
 

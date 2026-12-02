@@ -3955,48 +3955,6 @@ spec:
                     - Enabled
                     - Disabled
                     type: string
-                  watches:
-                    description: |-
-                      Watches tunes how the controller watches the resources gates create, per kind. A kind that is not listed
-                      is watched per namespace, which needs list and watch only in the namespaces that have gates. List a kind
-                      with scope Cluster to use one cluster-wide watch for it instead, which needs cluster-wide list and watch
-                      and saves watch connections when the kind is used in many namespaces.
-                      Changes apply to each gate on its next reconcile; no restart is needed.
-                    items:
-                      description: KubernetesResourceWatch sets the watch scope for
-                        one kind, in every version.
-                      properties:
-                        group:
-                          description: Group is the API group. Use the empty string
-                            for the core group (for example core/v1 ConfigMap).
-                          maxLength: 253
-                          pattern: ^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$
-                          type: string
-                        kind:
-                          description: Kind is the API kind, for example Job.
-                          maxLength: 63
-                          minLength: 1
-                          pattern: ^[A-Z][A-Za-z0-9]*$
-                          type: string
-                        scope:
-                          description: |-
-                            Scope is Namespace (one watch per namespace with gates, the default for unlisted kinds) or Cluster (one
-                            cluster-wide watch).
-                          enum:
-                          - Namespace
-                          - Cluster
-                          type: string
-                      required:
-                      - group
-                      - kind
-                      - scope
-                      type: object
-                    maxItems: 50
-                    type: array
-                    x-kubernetes-list-map-keys:
-                    - group
-                    - kind
-                    x-kubernetes-list-type: map
                   workQueue:
                     description: |-
                       WorkQueue contains the work queue configuration for the KubernetesResourceCommitStatus controller.
@@ -12840,7 +12798,6 @@ spec:
             slowDelay: 5m
       requeueDuration: 5m
   kubernetesResourceCommitStatus:
-    watches: []
     workQueue:
       maxConcurrentReconciles: 10
       rateLimiter:

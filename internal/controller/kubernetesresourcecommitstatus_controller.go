@@ -77,7 +77,8 @@ type KubernetesResourceCommitStatusReconciler struct {
 	// consistency starts a cluster-wide informer for the kind on the first write and blocks until it syncs,
 	// which needs cluster-wide RBAC the controller is not expected to have.
 	directClient client.Client
-	// watches starts a watch for a kind in a namespace when a gate first needs it and stops it when none does.
+	// watches runs the watches on the kinds gates create: one cluster-wide watch for a kind the controller may
+	// list and watch everywhere, otherwise a watch per namespace, started when a gate first needs it.
 	watches *resourcewatch.Registry[types.NamespacedName]
 	mapper  meta.RESTMapper
 }
@@ -749,9 +750,9 @@ func (r *KubernetesResourceCommitStatusReconciler) withRBACHint(err error, gvk s
 	}
 	var watchErr *resourcewatch.WatchError
 	if errors.As(err, &watchErr) && watchErr.Key.Namespace == "" {
-		return fmt.Errorf("%w. ControllerConfiguration.spec.kubernetesResourceCommitStatus.watches sets scope Cluster for this kind, "+
-			"which needs list and watch on %q (API group %q) in every namespace through a ClusterRole and ClusterRoleBinding; "+
-			"remove the entry to watch only the namespaces that have gates",
+		return fmt.Errorf("%w. The controller watches this kind cluster-wide because it had list and watch on %q (API group %q) "+
+			"in every namespace when the kind was first needed. Restore that access with a ClusterRole and ClusterRoleBinding, "+
+			"or restart the controller to watch only the namespaces that grant it",
 			err, resource, gvk.Group)
 	}
 	return fmt.Errorf("%w. Grant the controller's ServiceAccount get, list, watch, create, patch, and delete on %q (API group %q) "+
@@ -1010,18 +1011,6 @@ func (r *KubernetesResourceCommitStatusReconciler) resourceWatchCounts() []metri
 	return out
 }
 
-// watchScope resolves a kind's watch scope from ControllerConfiguration.spec.kubernetesResourceCommitStatus.watches.
-func (r *KubernetesResourceCommitStatusReconciler) watchScope(ctx context.Context, gk schema.GroupKind) (resourcewatch.Scope, error) {
-	scope, err := r.SettingsMgr.GetKubernetesResourceCommitStatusWatchScope(ctx, gk.Group, gk.Kind)
-	if err != nil {
-		return "", fmt.Errorf("failed to get the watch scope: %w", err)
-	}
-	if scope == promoterv1alpha1.KubernetesResourceWatchScopeCluster {
-		return resourcewatch.ScopeCluster, nil
-	}
-	return resourcewatch.ScopeNamespace, nil
-}
-
 // SetupWithManager registers the controller: it watches KubernetesResourceCommitStatus and PromotionStrategy, and
 // receives the events of the resources gates create from watches that start when a gate first needs them
 // (enqueuing the owning gate). ctx bounds the lifetime of those watches.
@@ -1062,7 +1051,6 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 		Scheme:     mgr.GetScheme(),
 		Mapper:     r.mapper,
 		Selector:   selector,
-		ScopeFor:   r.watchScope,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create the resource watch registry: %w", err)
