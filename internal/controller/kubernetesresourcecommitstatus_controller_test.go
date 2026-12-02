@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/resourcetemplate"
@@ -770,5 +771,52 @@ var _ = Describe("KubernetesResourceCommitStatus Controller", Ordered, func() {
 			Expect(err).To(HaveOccurred())
 			Expect(k8serrors.IsInvalid(err)).To(BeTrue())
 		})
+	})
+})
+
+var _ = Describe("kubernetesResourceCommitStatusPromotionStrategyPredicate", func() {
+	pred := kubernetesResourceCommitStatusPromotionStrategyPredicate()
+	base := func() *promoterv1alpha1.PromotionStrategy {
+		ps := &promoterv1alpha1.PromotionStrategy{}
+		ps.Generation = 1
+		ps.Status.Environments = []promoterv1alpha1.EnvironmentStatus{{
+			Branch:   testBranchDevelopment,
+			Active:   promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-a"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-a"}},
+			Proposed: promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-p"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-p"}},
+		}}
+		return ps
+	}
+	update := func(mutate func(ps *promoterv1alpha1.PromotionStrategy)) event.UpdateEvent {
+		oldPS, newPS := base(), base()
+		mutate(newPS)
+		return event.UpdateEvent{ObjectOld: oldPS, ObjectNew: newPS}
+	}
+
+	It("passes creates, deletes and generic events", func() {
+		Expect(pred.Create(event.CreateEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Delete(event.DeleteEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Generic(event.GenericEvent{Object: base()})).To(BeTrue())
+	})
+	It("drops an update that changes nothing", func() {
+		Expect(pred.Update(update(func(*promoterv1alpha1.PromotionStrategy) {}))).To(BeFalse())
+	})
+	It("reacts to a spec change", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) { ps.Generation++ }))).To(BeTrue())
+	})
+	It("reacts to a proposed hydrated SHA change (reportOn proposed)", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Proposed.Hydrated.Sha = "x" }))).To(BeTrue())
+	})
+	It("reacts to an active hydrated SHA change (reportOn active)", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Hydrated.Sha = "x" }))).To(BeTrue())
+	})
+	It("reacts to an environment being added", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments = append(ps.Status.Environments, promoterv1alpha1.EnvironmentStatus{Branch: testBranchStaging})
+		}))).To(BeTrue())
+	})
+	It("drops a change to conditions", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
+		}))).To(BeFalse())
 	})
 })

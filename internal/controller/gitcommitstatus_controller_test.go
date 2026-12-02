@@ -30,13 +30,17 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 // This Ordered suite shares one PromotionStrategy. Each spec must use a distinct
@@ -178,6 +182,31 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 				g.Expect(k8sClient.List(ctx, &eventList, ctrlclient.InNamespace("default"))).To(Succeed())
 				expectEventEmitted(g, hasEventWithReasonAndMessage(eventList, name+"-simple", constants.CommitStatusPhaseChangedReason, "to success"))
 			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+
+		// The controller does not watch its CommitStatuses, so the periodic requeue is what restores one
+		// that was deleted or edited out of band.
+		It("requeues after the configured requeue duration", func() {
+			By("Waiting for GitCommitStatus to process all environments")
+			Eventually(func(g Gomega) {
+				var gcs promoterv1alpha1.GitCommitStatus
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-simple", Namespace: "default"}, &gcs)).To(Succeed())
+				g.Expect(gcs.Status.Environments).To(HaveLen(3))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			want, err := settings.GetRequeueDuration[promoterv1alpha1.GitCommitStatusConfiguration](ctx, settingsMgr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(want).To(BeNumerically(">", 0))
+
+			r := &GitCommitStatusReconciler{
+				Client:      managerClient,
+				Scheme:      managerClient.Scheme(),
+				Recorder:    events.NewFakeRecorder(100),
+				SettingsMgr: settingsMgr,
+			}
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name + "-simple", Namespace: "default"}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(want))
 		})
 	})
 
@@ -1422,3 +1451,65 @@ func branchDrySha(ctx context.Context, gitPath, ref string) string {
 	Expect(json.Unmarshal([]byte(raw), &metadata)).To(Succeed())
 	return metadata.DrySha
 }
+
+var _ = Describe("gitCommitStatusPromotionStrategyPredicate", func() {
+	pred := gitCommitStatusPromotionStrategyPredicate()
+	base := func() *promoterv1alpha1.PromotionStrategy {
+		ps := &promoterv1alpha1.PromotionStrategy{}
+		ps.Generation = 1
+		ps.Status.Environments = []promoterv1alpha1.EnvironmentStatus{{
+			Branch:   "environment/development",
+			Active:   promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-a"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-a"}},
+			Proposed: promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-p"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-p"}},
+		}}
+		return ps
+	}
+	update := func(mutate func(ps *promoterv1alpha1.PromotionStrategy)) event.UpdateEvent {
+		oldPS, newPS := base(), base()
+		mutate(newPS)
+		return event.UpdateEvent{ObjectOld: oldPS, ObjectNew: newPS}
+	}
+	mutations := map[string]func(ps *promoterv1alpha1.PromotionStrategy){
+		"active hydrated":   func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Hydrated.Sha = "x" },
+		"proposed hydrated": func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Proposed.Hydrated.Sha = "x" },
+		"active dry":        func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Dry.Sha = "x" },
+		"pull request": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments[0].PullRequest = &promoterv1alpha1.PullRequestCommonStatus{ID: "7"}
+		},
+		"conditions": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
+		},
+	}
+
+	It("passes creates, deletes and generic events", func() {
+		Expect(pred.Create(event.CreateEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Delete(event.DeleteEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Generic(event.GenericEvent{Object: base()})).To(BeTrue())
+	})
+	It("drops an update that changes nothing", func() {
+		Expect(pred.Update(update(func(*promoterv1alpha1.PromotionStrategy) {}))).To(BeFalse())
+	})
+	It("reacts to a spec change", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) { ps.Generation++ }))).To(BeTrue())
+	})
+	It("reacts to an environment being added", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments = append(ps.Status.Environments, promoterv1alpha1.EnvironmentStatus{Branch: "environment/staging"})
+		}))).To(BeTrue())
+	})
+	It("reacts to a change to active hydrated", func() {
+		Expect(pred.Update(update(mutations["active hydrated"]))).To(BeTrue())
+	})
+	It("reacts to a change to proposed hydrated", func() {
+		Expect(pred.Update(update(mutations["proposed hydrated"]))).To(BeTrue())
+	})
+	It("drops a change to active dry", func() {
+		Expect(pred.Update(update(mutations["active dry"]))).To(BeFalse())
+	})
+	It("drops a change to pull request", func() {
+		Expect(pred.Update(update(mutations["pull request"]))).To(BeFalse())
+	})
+	It("drops a change to conditions", func() {
+		Expect(pred.Update(update(mutations["conditions"]))).To(BeFalse())
+	})
+})

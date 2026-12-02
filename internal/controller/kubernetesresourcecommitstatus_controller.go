@@ -23,6 +23,7 @@ import (
 	"slices"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -749,7 +750,8 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.KubernetesResourceCommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.KubernetesResourceCommitStatusList](r.Client)).
+		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.KubernetesResourceCommitStatusList](r.Client),
+			builder.WithPredicates(kubernetesResourceCommitStatusPromotionStrategyPredicate())).
 		// The gate inherits a Ready=False/Unknown condition from its CommitStatuses (InheritNotReadyConditionFromObjects).
 		// Without this watch it would keep that condition until the next periodic requeue even after the
 		// CommitStatus controller recovered, for example from a transient status-apply failure.
@@ -791,6 +793,23 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 	return nil
+}
+
+// kubernetesResourceCommitStatusPromotionStrategyPredicate drops PromotionStrategy updates the gate does not read:
+// those that change neither the spec (generation) nor status.environments. The gate reads the proposed or active
+// hydrated SHA of every applicable environment (depending on reportOn) and hands the whole PromotionStrategy to
+// the template, so any environment status change passes.
+func kubernetesResourceCommitStatusPromotionStrategyPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldPS, okOld := e.ObjectOld.(*promoterv1alpha1.PromotionStrategy)
+			newPS, okNew := e.ObjectNew.(*promoterv1alpha1.PromotionStrategy)
+			if !okOld || !okNew || oldPS.Generation != newPS.Generation {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldPS.Status.Environments, newPS.Status.Environments)
+		},
+	}
 }
 
 // commitStatusReadyChanged enqueues the owning gate when an owned CommitStatus is deleted (so it is recreated) or
