@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach, expect } from 'vitest';
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import DetailDrawer from '@lib/components/PromotionExplorer/DetailDrawer/DetailDrawer';
@@ -322,6 +322,37 @@ describe('DetailDrawer commit-status plugins', () => {
       expect(expandedPanel.hidden).toBe(false);
       expect(expandedPanel.textContent).toContain('details for gate');
     } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('falls back to the default rendering when a plugin drawer header throws', () => {
+    const stub = {
+      drawer: {
+        header: () => {
+          throw new Error('boom');
+        },
+      },
+    };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      render(
+        makeCell([
+          {
+            key: 'gate',
+            phase: 'pending',
+            kind: 'GitCommitStatus',
+            manager: timedManager,
+          },
+        ]),
+      );
+
+      expect(container.querySelector('.hp-drawer__check-key')?.textContent).toBe('gate');
+    } finally {
+      error.mockRestore();
       commitStatusPlugins.GitCommitStatus = previous;
     }
   });

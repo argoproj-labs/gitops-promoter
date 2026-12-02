@@ -11,7 +11,7 @@ import {
   extractBodyPreTrailer,
 } from '@shared/utils/util';
 import { getChecks } from '@shared/utils/PSData';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import { PluginErrorBoundary, useCommitStatusPlugins } from '@shared/components/plugins';
 import type { Check } from '@shared/types/promotion';
 import type { ScmProviderSpec } from '@shared/types/view';
 import type { CellState, CommitRow, EnvColumn, HealthKey } from '../types';
@@ -57,11 +57,12 @@ const CopyCommandButton: React.FC<{ command: string }> = ({ command }) => {
 
 const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
+  const plugins = useCommitStatusPlugins();
 
   return (
     <ul className="hp-drawer__checks">
       {checks.map((check) => {
-        const surface = check.kind ? commitStatusPlugins[check.kind]?.drawer : undefined;
+        const surface = check.kind ? plugins[check.kind]?.drawer : undefined;
         const manager = surface ? check.manager : undefined;
         const Header = manager ? surface?.header : undefined;
         const Content = manager ? surface?.content : undefined;
@@ -70,6 +71,26 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
         const health: HealthKey = HEALTH_LABELS[check.status as HealthKey]
           ? (check.status as HealthKey)
           : 'unknown';
+        const genericHeader = (
+          <>
+            <span className="hp-sr-only">{HEALTH_LABELS[health]}: </span>
+            <span className="hp-drawer__check-key">{check.name}</span>
+            {check.description && (
+              <span className="hp-drawer__check-desc">{check.description}</span>
+            )}
+            {safeHttpUrl(check.url) && (
+              <a
+                href={safeHttpUrl(check.url)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hp-drawer__check-link"
+                aria-label={`View details for ${check.name}, opens in new tab`}
+              >
+                View details
+              </a>
+            )}
+          </>
+        );
 
         return (
           <li key={check.name} className="hp-drawer__check-item">
@@ -99,31 +120,18 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
                 </button>
               )}
               {Header && manager ? (
-                <Header check={check} manager={manager} />
+                <PluginErrorBoundary fallback={genericHeader}>
+                  <Header check={check} manager={manager} />
+                </PluginErrorBoundary>
               ) : (
-                <>
-                  <span className="hp-sr-only">{HEALTH_LABELS[health]}: </span>
-                  <span className="hp-drawer__check-key">{check.name}</span>
-                  {check.description && (
-                    <span className="hp-drawer__check-desc">{check.description}</span>
-                  )}
-                  {safeHttpUrl(check.url) && (
-                    <a
-                      href={safeHttpUrl(check.url)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="hp-drawer__check-link"
-                      aria-label={`View details for ${check.name}, opens in new tab`}
-                    >
-                      View details
-                    </a>
-                  )}
-                </>
+                genericHeader
               )}
             </div>
             {Content && manager && (
               <div id={panelId} className="hp-drawer__check-panel" hidden={!isExpanded}>
-                <Content check={check} manager={manager} />
+                <PluginErrorBoundary fallback={null}>
+                  <Content check={check} manager={manager} />
+                </PluginErrorBoundary>
               </div>
             )}
           </li>

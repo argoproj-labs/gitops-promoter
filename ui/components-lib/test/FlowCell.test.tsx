@@ -1,9 +1,9 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FlowCell from '@lib/components/PromotionExplorer/FlowCell/FlowCell';
 import type { CellKind, CellState, CommitRow } from '@lib/components/PromotionExplorer/types';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import { commitStatusPlugins, registerCommitStatusPlugin } from '@shared/components/plugins';
 import type { CommitStatusContext, CommitStatusPlugin } from '@shared/components/plugins';
 import type { CommitStatusManager } from '@shared/types/promotion';
 
@@ -492,5 +492,32 @@ describe('FlowCell commit-status plugins', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide details for gate' }));
     expect(panel.hidden).toBe(true);
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('re-renders when a plugin is registered after mount', () => {
+    renderCell(cell('in-flight', [gate()]));
+    expect(document.querySelector('.late-header')).toBeNull();
+
+    act(() =>
+      registerCommitStatusPlugin(
+        { cell: { header: () => <span className="late-header">late</span> } },
+        'GitCommitStatus',
+      ),
+    );
+    expect(document.querySelector('.late-header')?.textContent).toBe('late');
+  });
+
+  it('falls back to the generic row when a plugin throws', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    registerGitPlugin({
+      cell: {
+        header: () => {
+          throw new Error('boom');
+        },
+      },
+    });
+    renderCell(cell('in-flight', [gate()]));
+    expect(rowNames()).toEqual(['gate']);
+    error.mockRestore();
   });
 });

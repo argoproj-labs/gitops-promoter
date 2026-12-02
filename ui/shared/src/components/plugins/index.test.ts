@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { commitStatusPlugins } from './index';
+import { commitStatusPlugins, registerCommitStatusPlugin } from './index';
 
 describe('commitStatusPlugins', () => {
   it('has a plugin registered for TimedCommitStatus', () => {
@@ -10,5 +10,13 @@ describe('commitStatusPlugins', () => {
 
   it('has no plugin registered for ArgoCDCommitStatus', () => {
     expect(commitStatusPlugins['ArgoCDCommitStatus']).toBeUndefined();
+  });
+
+  it('lets a registration add or override a plugin for a kind', () => {
+    const previous = commitStatusPlugins.TimedCommitStatus;
+    const plugin = { cell: { header: () => null } };
+    registerCommitStatusPlugin(plugin, 'TimedCommitStatus');
+    expect(commitStatusPlugins.TimedCommitStatus).toBe(plugin);
+    registerCommitStatusPlugin(previous!, 'TimedCommitStatus');
   });
 });
