@@ -74,6 +74,8 @@ type SCMCheckCommitStatusReconciler struct {
 //
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.25.0/pkg/reconcile
+//
+//nolint:dupl // Gate controllers share the same reconciliation skeleton by design.
 func (r *SCMCheckCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling SCMCheckCommitStatus", "name", req.Name)
