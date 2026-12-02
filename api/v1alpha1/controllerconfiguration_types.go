@@ -98,6 +98,11 @@ type ControllerConfigurationSpec struct {
 	// +required
 	ScheduledCommitStatus ScheduledCommitStatusConfiguration `json:"scheduledCommitStatus"`
 
+	// KubernetesResourceCommitStatus contains the configuration for the KubernetesResourceCommitStatus controller,
+	// including WorkQueue settings and the list of resource kinds the gate may instantiate.
+	// +required
+	KubernetesResourceCommitStatus KubernetesResourceCommitStatusConfiguration `json:"kubernetesResourceCommitStatus"`
+
 	// RestoreActiveCommit contains the configuration for the RestoreActiveCommit controller,
 	// including WorkQueue settings that control reconciliation behavior.
 	// +required
@@ -331,6 +336,29 @@ type ScheduledCommitStatusConfiguration struct {
 	// This includes requeue duration, maximum concurrent reconciles, and rate limiter settings.
 	// +required
 	WorkQueue WorkQueue `json:"workQueue"`
+}
+
+// KubernetesResourceCommitStatusConfiguration defines the configuration for the KubernetesResourceCommitStatus controller.
+//
+// Gates may create any namespaced kind the gate-resources ServiceAccount, which the controller acts as for those
+// resources, is allowed to manage in the gate's namespace (get, list, watch, create, patch, delete); RBAC is the
+// only allowlist.
+//
+// RBAC also decides how the controller watches a kind. When that ServiceAccount may list and watch the kind in
+// every namespace, it uses one cluster-wide watch; otherwise it starts a watch per namespace when the first gate there needs it
+// and stops it when none does. The controller decides once per kind, the first time a gate needs the kind, so
+// restart it after granting or revoking cluster-wide access.
+type KubernetesResourceCommitStatusConfiguration struct {
+	// WorkQueue contains the work queue configuration for the KubernetesResourceCommitStatus controller.
+	// This includes requeue duration, maximum concurrent reconciles, and rate limiter settings.
+	// +required
+	WorkQueue WorkQueue `json:"workQueue"`
+
+	// NamespaceMetadata enables or disables reading the Namespace for the NamespaceMetadata expression variable
+	// (the labels and annotations of the gate's namespace). When Disabled, NamespaceMetadata is empty.
+	// +optional
+	// +kubebuilder:default=Enabled
+	NamespaceMetadata FeatureMode `json:"namespaceMetadata,omitempty"`
 }
 
 // RestoreActiveCommitConfiguration defines the configuration for the RestoreActiveCommit controller.

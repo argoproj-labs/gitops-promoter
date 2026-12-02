@@ -218,3 +218,11 @@ func PartitionedControllerConfigurationObject() client.Object {
 	}
 	panic("ControllerConfiguration missing from promoter scheme")
 }
+
+// InstanceIDSelector returns the label selector that partitions informers by instance-id label: resources
+// without the label when instanceID is nil, otherwise resources whose label equals *instanceID. Informers built
+// outside the manager cache (for example the KubernetesResourceCommitStatus resource watches) combine it with
+// their own requirements so they see the same partition.
+func InstanceIDSelector(instanceID *string) labels.Selector {
+	return instanceIDSelector(instanceID)
+}

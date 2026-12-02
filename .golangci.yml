@@ -8,6 +8,7 @@ linters:
     - containedctx
     - contextcheck
     - copyloopvar
+    - depguard
     - dupl
     - durationcheck
     - errchkjson
@@ -48,6 +49,19 @@ linters:
   settings:
     copyloopvar:
       check-alias: true
+    depguard:
+      rules:
+        # internal/resourcewatch is a generic library: the rest of the module may depend on it, but it must not
+        # depend on the rest of the module, so it can be moved out or reused as it is.
+        resourcewatch-is-standalone:
+          list-mode: lax
+          files:
+            - "**/internal/resourcewatch/**"
+          allow:
+            - github.com/argoproj-labs/gitops-promoter/internal/resourcewatch
+          deny:
+            - pkg: github.com/argoproj-labs/gitops-promoter
+              desc: internal/resourcewatch must not import other packages of this module
     goconst:
       ignore-tests: true
       ignore-string-values:

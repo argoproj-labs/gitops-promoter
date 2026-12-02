@@ -8,6 +8,10 @@ kind: Kustomization
 resources:
   - ../default
 
+components:
+  # The controller reconciles gates only in promoter-system, so its webhook validates only those.
+  - ../webhook/namespaced
+
 patches:
   - path: controllerconfiguration_patch.yaml
   - target:
@@ -36,3 +40,27 @@ patches:
       - op: replace
         path: /roleRef/name
         value: promoter-manager-role
+  # Gates only exist in the install namespace, so the gate-resources ServiceAccount's one rule is a Role there.
+  - target:
+      kind: ClusterRole
+      name: promoter-gate-resources-role
+    patch: |-
+      - op: replace
+        path: /kind
+        value: Role
+      - op: add
+        path: /metadata/namespace
+        value: promoter-system
+  - target:
+      kind: ClusterRoleBinding
+      name: promoter-gate-resources-rolebinding
+    patch: |-
+      - op: replace
+        path: /kind
+        value: RoleBinding
+      - op: add
+        path: /metadata/namespace
+        value: promoter-system
+      - op: replace
+        path: /roleRef/kind
+        value: Role

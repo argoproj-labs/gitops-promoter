@@ -86,15 +86,14 @@ func (r *ControllerConfigurationReconciler) Reconcile(ctx context.Context, req c
 
 	metrics.SetGitRepositoryLabels(cc.Spec.Metrics.Labels.GitRepository)
 
-	if ptr.Equal(r.StartupInstanceID, cc.Spec.InstanceID) {
+	if !ptr.Equal(r.StartupInstanceID, cc.Spec.InstanceID) {
+		logger.Info("spec.instanceID changed since startup; shutting down controller to reload informer cache partition",
+			"startupInstanceID", r.StartupInstanceID,
+			"specInstanceID", cc.Spec.InstanceID,
+		)
+		shutdownForDrift = true
 		return ctrl.Result{}, nil
 	}
-
-	logger.Info("spec.instanceID changed since startup; shutting down controller to reload informer cache partition",
-		"startupInstanceID", r.StartupInstanceID,
-		"specInstanceID", cc.Spec.InstanceID,
-	)
-	shutdownForDrift = true
 
 	return ctrl.Result{}, nil
 }

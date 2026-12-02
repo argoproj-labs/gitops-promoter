@@ -199,6 +199,18 @@ A WebRequestCommitStatus gates promotions on external HTTP/HTTPS API validation.
 {!internal/controller/testdata/WebRequestCommitStatus.yaml!}
 ```
 
+### KubernetesResourceCommitStatus
+
+A KubernetesResourceCommitStatus creates a real Kubernetes resource (for example a `batch/v1 Job`) per environment from an
+inline template with `${ }` CEL expressions and evaluates a CEL expression against the live resource to compute the
+commit status phase. A gate may create any namespaced kind the controller has RBAC for in the gate's namespace. See
+[Kubernetes Resource Commit Status](gating-promotions/built-in-gates/kubernetes-resource-commit-status.md) for the template
+expressions, lifecycle modes, RBAC, and examples.
+
+```yaml
+{!internal/controller/testdata/KubernetesResourceCommitStatus.yaml!}
+```
+
 ### ControllerConfiguration
 
 A ControllerConfiguration is used to configure the behavior of the promoter.
