@@ -97,18 +97,31 @@ func (c *CheckParser) Get(ctx context.Context, ps v1alpha1.PromotionStrategy, br
 		return nil, errors.New("retrieved PR is empty")
 	}
 
+	var allCheckRuns []*github.CheckRun
+	opts := &github.ListCheckRunsOptions{
+		ListOptions: github.ListOptions{Page: 1, PerPage: 100},
+	}
+
+	for {
+		start = time.Now()
+		commitCheckList, response, err := c.client.Checks.ListCheckRunsForRef(ctx, gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, githubPR.Head.GetSHA(), opts)
+		if response != nil {
+			metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMChecks, metrics.SCMOperationList, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to get list of github checks: %w", err)
+		}
+
+		allCheckRuns = append(allCheckRuns, commitCheckList.GetCheckRuns()...)
+		if response == nil || response.NextPage == 0 {
+			break
+		}
+
+		opts.Page = response.NextPage
+	}
+
 	checks := []scms.SCMCheckResult{}
-
-	start = time.Now()
-	commitCheckList, response, err := c.client.Checks.ListCheckRunsForRef(ctx, gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, githubPR.Head.GetSHA(), &github.ListCheckRunsOptions{})
-	if response != nil {
-		metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMChecks, metrics.SCMOperationList, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get list of github checks: %w", err)
-	}
-
-	for _, check := range commitCheckList.GetCheckRuns() {
+	for _, check := range allCheckRuns {
 		if check == nil {
 			return nil, errors.New("received a null check from GitHub")
 		}

@@ -78,17 +78,30 @@ func (c *CheckParser) Get(ctx context.Context, ps v1alpha1.PromotionStrategy, br
 		return nil, errors.New("retrieved pull request is empty")
 	}
 
-	start = time.Now()
-	commitCheckList, response, err := c.client.ListStatuses(repo.Spec.Gitea.Owner, repo.Spec.Gitea.Name, pr.Head.Sha, gitea.ListStatusesOption{})
-	if response != nil {
-		metrics.RecordSCMCall(ctx, repo, metrics.SCMChecks, metrics.SCMOperationList, response.StatusCode, time.Since(start), nil)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to list SCM checks: %w", err)
+	const checksPerPage = 50
+
+	var allChecks []*gitea.Status
+	page := 1
+	for {
+		start = time.Now()
+		commitCheckList, response, err := c.client.ListStatuses(repo.Spec.Gitea.Owner, repo.Spec.Gitea.Name, pr.Head.Sha,
+			gitea.ListStatusesOption{ListOptions: gitea.ListOptions{Page: page, PageSize: checksPerPage}})
+		if response != nil {
+			metrics.RecordSCMCall(ctx, repo, metrics.SCMChecks, metrics.SCMOperationList, response.StatusCode, time.Since(start), nil)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to list SCM checks: %w", err)
+		}
+
+		allChecks = append(allChecks, commitCheckList...)
+		if len(commitCheckList) < checksPerPage || (response != nil && response.LastPage > 0 && page >= response.LastPage) {
+			break
+		}
+		page++
 	}
 
 	// Gitea stores all attempts of a check so filter out newest
-	filteredChecks := filterCommitCheckListToNewestCheck(commitCheckList)
+	filteredChecks := filterCommitCheckListToNewestCheck(allChecks)
 	var checks []scms.SCMCheckResult
 	for _, check := range filteredChecks {
 		if check == nil {

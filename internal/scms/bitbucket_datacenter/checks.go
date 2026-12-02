@@ -105,7 +105,7 @@ func (c *CheckParser) Get(ctx context.Context, ps v1alpha1.PromotionStrategy, br
 	check.Name = "Bitbucket DataCenter Builds Combined Status"
 	check.Status = scms.SCMCheckStatusPending
 
-	if buildStatusStats.Successful > 0 {
+	if buildStatusStats.Successful > 0 && buildStatusStats.Unknown == 0 {
 		check.Status = scms.SCMCheckStatusSucceeded
 	}
 

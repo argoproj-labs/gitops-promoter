@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -218,6 +219,12 @@ func (r *SCMCheckCommitStatusReconciler) processEnvironments(ctx context.Context
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to get checks for environment %s: %w", env.Branch, err)
+		}
+
+		if promoterv1alpha1.PublishesToSCM(scs.Spec.PublishTo) {
+			checkResults = slices.DeleteFunc(checkResults, func(check scms.SCMCheckResult) bool {
+				return check.Name == scs.Spec.Key+"/"+env.Branch
+			})
 		}
 
 		filteredResults, err := r.filterChecks(scs, checkResults)

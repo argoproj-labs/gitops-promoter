@@ -27,7 +27,7 @@ At the moment, all SCMs supported by the GitOps Promoter work with the SCMCheckC
 - GitHub
 - GitLab
 - Gitea
-- Forgejo 
+- Forgejo
 - Azure DevOps
 - Bitbucket Cloud
 - Bitbucket DataCenter
@@ -41,11 +41,15 @@ The behavior in creating the CommitStatus is still the same just there will only
 The check will be named "Bitbucket DataCenter Builds Combined Status." It's raw status will contain information about the number of
 checks in each state.
 
+It is also recommended not to publish to the SCM if using Bitbucket Data Center. Because there is only the one aggregated check there
+is no easy way to filter out the CommitStatus's own published check. If you publish to the SCM while used Bitbucket DataCenter and
+any check fails causing a failed status to be published, it will never be able to leave that state.
+
 ## Filtering
 
 Filtering checks pulled from the SCM is supported and done through the field `.spec.filters`. This field is a list of strings
 where each string is an [expr](https://expr-lang.org/docs/getting-started) expression. These filters will determine which checks
-are used in the aggregated phase. If a check's name matches then it is used. 
+are used in the aggregated phase. If a check's name matches then it is used.
 
 When writing the expr expressions, the name can be accessed by the variable `CheckName`. For example on how to filter checks,
 see the examples section below.

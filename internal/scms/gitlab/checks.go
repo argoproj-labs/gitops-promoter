@@ -84,17 +84,31 @@ func (c *CheckParser) Get(ctx context.Context, ps v1alpha1.PromotionStrategy, br
 		return nil, errors.New("retrieved merge request is empty")
 	}
 
-	start = time.Now()
-	commitCheckList, response, err := c.client.Commits.GetCommitStatuses(repo.Spec.GitLab.ProjectID, mr.SHA, nil)
-	if response != nil {
-		metrics.RecordSCMCall(ctx, repo, metrics.SCMChecks, metrics.SCMOperationList, response.StatusCode, time.Since(start), nil)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to list SCM checks: %w", err)
+	var allCommitChecks []*gitlab.CommitStatus
+	page := int64(1)
+	for {
+		start = time.Now()
+		commitCheckList, response, err := c.client.Commits.GetCommitStatuses(repo.Spec.GitLab.ProjectID, mr.SHA,
+			&gitlab.GetCommitStatusesOptions{ListOptions: gitlab.ListOptions{Page: page, PerPage: 100}})
+
+		if response != nil {
+			metrics.RecordSCMCall(ctx, repo, metrics.SCMChecks, metrics.SCMOperationList, response.StatusCode, time.Since(start), nil)
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("failed to list SCM checks: %w", err)
+		}
+
+		allCommitChecks = append(allCommitChecks, commitCheckList...)
+		if response == nil || response.CurrentPage >= response.TotalPages {
+			break
+		}
+
+		page = response.NextPage
 	}
 
 	var checks []scms.SCMCheckResult
-	for _, check := range commitCheckList {
+	for _, check := range allCommitChecks {
 		if check == nil {
 			return nil, errors.New("received null check from list")
 		}
