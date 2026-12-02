@@ -88,6 +88,7 @@ func newControllerCommand(clientConfig clientcmd.ClientConfig) *cobra.Command {
 	var enableHTTP2 bool
 	var pprofAddr string
 	var admissionWebhook promoterwebhook.Options
+	var gateResourcesServiceAccount string
 	apiserverCertRotation := certrotation.NewOptions()
 	var tlsMinVersion string
 	var tlsCipherSuites []string
@@ -105,6 +106,7 @@ func newControllerCommand(clientConfig clientcmd.ClientConfig) *cobra.Command {
 				secureMetrics,
 				enableHTTP2,
 				admissionWebhook,
+				gateResourcesServiceAccount,
 				&apiserverCertRotation,
 				utils.TLSSettings{
 					MinVersion:       tlsMinVersion,
@@ -126,6 +128,11 @@ func newControllerCommand(clientConfig clientcmd.ClientConfig) *cobra.Command {
 	cmd.Flags().BoolVar(&secureMetrics, "metrics-secure", false, "If set the metrics endpoint is served securely")
 	cmd.Flags().BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	cmd.Flags().StringVar(&gateResourcesServiceAccount, "gate-resources-service-account",
+		constants.DefaultGateResourcesServiceAccount,
+		"Name of the ServiceAccount, in the controller's namespace, that the controller acts as for the resources "+
+			"KubernetesResourceCommitStatus gates create. Access to the kinds gates may create is granted to this "+
+			"ServiceAccount, not to the controller.")
 	admissionWebhook.AddFlags(cmd.Flags())
 	apiserverCertRotation.AddFlags(cmd.Flags())
 
@@ -166,6 +173,7 @@ func runController(
 	secureMetrics bool,
 	enableHTTP2 bool,
 	admissionWebhook promoterwebhook.Options,
+	gateResourcesServiceAccount string,
 	apiserverCertRotation *certrotation.Options,
 	tlsSettings utils.TLSSettings,
 	clientConfig clientcmd.ClientConfig,
@@ -516,6 +524,9 @@ func runController(
 		Recorder:    localManager.GetEventRecorder("KubernetesResourceCommitStatus"),
 		SettingsMgr: settingsMgr,
 		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
+
+		ControllerNamespace:    controllerNamespace,
+		ResourceServiceAccount: gateResourcesServiceAccount,
 	}
 	if err := krcsReconciler.SetupWithManager(runCtx, localManager); err != nil {
 		panic(fmt.Errorf("unable to create KubernetesResourceCommitStatus controller: %w", err))

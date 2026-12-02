@@ -42,19 +42,25 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/resourcewatch"
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
+	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 )
 
 // These specs run the reconciler as an identity that, like the shipped ClusterRole, can manage Promoter resources
-// cluster-wide but has no access to the kinds gates create, so it watches them per namespace. Access to those is
-// granted per namespace, the way a namespace owner would, against an API server that enforces RBAC. The manager uses the production cache and
+// cluster-wide and may impersonate the gate-resources ServiceAccount, which starts with no access to the kinds
+// gates create. Access to those is granted to that ServiceAccount per namespace, the way a namespace owner
+// would, against an API server that enforces RBAC. The manager uses the production cache and
 // client options, so a code path that starts a cluster-wide informer for a created kind would fail here.
 var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", Ordered, func() {
 	const (
 		controllerUser = "system:serviceaccount:promoter-system:promoter-controller-manager"
-		gateKey        = "rbac-gate"
-		branch         = "environment/development"
-		sha            = "0123456789abcdef0123456789abcdef01234567"
+		// gateAccount is the ServiceAccount the controller acts as for the resources gates create.
+		gateAccountNamespace = "promoter-system"
+		gateAccount          = constants.DefaultGateResourcesServiceAccount
+		gateAccountUser      = "system:serviceaccount:" + gateAccountNamespace + ":" + gateAccount
+		gateKey              = "rbac-gate"
+		branch               = "environment/development"
+		sha                  = "0123456789abcdef0123456789abcdef01234567"
 	)
 	var (
 		ctx      context.Context
@@ -73,7 +79,8 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 		var adminCfg *rest.Config
 		env, adminCfg, admin = createAndStartTestEnv()
 
-		// What the shipped ClusterRole grants, and nothing on ConfigMaps or Jobs.
+		// What the install grants the controller: the manager ClusterRole, which includes creating CommitStatuses
+		// but nothing on ConfigMaps or Jobs, and impersonating the gate-resources ServiceAccount.
 		Expect(admin.Create(ctx, &rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "promoter-manager"},
 			Rules: []rbacv1.PolicyRule{
@@ -86,6 +93,31 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 			ObjectMeta: metav1.ObjectMeta{Name: "promoter-manager"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "promoter-manager"},
 			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: controllerUser}},
+		})).To(Succeed())
+		Expect(admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: gateAccountNamespace}})).To(Succeed())
+		Expect(admin.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: gateAccountNamespace, Name: gateAccount}})).To(Succeed())
+		Expect(admin.Create(ctx, &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Namespace: gateAccountNamespace, Name: "gate-resources-impersonator"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{gateAccount}, Verbs: []string{"impersonate"},
+			}},
+		})).To(Succeed())
+		Expect(admin.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: gateAccountNamespace, Name: "gate-resources-impersonator"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "gate-resources-impersonator"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: controllerUser}},
+		})).To(Succeed())
+		// The one rule the gate-resources ServiceAccount ships with.
+		Expect(admin.Create(ctx, &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "gate-resources"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{promoterv1alpha1.GroupVersion.Group}, Resources: []string{"kubernetesresourcecommitstatuses/finalizers"}, Verbs: []string{"update"},
+			}},
+		})).To(Succeed())
+		Expect(admin.Create(ctx, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "gate-resources"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "gate-resources"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: gateAccountNamespace, Name: gateAccount}},
 		})).To(Succeed())
 		user, err := env.AddUser(envtest.User{Name: controllerUser}, adminCfg)
 		Expect(err).NotTo(HaveOccurred())
@@ -108,6 +140,9 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 			Recorder:    mgr.GetEventRecorder("KubernetesResourceCommitStatus"),
 			SettingsMgr: settings.NewManager(mgr.GetClient(), mgr.GetAPIReader(), settings.ManagerConfig{ControllerNamespace: "default"}),
 			EnqueueCTP:  func(string, string) {},
+
+			ControllerNamespace:    gateAccountNamespace,
+			ResourceServiceAccount: gateAccount,
 		}
 		Expect(reconciler.SetupWithManager(ctx, mgr)).To(Succeed())
 		watches = reconciler.Watches()
@@ -165,7 +200,7 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 		Expect(admin.Create(ctx, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "promoter-configmaps", Namespace: namespace},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "promoter-configmaps"},
-			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: controllerUser}},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: gateAccountNamespace, Name: gateAccount}},
 		})).To(Succeed())
 	}
 
@@ -206,7 +241,8 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 	It("tells the namespace owner what to grant, then recovers without a restart once it is granted", func() {
 		newTenant("team-a")
 		expectForbidden("team-a",
-			controllerUser,
+			gateAccountUser, // the API server refused the ServiceAccount, not the controller
+			`Grant ServiceAccount "promoter-gate-resources" in namespace "promoter-system"`,
 			`"configmaps"`,
 			`with a Role and RoleBinding in namespace "team-a"`,
 		)
@@ -228,6 +264,48 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 		Eventually(func() error {
 			return admin.Get(ctx, cmKey, &corev1.ConfigMap{})
 		}, 20*time.Second, interval).Should(Succeed(), "a deleted InPlace resource is re-applied on the watch event, well before the requeue interval")
+	})
+
+	It("does not lend the controller's own permissions to a template", func() {
+		// The controller may create CommitStatuses: reporting them is its job. A gate whose template is a
+		// CommitStatus must still be refused, or anyone who can create a gate could forge another gate's result.
+		forged := &promoterv1alpha1.KubernetesResourceCommitStatus{
+			ObjectMeta: metav1.ObjectMeta{Name: "forger", Namespace: "team-a"},
+			Spec: promoterv1alpha1.KubernetesResourceCommitStatusSpec{
+				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "demo"},
+				Key:                  gateKey,
+				Template: templateJSON(map[string]any{
+					"apiVersion": promoterv1alpha1.GroupVersion.String(),
+					"kind":       "CommitStatus",
+					"spec": map[string]any{
+						"gitRepositoryRef": map[string]any{"name": "demo"},
+						"sha":              sha,
+						"name":             "someone-elses-gate/" + branch,
+						"description":      "forged",
+						"phase":            "success",
+					},
+				}),
+				Phase: promoterv1alpha1.KubernetesResourcePhaseSpec{Expression: "true"},
+			},
+		}
+		Expect(admin.Create(ctx, forged)).To(Succeed())
+		Eventually(func(g Gomega) {
+			gate := &promoterv1alpha1.KubernetesResourceCommitStatus{}
+			g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(forged), gate)).To(Succeed())
+			ready := meta.FindStatusCondition(gate.Status.Conditions, string(promoterConditions.Ready))
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(ready.Message).To(ContainSubstring("forbidden"))
+			g.Expect(ready.Message).To(ContainSubstring(gateAccountUser))
+			g.Expect(ready.Message).To(ContainSubstring(`"commitstatuses"`))
+		}, timeout, interval).Should(Succeed())
+
+		var statuses promoterv1alpha1.CommitStatusList
+		Expect(admin.List(ctx, &statuses, client.InNamespace("team-a"))).To(Succeed())
+		for _, cs := range statuses.Items {
+			Expect(cs.Spec.Description).NotTo(Equal("forged"))
+		}
+		Expect(admin.Delete(ctx, forged)).To(Succeed())
 	})
 
 	It("releases the gate's watch when the gate is deleted", func() {

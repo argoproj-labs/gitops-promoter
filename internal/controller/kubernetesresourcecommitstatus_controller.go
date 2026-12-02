@@ -72,8 +72,9 @@ type KubernetesResourceCommitStatusReconciler struct {
 	EnqueueCTP  CTPEnqueueFunc
 
 	compiler *resourcetemplate.Compiler
-	// directClient is an uncached client for everything the controller does to the kinds gates create, apart
-	// from the reads served by watches. The manager client must not touch those kinds: its read-your-writes
+	// directClient is an uncached client, acting as ResourceServiceAccount, for everything the controller does
+	// to the kinds gates create apart from the reads served by watches. The manager client must not touch
+	// those kinds: it acts as the controller itself, and its read-your-writes
 	// consistency starts a cluster-wide informer for the kind on the first write and blocks until it syncs,
 	// which needs cluster-wide RBAC the controller is not expected to have.
 	directClient client.Client
@@ -81,6 +82,14 @@ type KubernetesResourceCommitStatusReconciler struct {
 	// list and watch everywhere, otherwise a watch per namespace, started when a gate first needs it.
 	watches *resourcewatch.Registry[types.NamespacedName]
 	mapper  meta.RESTMapper
+
+	// ControllerNamespace and ResourceServiceAccount name the ServiceAccount the controller acts as for
+	// everything it does to the resources gates create: reading, watching, creating, patching, and deleting
+	// them. The controller's own permissions exist for its own work (it can create CommitStatuses and
+	// PullRequests, for example) and must not be reachable from a template, so access to created kinds is
+	// granted to this ServiceAccount instead, and the controller is only allowed to impersonate it.
+	ControllerNamespace    string
+	ResourceServiceAccount string
 }
 
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=kubernetesresourcecommitstatuses,verbs=get;list;watch
@@ -739,7 +748,7 @@ func (r *KubernetesResourceCommitStatusReconciler) getResource(ctx context.Conte
 
 // withRBACHint appends how to grant access when err is a missing permission on the created kind, so the fix is
 // in the gate's Ready condition where the namespace's owner can read it. The API server's message, which err
-// carries, names the controller's identity and the verb it was refused.
+// carries, names the ServiceAccount and the verb it was refused.
 func (r *KubernetesResourceCommitStatusReconciler) withRBACHint(err error, gvk schema.GroupVersionKind, namespace string) error {
 	if !k8serrors.IsForbidden(err) || isAdmissionDenial(err) {
 		return err
@@ -748,16 +757,26 @@ func (r *KubernetesResourceCommitStatusReconciler) withRBACHint(err error, gvk s
 	if mapping, mapErr := r.mapper.RESTMapping(gvk.GroupKind(), gvk.Version); mapErr == nil {
 		resource = mapping.Resource.Resource
 	}
+	account := fmt.Sprintf("ServiceAccount %q in namespace %q", r.ResourceServiceAccount, r.ControllerNamespace)
+	if strings.Contains(err.Error(), "cannot impersonate") {
+		return fmt.Errorf("%w. The controller acts as %s for the resources gates create and is not allowed to impersonate it; "+
+			"the installation is missing the Role and RoleBinding that grant this", err, account)
+	}
 	var watchErr *resourcewatch.WatchError
 	if errors.As(err, &watchErr) && watchErr.Key.Namespace == "" {
-		return fmt.Errorf("%w. The controller watches this kind cluster-wide because it had list and watch on %q (API group %q) "+
+		return fmt.Errorf("%w. The controller watches this kind cluster-wide because %s had list and watch on %q (API group %q) "+
 			"in every namespace when the kind was first needed. Restore that access with a ClusterRole and ClusterRoleBinding, "+
 			"or restart the controller to watch only the namespaces that grant it",
-			err, resource, gvk.Group)
+			err, account, resource, gvk.Group)
 	}
-	return fmt.Errorf("%w. Grant the controller's ServiceAccount get, list, watch, create, patch, and delete on %q (API group %q) "+
+	return fmt.Errorf("%w. Grant %s get, list, watch, create, patch, and delete on %q (API group %q) "+
 		"with a Role and RoleBinding in namespace %q; the gate recovers on its own once access is granted",
-		err, resource, gvk.Group, namespace)
+		err, account, resource, gvk.Group, namespace)
+}
+
+// resourceUser is the user name of the ServiceAccount the controller acts as for the resources gates create.
+func (r *KubernetesResourceCommitStatusReconciler) resourceUser() string {
+	return "system:serviceaccount:" + r.ControllerNamespace + ":" + r.ResourceServiceAccount
 }
 
 func (r *KubernetesResourceCommitStatusReconciler) buildObject(in environmentInput, name string, data resourcetemplate.TemplateData, createdAt time.Time) (*unstructured.Unstructured, error) {
@@ -1039,8 +1058,14 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 		return fmt.Errorf("failed to create expression compiler: %w", err)
 	}
 	r.mapper = mgr.GetRESTMapper()
+	if r.ControllerNamespace == "" || r.ResourceServiceAccount == "" {
+		return errors.New("ControllerNamespace and ResourceServiceAccount are required: gates create resources as that ServiceAccount")
+	}
+	// Impersonation is part of the HTTP client, so these clients cannot share the manager's.
+	resourceConfig := rest.CopyConfig(mgr.GetConfig())
+	resourceConfig.Impersonate = rest.ImpersonationConfig{UserName: r.resourceUser()}
 	if r.directClient == nil {
-		r.directClient, err = client.New(mgr.GetConfig(), client.Options{HTTPClient: mgr.GetHTTPClient(), Scheme: mgr.GetScheme(), Mapper: r.mapper})
+		r.directClient, err = client.New(resourceConfig, client.Options{Scheme: mgr.GetScheme(), Mapper: r.mapper})
 		if err != nil {
 			return fmt.Errorf("failed to create the uncached client: %w", err)
 		}
@@ -1052,7 +1077,7 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 	// The watches get their own HTTP client without response compression: every watch stream otherwise keeps
 	// about 50 KiB of decompression state, a third of a watch's memory, and their lists are small because they
 	// are filtered to the resources this controller created.
-	watchConfig := rest.CopyConfig(mgr.GetConfig())
+	watchConfig := rest.CopyConfig(resourceConfig)
 	watchConfig.DisableCompression = true
 	watchHTTPClient, err := rest.HTTPClientFor(watchConfig)
 	if err != nil {

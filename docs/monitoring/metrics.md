@@ -202,8 +202,8 @@ A gauge of the watches the [KubernetesResourceCommitStatus](../gating-promotions
 controller currently runs on the kinds gates create. The controller starts a watch when the first gate needs it and
 stops it a few minutes after the last one is gone, so the value follows the gates that exist.
 
-Use it to find namespaces that have not granted the controller access (`state="failing"`), and to decide whether a
-kind used in many namespaces is worth granting the controller cluster-wide `list` and `watch`, which replaces its
+Use it to find namespaces that have not granted gates access (`state="failing"`), and to decide whether a
+kind used in many namespaces is worth granting `promoter-gate-resources` cluster-wide `list` and `watch`, which replaces its
 namespace watches with one.
 
 Labels:

@@ -10,7 +10,8 @@ spec:
   promotionStrategyRef:
     name: promotionstrategy-sample
   reportOn: proposed
-  # Requires RBAC for the controller on batch/v1 Job in this namespace (a Role and RoleBinding are enough).
+  # Requires RBAC for the promoter-gate-resources ServiceAccount on batch/v1 Job in this namespace (a Role and
+  # RoleBinding are enough).
   template:
     apiVersion: batch/v1
     kind: Job

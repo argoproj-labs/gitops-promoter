@@ -10754,6 +10754,49 @@ metadata:
   name: promoter-controller-manager
   namespace: promoter-system
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+  name: promoter-gate-resources
+  namespace: promoter-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+  name: promoter-gate-resources-impersonator-role
+  namespace: promoter-system
+rules:
+- apiGroups:
+  - ""
+  resourceNames:
+  - promoter-gate-resources
+  resources:
+  - serviceaccounts
+  verbs:
+  - impersonate
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+  name: promoter-gate-resources-role
+  namespace: promoter-system
+rules:
+- apiGroups:
+  - promoter.argoproj.io
+  resources:
+  - kubernetesresourcecommitstatuses/finalizers
+  verbs:
+  - update
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -12278,6 +12321,40 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: promoter-apiserver
+  namespace: promoter-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+  name: promoter-gate-resources-impersonator-rolebinding
+  namespace: promoter-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: promoter-gate-resources-impersonator-role
+subjects:
+- kind: ServiceAccount
+  name: promoter-controller-manager
+  namespace: promoter-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+  name: promoter-gate-resources-rolebinding
+  namespace: promoter-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gate-resources-role
+subjects:
+- kind: ServiceAccount
+  name: promoter-gate-resources
   namespace: promoter-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1

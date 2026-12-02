@@ -11,7 +11,7 @@ created kind's schema.
 
 ## How it works
 
-1. **Grant access.** Give the controller's ServiceAccount access to the kind in the gate's namespace (see
+1. **Grant access.** Give the `promoter-gate-resources` ServiceAccount access to the kind in the gate's namespace (see
    [RBAC](#rbac)). RBAC is the only allowlist: there is no list of kinds to configure.
 2. **Write the gate.** `KubernetesResourceCommitStatus` holds the template (an ordinary Kubernetes object whose
    string values may contain `${ }` expressions), declares the commit status `key`, and holds the phase expression.
@@ -30,10 +30,18 @@ flowchart LR
 
 ## RBAC
 
-The controller manages the created resources as its own ServiceAccount (`promoter-controller-manager` in
-`promoter-system` in the default install). It needs `get`, `list`, `watch`, `create`, `patch`, and `delete` on the
-kind **in each namespace that has a gate for it**, and nothing anywhere else. The shipped manifests grant none of
-this, so the controller can only create what a namespace has opted into.
+The controller does not create gate resources as itself. It acts as a separate ServiceAccount,
+`promoter-gate-resources` in the controller's namespace (`promoter-system` in the default install), for everything it
+does to them: reading, watching, creating, patching, and deleting.
+
+The separation is deliberate. The controller's own permissions exist for its own work: it may create CommitStatuses
+and PullRequests, for example. If gates created resources with those permissions, anyone who could create a gate
+could have the controller create such an object for them. Access granted to `promoter-gate-resources` is, by
+definition, access meant for gates, and the controller is only allowed to impersonate that one ServiceAccount.
+
+`promoter-gate-resources` ships with no access to any kind a gate could create. It needs `get`, `list`, `watch`,
+`create`, `patch`, and `delete` on the kind **in each namespace that has a gate for it**, and nothing anywhere else,
+so gates can only create what a namespace has opted into.
 
 A Role and RoleBinding in the gate's namespace is enough:
 
@@ -59,36 +67,40 @@ roleRef:
   name: promoter-jobs
 subjects:
   - kind: ServiceAccount
-    name: promoter-controller-manager
+    name: promoter-gate-resources
     namespace: promoter-system
 ```
 
 A namespace administrator can create both objects without help from the platform team: Kubernetes lets you grant
 permissions you hold yourself, so anyone who may manage Jobs and RoleBindings in the namespace may delegate Jobs to
-the controller. The same rule means a namespace can never give the controller more than its own administrators
-have.
+gates. The same rule means a namespace can never give gates more than its own administrators have.
 
 Platform teams that prefer to hand out a ready-made rule set can publish a `ClusterRole` per kind and have each
 namespace bind it with a `RoleBinding`; binding it with a `ClusterRoleBinding` grants the kind in every namespace, and
 also switches the controller to a single watch for the kind (see [Watches and scale](#watches-and-scale)).
 
 > [!IMPORTANT]
-> Anyone who can create a `KubernetesResourceCommitStatus` in a namespace can make the controller create the kinds
-> that namespace has granted, with the controller's permissions there. Grant kinds whose impact is bounded to the
-> namespace (Jobs, Workflows, AnalysisRuns), and treat permission to create gates like permission to create those
-> kinds.
+> Anyone who can create a `KubernetesResourceCommitStatus` in a namespace can have the kinds that namespace granted
+> to `promoter-gate-resources` created there. Grant kinds whose impact is bounded to the namespace (Jobs, Workflows,
+> AnalysisRuns), and treat permission to create gates like permission to create those kinds. Do not grant it
+> Promoter's own kinds, such as CommitStatus or PullRequest.
+
+The install grants `promoter-gate-resources` one thing: `update` on the finalizers of
+`KubernetesResourceCommitStatus`. Created resources are owned by their gate, and clusters that enforce owner
+reference permissions require that of whoever sets the reference. If your installation uses another name for the
+ServiceAccount, pass it to the controller with `--gate-resources-service-account`.
 
 ### When access is missing
 
 The gate reports the problem in its `Ready` condition, in the namespace where the fix belongs. The message carries
-the API server's refusal, which names the controller's identity and the verb, and what to grant:
+the API server's refusal, which names the ServiceAccount and the verb, and what to grant:
 
 ```text
 cannot watch Job (batch/v1) in namespace team-a: failed to list batch/v1, Kind=Job: jobs.batch is forbidden:
-User "system:serviceaccount:promoter-system:promoter-controller-manager" cannot list resource "jobs" in API group
-"batch" in the namespace "team-a". Grant the controller's ServiceAccount get, list, watch, create, patch, and delete
-on "jobs" (API group "batch") with a Role and RoleBinding in namespace "team-a"; the gate recovers on its own once
-access is granted
+User "system:serviceaccount:promoter-system:promoter-gate-resources" cannot list resource "jobs" in API group "batch"
+in the namespace "team-a". Grant ServiceAccount "promoter-gate-resources" in namespace "promoter-system" get, list,
+watch, create, patch, and delete on "jobs" (API group "batch") with a Role and RoleBinding in namespace "team-a"; the
+gate recovers on its own once access is granted
 ```
 
 Nothing needs restarting or re-creating after the grant: the watch retries with backoff and the gate recovers, usually
@@ -99,7 +111,7 @@ to `Ready=False` when the controller next fails to write the resource or to reco
 ## Watches and scale
 
 The controller watches the resources it creates so a status change triggers a reconcile immediately. How it
-watches a kind follows from the access you gave it:
+watches a kind follows from the access you gave `promoter-gate-resources`:
 
 - **Namespace access only** (a `RoleBinding` per namespace): one watch per namespace, started when the first gate
   there needs the kind and stopped a few minutes after the last such gate is gone.
@@ -153,7 +165,7 @@ spec:
 | `key` | Commit status key matched against `proposedCommitStatuses` / `activeCommitStatuses`. |
 | `reportOn` | `proposed` (default) creates the resource for the proposed hydrated SHA and reports on it; `active` uses the active hydrated SHA. |
 | `publishTo` | Copied to the child CommitStatus. Default `["scm"]`. |
-| `template` | The object to create, see below. Its `apiVersion`/`kind` must be a namespaced kind the cluster serves, and the controller needs [RBAC](#rbac) on it in the gate's namespace. |
+| `template` | The object to create, see below. Its `apiVersion`/`kind` must be a namespaced kind the cluster serves, and `promoter-gate-resources` needs [RBAC](#rbac) on it in the gate's namespace. |
 | `lifecycle.mode` | `PerSha` (default) or `InPlace`, see below. |
 | `lifecycle.historyLimit` | Resources kept per environment in `PerSha` mode, including the current one (default 1). |
 | `phase.expression` | CEL expression, see below. |
@@ -374,7 +386,7 @@ The [examples](#examples) below show phase expressions for Argo Workflows, Tekto
 Every example on this page is a file in the repository's test data, included here verbatim. The test suite admits
 each one through the admission webhook against the real CRD of its kind, then runs it in the controller: it checks
 the created resource and reports a phase from the status the kind's own controller would write. For each kind,
-grant the controller [RBAC](#rbac) on it in the gate's namespace.
+grant `promoter-gate-resources` [RBAC](#rbac) on it in the gate's namespace.
 
 ### Job
 

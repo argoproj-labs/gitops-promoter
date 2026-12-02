@@ -25,8 +25,9 @@ spec:
               maxFastAttempts: 3
 ```
 
-RBAC for the kinds gates create is not generated; see
-[Kubernetes Resource Commit Status](gating-promotions/built-in-gates/kubernetes-resource-commit-status.md#rbac).
+Gates create resources as a separate ServiceAccount, `promoter-gate-resources`, which the install bundles add together
+with the Role that lets the controller impersonate it. It has no access to the kinds gates create until you grant it;
+see [Kubernetes Resource Commit Status](gating-promotions/built-in-gates/kubernetes-resource-commit-status.md#rbac).
 
 Every install bundle now also includes the gate's [admission webhook](advanced-usage/admission-webhook.md): a
 `ValidatingWebhookConfiguration`, a Service, an empty certificate Secret the controller fills in, and the RBAC to

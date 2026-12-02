@@ -340,11 +340,12 @@ type ScheduledCommitStatusConfiguration struct {
 
 // KubernetesResourceCommitStatusConfiguration defines the configuration for the KubernetesResourceCommitStatus controller.
 //
-// Gates may create any namespaced kind the controller's ServiceAccount is allowed to manage in the gate's
-// namespace (get, list, watch, create, patch, delete); RBAC is the only allowlist.
+// Gates may create any namespaced kind the gate-resources ServiceAccount, which the controller acts as for those
+// resources, is allowed to manage in the gate's namespace (get, list, watch, create, patch, delete); RBAC is the
+// only allowlist.
 //
-// RBAC also decides how the controller watches a kind. When it may list and watch the kind in every namespace,
-// it uses one cluster-wide watch; otherwise it starts a watch per namespace when the first gate there needs it
+// RBAC also decides how the controller watches a kind. When that ServiceAccount may list and watch the kind in
+// every namespace, it uses one cluster-wide watch; otherwise it starts a watch per namespace when the first gate there needs it
 // and stops it when none does. The controller decides once per kind, the first time a gate needs the kind, so
 // restart it after granting or revoking cluster-wide access.
 type KubernetesResourceCommitStatusConfiguration struct {

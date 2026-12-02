@@ -1,0 +1,82 @@
+# Gates (KubernetesResourceCommitStatus) create resources as this ServiceAccount, not as the controller. The
+# controller's own permissions are for its own work and must not be reachable from a gate's template, so access
+# to the kinds gates may create is granted to this ServiceAccount: per namespace with a RoleBinding, or
+# cluster-wide with a ClusterRoleBinding. It ships with no access to any such kind.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gate-resources
+  namespace: system
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+---
+# Lets the controller act as the gate-resources ServiceAccount, and only as that one.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gate-resources-impersonator-role
+  namespace: system
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - serviceaccounts
+    resourceNames:
+      - promoter-gate-resources
+    verbs:
+      - impersonate
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gate-resources-impersonator-rolebinding
+  namespace: system
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gate-resources-impersonator-role
+subjects:
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: system
+---
+# The resources gates create are owned by their gate, with an owner reference that blocks the gate's deletion
+# until they are gone. Clusters that enforce owner reference permissions require whoever sets such a reference to
+# be allowed to update the owner's finalizers. This is the only access the ServiceAccount ships with.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gate-resources-role
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+rules:
+  - apiGroups:
+      - promoter.argoproj.io
+    resources:
+      - kubernetesresourcecommitstatuses/finalizers
+    verbs:
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gate-resources-rolebinding
+  labels:
+    app.kubernetes.io/component: gate-resources
+    app.kubernetes.io/part-of: promoter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gate-resources-role
+subjects:
+  - kind: ServiceAccount
+    name: gate-resources
+    namespace: system

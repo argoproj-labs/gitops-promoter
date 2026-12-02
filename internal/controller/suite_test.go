@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
@@ -355,6 +356,9 @@ var _ = SynchronizedBeforeSuite(func() {
 		Recorder:    k8sManager.GetEventRecorder("KubernetesResourceCommitStatus"),
 		SettingsMgr: settingsMgr,
 		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
+
+		ControllerNamespace:    "default",
+		ResourceServiceAccount: constants.DefaultGateResourcesServiceAccount,
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -1729,6 +1733,17 @@ func createAndStartTestEnv() (*envtest.Environment, *rest.Config, client.Client)
 	cl, err := client.New(cfg, client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(cl).NotTo(BeNil())
+
+	// The suite's controllers run in "default". Gates create resources as the gate-resources ServiceAccount
+	// there, which most specs do not care about, so it may manage every kind. The specs that are about its
+	// permissions use a ServiceAccount in another namespace.
+	Expect(cl.Create(context.Background(), &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-gate-resources-cluster-admin"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects: []rbacv1.Subject{{
+			Kind: rbacv1.ServiceAccountKind, Namespace: "default", Name: constants.DefaultGateResourcesServiceAccount,
+		}},
+	})).To(Succeed())
 
 	return env, cfg, cl
 }

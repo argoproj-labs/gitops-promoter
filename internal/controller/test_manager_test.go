@@ -147,6 +147,9 @@ func startPartitionedManager(ctx context.Context, cfg *rest.Config, namespace st
 		Recorder:    localMgr.GetEventRecorder("KubernetesResourceCommitStatus"),
 		SettingsMgr: settingsMgr,
 		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
+
+		ControllerNamespace:    "default",
+		ResourceServiceAccount: constants.DefaultGateResourcesServiceAccount,
 	}).SetupWithManager(mgrCtx, localMgr)).To(Succeed())
 
 	Expect((&ArgoCDCommitStatusReconciler{

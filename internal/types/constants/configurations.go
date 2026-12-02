@@ -69,6 +69,9 @@ const (
 	// performed by the ScheduledCommitStatus controller.
 	ScheduledCommitStatusControllerFieldOwner = "promoter.argoproj.io/scheduledcommitstatus-controller"
 
+	// DefaultGateResourcesServiceAccount is the default name of the ServiceAccount, in the controller's
+	// namespace, that the controller acts as for the resources KubernetesResourceCommitStatus gates create.
+	DefaultGateResourcesServiceAccount = "promoter-gate-resources"
 	// KubernetesResourceCommitStatusControllerFieldOwner is the field owner for Server-Side Apply operations
 	// performed by the KubernetesResourceCommitStatus controller.
 	KubernetesResourceCommitStatusControllerFieldOwner = "promoter.argoproj.io/kubernetesresourcecommitstatus-controller"
