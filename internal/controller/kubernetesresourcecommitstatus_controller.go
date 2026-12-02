@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	acmetav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -76,7 +77,7 @@ type KubernetesResourceCommitStatusReconciler struct {
 	// which needs cluster-wide RBAC the controller is not expected to have.
 	directClient client.Client
 	// watches starts a watch for a kind in a namespace when a gate first needs it and stops it when none does.
-	watches *resourcewatch.Registry
+	watches *resourcewatch.Registry[types.NamespacedName]
 	mapper  meta.RESTMapper
 }
 
@@ -141,7 +142,10 @@ func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context
 		return ctrl.Result{}, err
 	}
 
-	resources, err := r.watches.Acquire(ctx, req.NamespacedName, sourceGVK, krcs.Namespace)
+	// A gate creates one kind at a time; drop the watch of a kind its template no longer names.
+	target := resourcewatch.Target{GVK: sourceGVK, Namespace: krcs.Namespace}
+	r.watches.Retain(req.NamespacedName, target)
+	resources, err := r.watches.Acquire(ctx, req.NamespacedName, target)
 	if err != nil {
 		return ctrl.Result{}, r.withRBACHint(err, sourceGVK, krcs.Namespace)
 	}
@@ -971,7 +975,7 @@ func (r *KubernetesResourceCommitStatusReconciler) Compiler() *resourcetemplate.
 }
 
 // Watches returns the registry of resource watches. It is set by SetupWithManager.
-func (r *KubernetesResourceCommitStatusReconciler) Watches() *resourcewatch.Registry {
+func (r *KubernetesResourceCommitStatusReconciler) Watches() *resourcewatch.Registry[types.NamespacedName] {
 	return r.watches
 }
 
@@ -1042,7 +1046,7 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 	if err != nil {
 		return err
 	}
-	r.watches, err = resourcewatch.New(ctx, resourcewatch.Options{
+	r.watches, err = resourcewatch.New[types.NamespacedName](ctx, resourcewatch.Options{
 		Config:     mgr.GetConfig(),
 		HTTPClient: mgr.GetHTTPClient(),
 		Scheme:     mgr.GetScheme(),

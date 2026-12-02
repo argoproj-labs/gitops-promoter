@@ -29,7 +29,7 @@ import (
 // server means waiting for the watch connection to be recycled (tens of minutes), so the rule is tested directly.
 func TestSyncedWatchReportsRecentErrors(t *testing.T) {
 	t.Parallel()
-	r := &Registry{opts: Options{SyncTimeout: time.Second, StaleAfter: 150 * time.Millisecond}}
+	r := &Registry[string]{opts: Options{SyncTimeout: time.Second, StaleAfter: 150 * time.Millisecond}}
 	w := &watch{key: Key{GVK: schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Namespace: "team-a"}, synced: make(chan struct{})}
 	close(w.synced)
 

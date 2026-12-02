@@ -14,13 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package resourcewatch starts informers for arbitrary resource kinds on demand, one per (kind, namespace) by
-// default, and stops them once nothing uses them.
+// Package resourcewatch runs watches on arbitrary resource kinds only where and while something needs them.
 //
-// The KubernetesResourceCommitStatus controller creates resources of kinds it does not know at build time, in
-// whichever namespaces gates live. A cluster-wide informer per kind would need cluster-wide list and watch RBAC
-// and would cache every object of the kind; a watch per namespace needs only the RBAC a namespace administrator
-// can grant, and its label selector keeps the cache to objects the controller created.
+// A controller that works with kinds it does not know at build time, in namespaces it does not know at start,
+// usually ends up with one cluster-wide informer per kind. That needs cluster-wide list and watch RBAC and caches
+// every object of the kind. A Registry instead starts a watch for a kind in a namespace when a user first
+// declares it needs one, and stops it when no user does. The controller then needs list and watch only in the
+// namespaces that granted it, and a label selector keeps each cache to the objects the controller cares about.
+//
+// A user is whatever the caller says needs the watch, identified by any comparable key: typically the object
+// being reconciled.
 package resourcewatch
 
 import (
@@ -38,7 +41,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -70,11 +72,15 @@ const (
 	defaultBufferSize = 1024
 )
 
-// Key identifies one watch: a kind and the namespace it is limited to, or "" for a cluster-wide watch.
-type Key struct {
+// Target is what a user needs watched: a kind in a namespace.
+type Target struct {
 	GVK       schema.GroupVersionKind
 	Namespace string
 }
+
+// Key identifies one running watch: a kind and the namespace it is limited to, or "" for a cluster-wide watch.
+// A Target maps to the Key with the same namespace, or to the cluster-wide Key when the kind's scope is Cluster.
+type Key Target
 
 // String returns "Kind (group/version) in namespace ns" or "Kind (group/version) cluster-wide".
 func (k Key) String() string {
@@ -125,8 +131,8 @@ type Options struct {
 	ScopeFor ScopeFunc
 	// SyncTimeout bounds how long Acquire waits for a new watch to sync. Default 10s.
 	SyncTimeout time.Duration
-	// IdleTimeout is how long a watch nothing uses keeps running before it is stopped, so a gate that is
-	// recreated or briefly changes kind does not restart it. Default 5m.
+	// IdleTimeout is how long a watch nothing uses keeps running before it is stopped, so a user that is
+	// recreated or briefly stops needing a kind does not restart it. Default 5m.
 	IdleTimeout time.Duration
 	// StaleAfter is how long after its last error a synced watch is still reported as failing. A watch that
 	// lost access (for example a deleted RoleBinding) keeps serving its last data, so Acquire returns a
@@ -136,17 +142,18 @@ type Options struct {
 	BufferSize int
 }
 
-// Registry starts watches on demand and stops them once no user has needed them for IdleTimeout. A user (a
-// gate) holds at most one watch at a time; acquiring another releases the previous one.
-type Registry struct {
+// Registry starts watches on demand and stops them once no user has needed them for IdleTimeout. U is the type
+// that identifies a user. A user may hold any number of targets.
+type Registry[U comparable] struct {
 	// baseCtx bounds every watch. A watch outlives the Acquire call that starts it, so it cannot use the
 	// caller's context.
 	baseCtx context.Context //nolint:containedctx // see above
 	events  chan event.GenericEvent
 	watches map[Key]*watch
-	users   map[types.NamespacedName]Key
-	opts    Options
-	mu      sync.Mutex
+	// holds records, per user, the watch each of its targets currently resolves to.
+	holds map[U]map[Target]Key
+	opts  Options
+	mu    sync.Mutex
 }
 
 type watch struct {
@@ -179,7 +186,7 @@ func (w *watch) lastError() (time.Time, error) {
 
 // New returns a Registry whose watches run until ctx is cancelled. It starts a goroutine that stops idle
 // watches.
-func New(ctx context.Context, opts Options) (*Registry, error) {
+func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) {
 	if opts.Config == nil || opts.Scheme == nil || opts.Mapper == nil {
 		return nil, errors.New("resourcewatch: Config, Scheme, and Mapper are required")
 	}
@@ -205,12 +212,12 @@ func New(ctx context.Context, opts Options) (*Registry, error) {
 		}
 		opts.HTTPClient = httpClient
 	}
-	r := &Registry{
+	r := &Registry[U]{
 		opts:    opts,
 		baseCtx: ctx,
 		events:  make(chan event.GenericEvent, opts.BufferSize),
 		watches: map[Key]*watch{},
-		users:   map[types.NamespacedName]Key{},
+		holds:   map[U]map[Target]Key{},
 	}
 	go r.sweep(ctx)
 	return r, nil
@@ -218,28 +225,31 @@ func New(ctx context.Context, opts Options) (*Registry, error) {
 
 // Source returns a controller source that emits a generic event for every add, update, and delete the watches
 // observe, mapped to requests by h.
-func (r *Registry) Source(h handler.EventHandler) source.Source {
+func (r *Registry[U]) Source(h handler.EventHandler) source.Source {
 	return source.Channel(r.events, h)
 }
 
-// Acquire records that user needs gvk in namespace, starts the watch if it is not running, and waits up to
-// SyncTimeout for it to sync. It returns a reader backed by the watch. When the watch cannot sync it returns a
-// *WatchError; the user still holds the watch, which keeps retrying, so a later Acquire succeeds once the cause
-// (typically missing RBAC) is fixed.
-func (r *Registry) Acquire(ctx context.Context, user types.NamespacedName, gvk schema.GroupVersionKind, namespace string) (client.Reader, error) {
+// Acquire records that user needs target, starts its watch if it is not running, and waits up to SyncTimeout for
+// it to sync. It returns a reader backed by the watch. Targets accumulate: a user keeps every target it acquired
+// until Retain or Release drops it. Acquiring a target the user already holds is cheap, so call it on every
+// reconcile.
+//
+// When the watch cannot sync it returns a *WatchError. The user still holds the target and the watch keeps
+// retrying, so a later Acquire succeeds once the cause (typically missing RBAC) is fixed.
+func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target) (client.Reader, error) {
 	scope := ScopeNamespace
 	if r.opts.ScopeFor != nil {
 		var err error
-		if scope, err = r.opts.ScopeFor(ctx, gvk.GroupKind()); err != nil {
-			return nil, fmt.Errorf("failed to resolve the watch scope of %s: %w", gvk.GroupKind(), err)
+		if scope, err = r.opts.ScopeFor(ctx, target.GVK.GroupKind()); err != nil {
+			return nil, fmt.Errorf("failed to resolve the watch scope of %s: %w", target.GVK.GroupKind(), err)
 		}
 	}
-	key := Key{GVK: gvk, Namespace: namespace}
+	key := Key(target)
 	if scope == ScopeCluster {
 		key.Namespace = ""
 	}
 
-	w, err := r.hold(ctx, user, key)
+	w, err := r.hold(ctx, user, target, key)
 	if err != nil {
 		return nil, err
 	}
@@ -249,18 +259,30 @@ func (r *Registry) Acquire(ctx context.Context, user types.NamespacedName, gvk s
 	return w.cache, nil
 }
 
-// Release drops user's watch. The watch stops after IdleTimeout unless another user acquires it.
-func (r *Registry) Release(user types.NamespacedName) {
+// Retain declares that targets are everything user still needs: every other target the user holds is dropped. It
+// does not acquire anything. Call it before or after Acquire when the set of kinds a user needs can change.
+func (r *Registry[U]) Retain(user U, targets ...Target) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if key, ok := r.users[user]; ok {
-		delete(r.users, user)
-		r.unref(key)
+	held := r.holds[user]
+	for target, key := range held {
+		if !slices.Contains(targets, target) {
+			delete(held, target)
+			r.unref(key)
+		}
+	}
+	if len(held) == 0 {
+		delete(r.holds, user)
 	}
 }
 
+// Release drops everything user holds. Each watch stops after IdleTimeout unless a user acquires it again.
+func (r *Registry[U]) Release(user U) {
+	r.Retain(user)
+}
+
 // Active returns the keys of the running watches, sorted.
-func (r *Registry) Active() []Key {
+func (r *Registry[U]) Active() []Key {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	keys := make([]Key, 0, len(r.watches))
@@ -292,22 +314,22 @@ const (
 type Stat struct {
 	Key   Key
 	State State
-	// Users is the number of users holding the watch; 0 means it is idle and will be stopped.
-	Users int
+	// Holds is the number of user targets held on the watch; 0 means it is idle and will be stopped.
+	Holds int
 }
 
 // Stats returns a snapshot of the running watches.
-func (r *Registry) Stats() []Stat {
+func (r *Registry[U]) Stats() []Stat {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	stats := make([]Stat, 0, len(r.watches))
 	for key, w := range r.watches {
-		stats = append(stats, Stat{Key: key, State: r.state(w), Users: w.refs})
+		stats = append(stats, Stat{Key: key, State: r.state(w), Holds: w.refs})
 	}
 	return stats
 }
 
-func (r *Registry) state(w *watch) State {
+func (r *Registry[U]) state(w *watch) State {
 	at, err := w.lastError()
 	select {
 	case <-w.synced:
@@ -334,8 +356,9 @@ func compareStrings(a, b string) int {
 	}
 }
 
-// hold moves user onto key, starting the watch if needed.
-func (r *Registry) hold(ctx context.Context, user types.NamespacedName, key Key) (*watch, error) {
+// hold records that user's target resolves to key, starting the watch if needed. A target that resolved to
+// another key before (its kind's scope changed) moves to the new one.
+func (r *Registry[U]) hold(ctx context.Context, user U, target Target, key Key) (*watch, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w, ok := r.watches[key]
@@ -346,18 +369,23 @@ func (r *Registry) hold(ctx context.Context, user types.NamespacedName, key Key)
 		}
 		r.watches[key] = w
 	}
-	if prev, held := r.users[user]; !held || prev != key {
-		if held {
+	held := r.holds[user]
+	if held == nil {
+		held = map[Target]Key{}
+		r.holds[user] = held
+	}
+	if prev, ok := held[target]; !ok || prev != key {
+		if ok {
 			r.unref(prev)
 		}
-		r.users[user] = key
+		held[target] = key
 		w.refs++
 	}
 	return w, nil
 }
 
 // unref drops one reference to key. Callers hold r.mu.
-func (r *Registry) unref(key Key) {
+func (r *Registry[U]) unref(key Key) {
 	w, ok := r.watches[key]
 	if !ok {
 		return
@@ -373,7 +401,7 @@ func (r *Registry) unref(key Key) {
 // on the registry's context, not ctx: it outlives the call that starts it.
 //
 //nolint:contextcheck // see above
-func (r *Registry) start(ctx context.Context, key Key) (*watch, error) {
+func (r *Registry[U]) start(ctx context.Context, key Key) (*watch, error) {
 	logger := log.FromContext(ctx).WithValues("watch", key.String())
 	w := &watch{key: key, synced: make(chan struct{})}
 	opts := cache.Options{
@@ -430,7 +458,7 @@ func (r *Registry) start(ctx context.Context, key Key) (*watch, error) {
 	return w, nil
 }
 
-func (r *Registry) emit(ctx context.Context, obj any) {
+func (r *Registry[U]) emit(ctx context.Context, obj any) {
 	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
 		obj = tombstone.Obj
 	}
@@ -446,7 +474,7 @@ func (r *Registry) emit(ctx context.Context, obj any) {
 
 // waitForSync waits until w has synced, its watch reported an error, or SyncTimeout passed. A watch that synced
 // earlier but reported an error within StaleAfter is failing to reconnect and is reported as such.
-func (r *Registry) waitForSync(ctx context.Context, w *watch) error {
+func (r *Registry[U]) waitForSync(ctx context.Context, w *watch) error {
 	select {
 	case <-w.synced:
 		if at, err := w.lastError(); err != nil && time.Since(at) < r.opts.StaleAfter {
@@ -481,7 +509,7 @@ func (r *Registry) waitForSync(ctx context.Context, w *watch) error {
 }
 
 // sweep stops watches that have had no users for IdleTimeout.
-func (r *Registry) sweep(ctx context.Context) {
+func (r *Registry[U]) sweep(ctx context.Context) {
 	interval := min(r.opts.IdleTimeout/2, 30*time.Second)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -495,7 +523,7 @@ func (r *Registry) sweep(ctx context.Context) {
 	}
 }
 
-func (r *Registry) stopIdle(ctx context.Context, now time.Time) {
+func (r *Registry[U]) stopIdle(ctx context.Context, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, w := range r.watches {

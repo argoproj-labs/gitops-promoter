@@ -61,7 +61,7 @@ var _ = Describe("KubernetesResourceCommitStatus with namespace-granted RBAC", O
 		cancel   context.CancelFunc
 		env      *envtest.Environment
 		admin    client.Client
-		watches  *resourcewatch.Registry
+		watches  *resourcewatch.Registry[types.NamespacedName]
 		cmGVK    = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
 		timeout  = 60 * time.Second
 		interval = 250 * time.Millisecond

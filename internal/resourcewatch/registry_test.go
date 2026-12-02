@@ -59,7 +59,7 @@ func newNamespace() string {
 func createConfigMap(namespace, name string, owned bool) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 	if owned {
-		cm.Labels = map[string]string{ownedLabel: "gate"}
+		cm.Labels = map[string]string{ownedLabel: "true"}
 	}
 	Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 }
@@ -71,7 +71,7 @@ func ownedSelector() labels.Selector {
 }
 
 type registryHarness struct {
-	registry *resourcewatch.Registry
+	registry *resourcewatch.Registry[string]
 	queue    workqueue.TypedRateLimitingInterface[reconcile.Request]
 	cancel   context.CancelFunc
 }
@@ -84,7 +84,7 @@ func newRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idle ti
 	Expect(err).NotTo(HaveOccurred())
 	mapper, err := apiutil.NewDynamicRESTMapper(restCfg, httpClient)
 	Expect(err).NotTo(HaveOccurred())
-	registry, err := resourcewatch.New(rctx, resourcewatch.Options{
+	registry, err := resourcewatch.New[string](rctx, resourcewatch.Options{
 		Config:      restCfg,
 		HTTPClient:  httpClient,
 		Scheme:      scheme.Scheme,
@@ -131,7 +131,16 @@ func listNames(reader client.Reader, namespace string) []string {
 	return names
 }
 
-func gate(namespace, name string) types.NamespacedName {
+// user identifies a user of the registry. Any comparable type works; these specs use strings.
+func user(namespace, name string) string {
+	return namespace + "/" + name
+}
+
+func target(namespace string) resourcewatch.Target {
+	return resourcewatch.Target{GVK: configMapGVK, Namespace: namespace}
+}
+
+func objectKey(namespace, name string) types.NamespacedName {
 	return types.NamespacedName{Namespace: namespace, Name: name}
 }
 
@@ -143,7 +152,7 @@ var _ = Describe("Registry", func() {
 		createConfigMap(nsB, "owned-b", true)
 
 		h := newRegistry(cfg, nil, time.Minute)
-		reader, err := h.registry.Acquire(ctx, gate(nsA, "g1"), configMapGVK, nsA)
+		reader, err := h.registry.Acquire(ctx, user(nsA, "g1"), target(nsA))
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(listNames(reader, nsA)).To(ConsistOf("owned-a"))
@@ -164,7 +173,7 @@ var _ = Describe("Registry", func() {
 			g.Expect(listNames(reader, nsA)).To(ConsistOf("owned-a", "owned-a2"))
 		}).Should(Succeed())
 		Consistently(h.drained, "500ms").ShouldNot(ContainElement(
-			Or(Equal(gate(nsA, "foreign-a2")), Equal(gate(nsB, "owned-b2")), Equal(gate(nsB, "owned-b")))))
+			Or(Equal(objectKey(nsA, "foreign-a2")), Equal(objectKey(nsB, "owned-b2")), Equal(objectKey(nsB, "owned-b")))))
 	})
 
 	It("shares a watch between users and stops it once idle", func() {
@@ -172,30 +181,37 @@ var _ = Describe("Registry", func() {
 		h := newRegistry(cfg, nil, 300*time.Millisecond)
 		key := resourcewatch.Key{GVK: configMapGVK, Namespace: ns}
 
-		_, err := h.registry.Acquire(ctx, gate(ns, "g1"), configMapGVK, ns)
+		_, err := h.registry.Acquire(ctx, user(ns, "g1"), target(ns))
 		Expect(err).NotTo(HaveOccurred())
-		_, err = h.registry.Acquire(ctx, gate(ns, "g2"), configMapGVK, ns)
+		_, err = h.registry.Acquire(ctx, user(ns, "g2"), target(ns))
 		Expect(err).NotTo(HaveOccurred())
 		// Re-acquiring is idempotent.
-		_, err = h.registry.Acquire(ctx, gate(ns, "g1"), configMapGVK, ns)
+		_, err = h.registry.Acquire(ctx, user(ns, "g1"), target(ns))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.registry.Active()).To(Equal([]resourcewatch.Key{key}))
 
-		h.registry.Release(gate(ns, "g1"))
+		h.registry.Release(user(ns, "g1"))
 		Consistently(h.registry.Active, "700ms").Should(Equal([]resourcewatch.Key{key}), "g2 still holds the watch")
 
-		h.registry.Release(gate(ns, "g2"))
+		h.registry.Release(user(ns, "g2"))
 		Eventually(h.registry.Active, "5s").Should(BeEmpty())
 	})
 
-	It("moves a user to its new key and releases the old one", func() {
-		nsA, nsB := newNamespace(), newNamespace()
+	It("lets a user hold several targets and drop the ones it no longer needs", func() {
+		nsA, nsB, nsC := newNamespace(), newNamespace(), newNamespace()
 		h := newRegistry(cfg, nil, 200*time.Millisecond)
-		_, err := h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
-		Expect(err).NotTo(HaveOccurred())
-		_, err = h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsB)
-		Expect(err).NotTo(HaveOccurred())
-		Eventually(h.registry.Active, "5s").Should(Equal([]resourcewatch.Key{{GVK: configMapGVK, Namespace: nsB}}))
+		key := func(ns string) resourcewatch.Key { return resourcewatch.Key{GVK: configMapGVK, Namespace: ns} }
+		for _, ns := range []string{nsA, nsB, nsC} {
+			_, err := h.registry.Acquire(ctx, "u", target(ns))
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Consistently(h.registry.Active, "600ms").Should(ConsistOf(key(nsA), key(nsB), key(nsC)), "targets accumulate")
+
+		h.registry.Retain("u", target(nsA), target(nsC))
+		Eventually(h.registry.Active, "5s").Should(ConsistOf(key(nsA), key(nsC)))
+
+		h.registry.Release("u")
+		Eventually(h.registry.Active, "5s").Should(BeEmpty())
 	})
 
 	It("uses one cluster-wide watch when the scope hint says Cluster, and applies hint changes on the next acquire", func() {
@@ -210,17 +226,17 @@ var _ = Describe("Registry", func() {
 			return *scope.Load(), nil
 		}, 200*time.Millisecond)
 
-		readerA, err := h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
+		readerA, err := h.registry.Acquire(ctx, user(nsA, "g"), target(nsA))
 		Expect(err).NotTo(HaveOccurred())
-		_, err = h.registry.Acquire(ctx, gate(nsB, "g"), configMapGVK, nsB)
+		_, err = h.registry.Acquire(ctx, user(nsB, "g"), target(nsB))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.registry.Active()).To(Equal([]resourcewatch.Key{{GVK: configMapGVK}}))
 		Expect(listNames(readerA, nsB)).To(ConsistOf("owned-b"), "a cluster-wide watch serves every namespace")
 
 		setScope(resourcewatch.ScopeNamespace)
-		_, err = h.registry.Acquire(ctx, gate(nsA, "g"), configMapGVK, nsA)
+		_, err = h.registry.Acquire(ctx, user(nsA, "g"), target(nsA))
 		Expect(err).NotTo(HaveOccurred())
-		_, err = h.registry.Acquire(ctx, gate(nsB, "g"), configMapGVK, nsB)
+		_, err = h.registry.Acquire(ctx, user(nsB, "g"), target(nsB))
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(h.registry.Active, "5s").Should(ConsistOf(
 			resourcewatch.Key{GVK: configMapGVK, Namespace: nsA},
@@ -261,24 +277,24 @@ var _ = Describe("Registry", func() {
 			h := newRegistry(restricted, nil, time.Minute)
 
 			start := time.Now()
-			_, err := h.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+			_, err := h.registry.Acquire(ctx, user(ns, "g"), target(ns))
 			Expect(err).To(HaveOccurred())
 			Expect(resourcewatch.IsForbidden(err)).To(BeTrue(), "got %v", err)
 			Expect(err.Error()).To(ContainSubstring(userName))
 			Expect(time.Since(start)).To(BeNumerically("<", 4*time.Second), "a forbidden list must not wait for the sync timeout")
 			Expect(h.registry.Stats()).To(ConsistOf(resourcewatch.Stat{
-				Key: resourcewatch.Key{GVK: configMapGVK, Namespace: ns}, State: resourcewatch.StateFailing, Users: 1,
+				Key: resourcewatch.Key{GVK: configMapGVK, Namespace: ns}, State: resourcewatch.StateFailing, Holds: 1,
 			}))
 
 			grant(ns)
 			// The reflector retries with backoff; no restart or re-creation is needed.
 			Eventually(func(g Gomega) {
-				reader, err := h.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+				reader, err := h.registry.Acquire(ctx, user(ns, "g"), target(ns))
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(listNames(reader, ns)).To(ConsistOf("owned"))
 			}, "60s", "500ms").Should(Succeed())
 			Expect(h.registry.Stats()).To(ConsistOf(resourcewatch.Stat{
-				Key: resourcewatch.Key{GVK: configMapGVK, Namespace: ns}, State: resourcewatch.StateSynced, Users: 1,
+				Key: resourcewatch.Key{GVK: configMapGVK, Namespace: ns}, State: resourcewatch.StateSynced, Holds: 1,
 			}))
 		})
 
@@ -288,14 +304,14 @@ var _ = Describe("Registry", func() {
 			createConfigMap(ns, "owned", true)
 
 			nsScoped := newRegistry(restricted, nil, time.Minute)
-			reader, err := nsScoped.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+			reader, err := nsScoped.registry.Acquire(ctx, user(ns, "g"), target(ns))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(listNames(reader, ns)).To(ConsistOf("owned"))
 
 			clusterScoped := newRegistry(restricted, func(context.Context, schema.GroupKind) (resourcewatch.Scope, error) {
 				return resourcewatch.ScopeCluster, nil
 			}, time.Minute)
-			_, err = clusterScoped.registry.Acquire(ctx, gate(ns, "g"), configMapGVK, ns)
+			_, err = clusterScoped.registry.Acquire(ctx, user(ns, "g"), target(ns))
 			Expect(resourcewatch.IsForbidden(err)).To(BeTrue(), "got %v", err)
 		})
 	})
