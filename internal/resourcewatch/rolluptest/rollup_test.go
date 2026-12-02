@@ -19,7 +19,7 @@ limitations under the License.
 // A "rollup" is a ConfigMap that names targets (kind and namespace pairs) anywhere in the cluster; the rollup
 // controller counts the labeled objects across them. Compared to a controller that creates one kind in its own
 // namespace, a rollup holds many targets per user, in other namespaces, does not own the watched objects (so it
-// routes events with Registry.Holders, not owner references), and changes its target set over time.
+// wants every event of the kinds and namespaces it holds), and changes its target set over time.
 package rolluptest
 
 import (
@@ -47,7 +47,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -236,22 +235,13 @@ func startRig(ctx context.Context, opts rigOptions) (*rig, error) {
 	rg.watches = watches
 	rg.reconciler = &rollupReconciler{client: mgr.GetClient(), watches: watches}
 
-	// Without owner references, an event is routed to the rollups that hold its kind and namespace.
-	toHolders := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-		holders := watches.Holders(resourcewatch.Target{
-			GVK:       obj.GetObjectKind().GroupVersionKind(),
-			Namespace: obj.GetNamespace(),
-		})
-		requests := make([]reconcile.Request, 0, len(holders))
-		for _, holder := range holders {
-			requests = append(requests, reconcile.Request{NamespacedName: holder})
-		}
-		return requests
-	})
+	// A rollup does not own what it counts: every event of a kind and namespace it holds concerns it, so it
+	// acquires without a predicate.
+	toRollup := func(rollup types.NamespacedName) reconcile.Request { return reconcile.Request{NamespacedName: rollup} }
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("rollup").
 		For(&corev1.ConfigMap{}).
-		WatchesRawSource(watches.Source(toHolders)).
+		WatchesRawSource(watches.Source(toRollup)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: opts.workers}).
 		Complete(rg.reconciler); err != nil {
 		cancel()

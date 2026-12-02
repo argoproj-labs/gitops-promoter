@@ -35,8 +35,8 @@ import (
 )
 
 // BenchmarkWarmAcquire measures the calls a reconcile makes on every pass once its watches are running, with
-// nothing else competing for the CPU: Acquire of a target the user already holds, Retain of an unchanged target
-// set, and Holders. Run with -cpu 1,4,16 to see how the registry's single lock scales.
+// nothing else competing for the CPU: Acquire of a target the user already holds and Retain of an unchanged
+// target set. Run with -cpu 1,4,16 to see how the registry's single lock scales.
 func BenchmarkWarmAcquire(b *testing.B) {
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
@@ -105,13 +105,6 @@ func BenchmarkWarmAcquire(b *testing.B) {
 				user := int(next.Add(1)) % users
 				for pb.Next() {
 					registry.Retain(user, targets...)
-				}
-			})
-		})
-		b.Run(fmt.Sprintf("Holders/watches=%d", watches), func(b *testing.B) {
-			b.RunParallel(func(pb *testing.PB) {
-				for pb.Next() {
-					_ = registry.Holders(targets[rand.IntN(len(targets))])
 				}
 			})
 		})

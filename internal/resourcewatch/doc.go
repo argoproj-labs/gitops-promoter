@@ -59,10 +59,12 @@ limitations under the License.
 //		Selector:   selector,
 //	})
 //
-//	owned := handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &myv1.Thing{})
+//	toRequest := func(user types.NamespacedName) reconcile.Request {
+//		return reconcile.Request{NamespacedName: user}
+//	}
 //	err = ctrl.NewControllerManagedBy(mgr).
 //		For(&myv1.Thing{}).
-//		WatchesRawSource(watches.Source(owned)).
+//		WatchesRawSource(watches.Source(toRequest)).
 //		Complete(reconciler)
 //
 // Options.Selector is required and applies to every watch. Use a label the controller stamps on the objects it
@@ -107,34 +109,40 @@ limitations under the License.
 //
 // # Events
 //
-// Source delivers what a controller-runtime watch on a kind delivers: a create event for every object found or
-// added, an update event carrying the object before and after, and a delete event. It takes a handler that maps
-// events to reconcile requests, and optional predicates that drop the events a controller does not care about:
+// When a watch sees an object created, updated, or deleted, the registry enqueues the users that hold the
+// object's kind and namespace: Source turns each of them into a reconcile request with the function it was
+// given. The controller does not map objects to users itself.
+//
+// A user says which events it wants when it acquires the target. That is the moment the kind is known, and
+// different users of the same watch can want different things:
+//
+//	mine := predicate.NewPredicateFuncs(func(obj client.Object) bool {
+//		owner := metav1.GetControllerOf(obj)
+//		return owner != nil && owner.UID == thing.UID
+//	})
+//	reader, err := watches.Acquire(ctx, req.NamespacedName, target, resourcewatch.WithPredicate(mine))
+//
+// The predicate sees what a controller-runtime watch on the kind delivers: create events (IsInInitialList set
+// for objects found by the first list), update events with the object before and after, and delete events. So
+// it can also narrow to the changes that matter, for example an update that changed status:
 //
 //	statusChanged := predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 //		before, after := e.ObjectOld.(*unstructured.Unstructured), e.ObjectNew.(*unstructured.Unstructured)
 //		return !equality.Semantic.DeepEqual(before.Object["status"], after.Object["status"])
 //	}}
-//	source := watches.Source(owned, statusChanged)
+//	watches.Acquire(ctx, req.NamespacedName, target, resourcewatch.WithPredicate(predicate.And(mine, statusChanged)))
 //
-// Predicates and handlers run on the watch's goroutine and share the objects with the cache: keep them quick and
-// do not modify the objects. Every started Source receives every event; events observed while none is started
-// are discarded.
+// The predicate belongs to that user's hold on that target and is replaced by every Acquire, so a user whose
+// interest changes passes the new one on its next reconcile. Without one, the user is enqueued for every event
+// of the target: right for a controller that aggregates over everything in a namespace, wasteful for one that
+// shares the namespace's watch with other users and cares only about its own objects.
 //
-// A controller that owns the watched objects maps them with handler.EnqueueRequestForOwner. One that does not
-// can ask which users hold the object's kind and namespace:
+// Source also takes predicates. Those apply to every event before any user is asked, whatever the kind, so they
+// suit filters that depend on neither.
 //
-//	toHolders := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-//		holders := watches.Holders(resourcewatch.Target{
-//			GVK:       obj.GetObjectKind().GroupVersionKind(),
-//			Namespace: obj.GetNamespace(),
-//		})
-//		requests := make([]reconcile.Request, 0, len(holders))
-//		for _, holder := range holders {
-//			requests = append(requests, reconcile.Request{NamespacedName: holder})
-//		}
-//		return requests
-//	})
+// Predicates run on the watch's goroutine and share the objects with the cache: keep them quick and do not
+// modify the objects. Every started Source receives every event; events observed while none is started are
+// discarded.
 //
 // # Reading your own writes
 //

@@ -29,7 +29,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -58,7 +57,10 @@ func (r *jobCounter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Declare what this object needs, on every reconcile. Retain drops what an earlier version of it needed.
 	target := resourcewatch.Target{GVK: jobGVK, Namespace: req.Namespace}
 	r.watches.Retain(req.NamespacedName, target)
-	jobs, err := r.watches.Acquire(ctx, req.NamespacedName, target)
+	// The count only changes when a Job appears or disappears, so this user does not want updates.
+	jobs, err := r.watches.Acquire(ctx, req.NamespacedName, target, resourcewatch.WithPredicate(predicate.Funcs{
+		UpdateFunc: func(event.UpdateEvent) bool { return false },
+	}))
 	if err != nil {
 		if resourcewatch.IsForbidden(err) {
 			// The message names this controller's identity and the verb it lacks in the namespace. Report it
@@ -77,8 +79,8 @@ func (r *jobCounter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
-// Example wires a Registry into a controller. The controller does not own the Jobs it counts, so it routes their
-// events to the objects that hold the Job's namespace.
+// Example wires a Registry into a controller. The registry routes a Job's events to the ConfigMaps that hold the
+// Job's namespace.
 func Example() {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{})
 	if err != nil {
@@ -98,24 +100,12 @@ func Example() {
 		panic(err)
 	}
 
-	toHolders := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-		holders := watches.Holders(resourcewatch.Target{
-			GVK:       obj.GetObjectKind().GroupVersionKind(),
-			Namespace: obj.GetNamespace(),
-		})
-		requests := make([]reconcile.Request, 0, len(holders))
-		for _, holder := range holders {
-			requests = append(requests, reconcile.Request{NamespacedName: holder})
-		}
-		return requests
-	})
+	// Users are identified by the namespaced name of the ConfigMap being reconciled, so a user is its request.
+	toRequest := func(user types.NamespacedName) reconcile.Request { return reconcile.Request{NamespacedName: user} }
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.ConfigMap{}).
-		// The count only changes when a Job appears or disappears, so updates are skipped.
-		WatchesRawSource(watches.Source(toHolders, predicate.Funcs{
-			UpdateFunc: func(event.UpdateEvent) bool { return false },
-		})).
+		WatchesRawSource(watches.Source(toRequest)).
 		Complete(&jobCounter{client: mgr.GetClient(), watches: watches})
 	if err != nil {
 		panic(err)

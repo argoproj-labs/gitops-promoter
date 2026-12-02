@@ -45,9 +45,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	acv1alpha1 "github.com/argoproj-labs/gitops-promoter/applyconfiguration/api/v1alpha1"
@@ -147,7 +147,7 @@ func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context
 	// A gate creates one kind at a time; drop the watch of a kind its template no longer names.
 	target := resourcewatch.Target{GVK: sourceGVK, Namespace: krcs.Namespace}
 	r.watches.Retain(req.NamespacedName, target)
-	resources, err := r.watches.Acquire(ctx, req.NamespacedName, target)
+	resources, err := r.watches.Acquire(ctx, req.NamespacedName, target, resourcewatch.WithPredicate(eventsFor(&krcs)))
 	if err != nil {
 		return ctrl.Result{}, r.withRBACHint(err, sourceGVK, krcs.Namespace)
 	}
@@ -656,7 +656,7 @@ func (r *KubernetesResourceCommitStatusReconciler) reconcileEnvironment(ctx cont
 			return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, r.withRBACHint(fmt.Errorf("failed to apply %s %q: %w", in.sourceGVK.Kind, name, err), in.sourceGVK, in.gate.Namespace)
 		}
 		if !exists {
-			r.Recorder.Eventf(in.gate, nil, "Normal", constants.KubernetesResourceCreatedReason, "CreatingResource",
+			r.Recorder.Eventf(in.gate, desired, "Normal", constants.KubernetesResourceCreatedReason, "CreatingResource",
 				constants.KubernetesResourceCreatedMessage, in.sourceGVK.Kind, name, in.branch, in.sha)
 		}
 		live = desired
@@ -672,7 +672,7 @@ func (r *KubernetesResourceCommitStatusReconciler) reconcileEnvironment(ctx cont
 			return promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus{}, nil, false, r.withRBACHint(fmt.Errorf("failed to create %s %q: %w", in.sourceGVK.Kind, name, err), in.sourceGVK, in.gate.Namespace)
 		}
 		logger.Info("created resource from template", "kind", in.sourceGVK.Kind, "resource", name)
-		r.Recorder.Eventf(in.gate, nil, "Normal", constants.KubernetesResourceCreatedReason, "CreatingResource",
+		r.Recorder.Eventf(in.gate, desired, "Normal", constants.KubernetesResourceCreatedReason, "CreatingResource",
 			constants.KubernetesResourceCreatedMessage, in.sourceGVK.Kind, name, in.branch, in.sha)
 		live = desired
 	default:
@@ -965,7 +965,9 @@ func (r *KubernetesResourceCommitStatusReconciler) deleteResource(ctx context.Co
 	if err := r.directClient.Delete(ctx, obj, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !k8serrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete %s %q: %w", obj.GetKind(), obj.GetName(), err)
 	}
-	r.Recorder.Eventf(krcs, nil, "Normal", constants.KubernetesResourcePrunedReason, "PruningResource",
+	// The resource is the event's related object. The recorder folds events with the same reason, action, and
+	// objects into one, whatever their message, so without it only the first prune of a reconcile is reported.
+	r.Recorder.Eventf(krcs, obj, "Normal", constants.KubernetesResourcePrunedReason, "PruningResource",
 		constants.KubernetesResourcePrunedMessage, obj.GetKind(), obj.GetName(), reason)
 	return nil
 }
@@ -979,6 +981,17 @@ func (r *KubernetesResourceCommitStatusReconciler) Compiler() *resourcetemplate.
 // Watches returns the registry of resource watches. It is set by SetupWithManager.
 func (r *KubernetesResourceCommitStatusReconciler) Watches() *resourcewatch.Registry[types.NamespacedName] {
 	return r.watches
+}
+
+// eventsFor selects the watch events that concern gate. Gates in a namespace share one watch per kind, so each
+// one asks only for the resources it controls. This is also the place to narrow further, for example to changes
+// in the fields the gate's expressions read.
+func eventsFor(gate *promoterv1alpha1.KubernetesResourceCommitStatus) predicate.Predicate {
+	uid := gate.UID
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		owner := metav1.GetControllerOf(obj)
+		return owner != nil && owner.UID == uid
+	})
 }
 
 // resourceSelector limits the watches to resources this controller instance created: they carry the gate label,
@@ -1066,11 +1079,11 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 		return fmt.Errorf("failed to get KubernetesResourceCommitStatus max concurrent reconciles: %w", err)
 	}
 
-	owned := handler.EnqueueRequestForOwner(mgr.GetScheme(), r.mapper, &promoterv1alpha1.KubernetesResourceCommitStatus{}, handler.OnlyControllerOwner())
+	toGate := func(gate types.NamespacedName) reconcile.Request { return reconcile.Request{NamespacedName: gate} }
 	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.KubernetesResourceCommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.KubernetesResourceCommitStatusList](r.Client)).
-		WatchesRawSource(r.watches.Source(owned)).
+		WatchesRawSource(r.watches.Source(toGate)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Named("kubernetesresourcecommitstatus").
 		Complete(r); err != nil {

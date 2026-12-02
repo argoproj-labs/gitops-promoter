@@ -42,7 +42,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -166,22 +165,23 @@ type Registry[U comparable] struct {
 	scopes map[schema.GroupKind]Scope
 	// accessReviews asks the API server what this identity may do; set on first use.
 	accessReviews authorizationv1client.SelfSubjectAccessReviewInterface
-	// holders is the reverse of holds: the users of each target.
-	holders map[Target]map[U]struct{}
+	// holders is the reverse of holds: the users of each target, each with the predicate that selects the
+	// events it wants (nil for all of them).
+	holders map[Target]map[U]predicate.Predicate
 	// startLimiter paces watch starts; nil means unlimited.
 	startLimiter flowcontrol.RateLimiter
 	// sinks are the started sources; every event goes to each of them.
-	sinks   []*sink
+	sinks   []*sink[U]
 	opts    Options
 	mu      sync.Mutex
 	sinksMu sync.RWMutex
 }
 
-// sink is one started Source: the controller queue it feeds and the handler that maps events to requests.
-type sink struct {
+// sink is one started Source: the controller queue it feeds and how a user becomes a request on it.
+type sink[U comparable] struct {
 	ctx        context.Context //nolint:containedctx // the source's lifetime, checked on every event
 	queue      workqueue.TypedRateLimitingInterface[reconcile.Request]
-	handler    handler.EventHandler
+	toRequest  func(U) reconcile.Request
 	predicates []predicate.Predicate
 }
 
@@ -248,7 +248,7 @@ func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) 
 		baseCtx: ctx,
 		watches: map[Key]*watch{},
 		holds:   map[U]map[Target]*watch{},
-		holders: map[Target]map[U]struct{}{},
+		holders: map[Target]map[U]predicate.Predicate{},
 		scopes:  map[schema.GroupKind]Scope{},
 	}
 	if opts.StartQPS >= 0 {
@@ -265,21 +265,44 @@ func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) 
 	return r, nil
 }
 
-// Source returns a controller source for the objects the watches observe. It delivers what a controller-runtime
-// watch on a kind delivers: a create event for each object found or added (IsInInitialList tells the two apart),
-// an update event with the object before and after, and a delete event. Events that every predicate accepts are
-// mapped to requests by h.
+// Source returns a controller source that enqueues the users an observed object concerns. When a watch sees an
+// object created, updated, or deleted, every user that holds the object's kind and namespace is asked, through
+// the predicate it gave Acquire, whether it wants the event; toRequest turns each user that does into a
+// reconcile request. A user that gave no predicate wants every event of its targets.
+//
+// predicates apply to every event before any user is asked, whatever the kind, so they suit filters that do not
+// depend on the kind or the user.
 //
 // Every started source receives every event, so several controllers can each have one. Events observed while no
-// source is started are discarded. Event objects are shared with the watch's cache: predicates and handlers must
-// not modify them.
-func (r *Registry[U]) Source(h handler.EventHandler, predicates ...predicate.Predicate) source.Source {
+// source is started are discarded.
+func (r *Registry[U]) Source(toRequest func(user U) reconcile.Request, predicates ...predicate.Predicate) source.Source {
 	return source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 		r.sinksMu.Lock()
 		defer r.sinksMu.Unlock()
-		r.sinks = append(slices.Clone(r.sinks), &sink{ctx: ctx, queue: queue, handler: h, predicates: predicates})
+		r.sinks = append(slices.Clone(r.sinks), &sink[U]{ctx: ctx, queue: queue, toRequest: toRequest, predicates: predicates})
 		return nil
 	})
+}
+
+// AcquireOption adjusts one Acquire call.
+type AcquireOption func(*acquireOptions)
+
+type acquireOptions struct {
+	predicate predicate.Predicate
+}
+
+// WithPredicate selects the events of the target that the user wants to be reconciled for. The predicate sees
+// what a controller-runtime watch on the kind delivers: create events (IsInInitialList set for objects found by
+// the first list), update events with the object before and after, and delete events. Typical uses are "this
+// object is mine", for a controller that shares a namespace's watch with other users, and "a field I read
+// changed".
+//
+// The predicate belongs to this user's hold on this target and is replaced by every Acquire, so a user whose
+// interest changes passes the new one on its next reconcile; an Acquire without WithPredicate goes back to
+// wanting every event. Predicates run on the watch's goroutine and share the objects with its cache: keep them
+// quick and do not modify the objects.
+func WithPredicate(p predicate.Predicate) AcquireOption {
+	return func(o *acquireOptions) { o.predicate = p }
 }
 
 // Acquire records that user needs target, starts its watch if it is not running, and waits up to SyncTimeout for
@@ -289,7 +312,11 @@ func (r *Registry[U]) Source(h handler.EventHandler, predicates ...predicate.Pre
 //
 // When the watch cannot sync it returns a *WatchError. The user still holds the target and the watch keeps
 // retrying, so a later Acquire succeeds once the cause (typically missing RBAC) is fixed.
-func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target) (client.Reader, error) {
+func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target, opts ...AcquireOption) (client.Reader, error) {
+	var options acquireOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
 	scope, err := r.scopeOf(ctx, target.GVK)
 	if err != nil {
 		return nil, err
@@ -299,7 +326,7 @@ func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target) (clien
 		key.Namespace = ""
 	}
 
-	w, err := r.hold(ctx, user, target, key)
+	w, err := r.hold(ctx, user, target, key, options.predicate)
 	if err != nil {
 		return nil, err
 	}
@@ -412,19 +439,6 @@ func (r *Registry[U]) Retain(user U, targets ...Target) {
 	}
 }
 
-// Holders returns the users that currently hold target. A controller that cannot map an observed object to its
-// users through owner references can route a Source event with it: the users to reconcile for an object are the
-// holders of the object's kind and namespace.
-func (r *Registry[U]) Holders(target Target) []U {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	users := make([]U, 0, len(r.holders[target]))
-	for user := range r.holders[target] {
-		users = append(users, user)
-	}
-	return users
-}
-
 // Release drops everything user holds. Each watch stops after IdleTimeout unless a user acquires it again.
 func (r *Registry[U]) Release(user U) {
 	r.Retain(user)
@@ -510,7 +524,7 @@ func compareStrings(a, b string) int {
 //
 // Starting a watch talks to the API server, so it happens outside the registry lock: the first caller for a key
 // starts it and the others wait for that attempt.
-func (r *Registry[U]) hold(ctx context.Context, user U, target Target, key Key) (*watch, error) {
+func (r *Registry[U]) hold(ctx context.Context, user U, target Target, key Key, wants predicate.Predicate) (*watch, error) {
 	r.mu.Lock()
 	w, exists := r.watches[key]
 	if !exists {
@@ -528,11 +542,11 @@ func (r *Registry[U]) hold(ctx context.Context, user U, target Target, key Key) 
 		}
 		held[target] = w
 		w.refs++
-		if r.holders[target] == nil {
-			r.holders[target] = map[U]struct{}{}
-		}
-		r.holders[target][user] = struct{}{}
 	}
+	if r.holders[target] == nil {
+		r.holders[target] = map[U]predicate.Predicate{}
+	}
+	r.holders[target][user] = wants
 	r.mu.Unlock()
 
 	if !exists {
@@ -650,11 +664,7 @@ func (r *Registry[U]) emitCreate(obj any, isInInitialList bool) {
 		return
 	}
 	evt := event.CreateEvent{Object: o, IsInInitialList: isInInitialList}
-	for _, s := range r.startedSinks() {
-		if s.accepts(func(p predicate.Predicate) bool { return p.Create(evt) }) {
-			s.handler.Create(s.ctx, evt, s.queue)
-		}
-	}
+	r.route(o, func(p predicate.Predicate) bool { return p.Create(evt) })
 }
 
 func (r *Registry[U]) emitUpdate(oldObj, newObj any) {
@@ -664,11 +674,7 @@ func (r *Registry[U]) emitUpdate(oldObj, newObj any) {
 		return
 	}
 	evt := event.UpdateEvent{ObjectOld: o, ObjectNew: n}
-	for _, s := range r.startedSinks() {
-		if s.accepts(func(p predicate.Predicate) bool { return p.Update(evt) }) {
-			s.handler.Update(s.ctx, evt, s.queue)
-		}
-	}
+	r.route(n, func(p predicate.Predicate) bool { return p.Update(evt) })
 }
 
 func (r *Registry[U]) emitDelete(obj any) {
@@ -683,28 +689,50 @@ func (r *Registry[U]) emitDelete(obj any) {
 		return
 	}
 	evt.Object = o
-	for _, s := range r.startedSinks() {
-		if s.accepts(func(p predicate.Predicate) bool { return p.Delete(evt) }) {
-			s.handler.Delete(s.ctx, evt, s.queue)
+	r.route(o, func(p predicate.Predicate) bool { return p.Delete(evt) })
+}
+
+// interest is one user's hold on the target an event belongs to.
+type interest[U comparable] struct {
+	user  U
+	wants predicate.Predicate
+}
+
+// route enqueues, on every started source, the users that hold obj's kind and namespace and want the event.
+// accept applies a predicate to the event.
+//
+// Predicates and toRequest are the caller's code and may call back into the registry, so no registry lock is
+// held while they run: the holders and the sources are snapshotted first.
+func (r *Registry[U]) route(obj client.Object, accept func(predicate.Predicate) bool) {
+	target := Target{GVK: obj.GetObjectKind().GroupVersionKind(), Namespace: obj.GetNamespace()}
+	r.mu.Lock()
+	interests := make([]interest[U], 0, len(r.holders[target]))
+	for user, wants := range r.holders[target] {
+		interests = append(interests, interest[U]{user: user, wants: wants})
+	}
+	r.mu.Unlock()
+	if len(interests) == 0 {
+		// A cluster-wide watch also sees namespaces nobody asked about.
+		return
+	}
+	r.sinksMu.RLock()
+	sinks := r.sinks // replaced, never modified in place, so the snapshot stays valid
+	r.sinksMu.RUnlock()
+
+	for _, s := range sinks {
+		if s.ctx.Err() != nil || !all(s.predicates, accept) {
+			continue
+		}
+		for _, i := range interests {
+			if i.wants == nil || accept(i.wants) {
+				s.queue.Add(s.toRequest(i.user))
+			}
 		}
 	}
 }
 
-// startedSinks returns the started sources. Predicates and handlers are the caller's code and may call back into
-// the registry (Holders), so no registry lock is held while they run. sinks is replaced, never modified in place,
-// so the snapshot stays valid.
-func (r *Registry[U]) startedSinks() []*sink {
-	r.sinksMu.RLock()
-	defer r.sinksMu.RUnlock()
-	return r.sinks
-}
-
-// accepts reports whether the sink's controller is still running and every predicate accepts the event.
-func (s *sink) accepts(accept func(predicate.Predicate) bool) bool {
-	if s.ctx.Err() != nil {
-		return false
-	}
-	for _, p := range s.predicates {
+func all(predicates []predicate.Predicate, accept func(predicate.Predicate) bool) bool {
+	for _, p := range predicates {
 		if !accept(p) {
 			return false
 		}
@@ -816,7 +844,7 @@ func (r *Registry[U]) stopIdle(ctx context.Context, now time.Time) {
 	// Drop the sources whose controller has stopped. The two locks are never held together.
 	r.sinksMu.Lock()
 	defer r.sinksMu.Unlock()
-	r.sinks = slices.DeleteFunc(slices.Clone(r.sinks), func(s *sink) bool { return s.ctx.Err() != nil })
+	r.sinks = slices.DeleteFunc(slices.Clone(r.sinks), func(s *sink[U]) bool { return s.ctx.Err() != nil })
 }
 
 func (r *Registry[U]) stopIdleWatches(ctx context.Context, now time.Time) {

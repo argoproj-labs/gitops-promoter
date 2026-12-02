@@ -42,7 +42,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -102,13 +101,13 @@ func newBareRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idl
 	return registry, rctx
 }
 
-// startSource starts an event source on registry and returns the work queue it feeds, which records the name
-// of every object the watches observe.
+// startSource starts an event source on registry and returns the work queue it feeds. A request's name is the
+// user it was enqueued for.
 func startSource(rctx context.Context, registry *resourcewatch.Registry[string]) workqueue.TypedRateLimitingInterface[reconcile.Request] {
 	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-	src := registry.Source(handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
-	}))
+	src := registry.Source(func(user string) reconcile.Request {
+		return reconcile.Request{NamespacedName: types.NamespacedName{Name: user}}
+	})
 	Expect(src.Start(rctx, queue)).To(Succeed())
 	DeferCleanup(queue.ShutDown)
 	return queue
@@ -120,20 +119,33 @@ func newRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idle ti
 	return &registryHarness{registry: registry, queue: startSource(rctx, registry)}
 }
 
-// drain returns the requests queued so far.
-func drain(queue workqueue.TypedRateLimitingInterface[reconcile.Request]) []types.NamespacedName {
-	var out []types.NamespacedName
+// drain returns the users enqueued so far.
+func drain(queue workqueue.TypedRateLimitingInterface[reconcile.Request]) []string {
+	var out []string
 	for queue.Len() > 0 {
 		item, _ := queue.Get()
-		out = append(out, item.NamespacedName)
+		out = append(out, item.Name)
 		queue.Done(item)
 		queue.Forget(item)
 	}
 	return out
 }
 
-// drained returns the requests queued so far.
-func (h *registryHarness) drained() []types.NamespacedName {
+// enqueued returns a function that reports every distinct user enqueued since enqueued was called.
+func enqueued(queue workqueue.TypedRateLimitingInterface[reconcile.Request]) func() []string {
+	var seen []string
+	return func() []string {
+		for _, user := range drain(queue) {
+			if !slices.Contains(seen, user) {
+				seen = append(seen, user)
+			}
+		}
+		return slices.Clone(seen)
+	}
+}
+
+// drained returns the users enqueued so far.
+func (h *registryHarness) drained() []string {
 	return drain(h.queue)
 }
 
@@ -174,8 +186,9 @@ func target(namespace string) resourcewatch.Target {
 	return resourcewatch.Target{GVK: configMapGVK, Namespace: namespace}
 }
 
-func objectKey(namespace, name string) types.NamespacedName {
-	return types.NamespacedName{Namespace: namespace, Name: name}
+// ownedKey is the key of the labeled ConfigMap the specs create as "owned".
+func ownedKey(namespace string) types.NamespacedName {
+	return types.NamespacedName{Namespace: namespace, Name: "owned"}
 }
 
 var _ = Describe("Registry", func() {
@@ -199,15 +212,16 @@ var _ = Describe("Registry", func() {
 		}
 		Expect(h.registry.Active()).To(ConsistOf(resourcewatch.Key{GVK: configMapGVK, Namespace: nsA}))
 
-		// Events follow the same filter: the labeled object in nsA, nothing from nsB or the unlabeled one.
+		// Events follow the same filter: the user is enqueued for a labeled object in nsA...
 		createConfigMap(nsA, "owned-a2", true)
-		createConfigMap(nsA, "foreign-a2", false)
-		createConfigMap(nsB, "owned-b2", true)
 		Eventually(func(g Gomega) {
 			g.Expect(listNames(reader, nsA)).To(ConsistOf("owned-a", "owned-a2"))
 		}).Should(Succeed())
-		Consistently(h.drained, "500ms").ShouldNot(ContainElement(
-			Or(Equal(objectKey(nsA, "foreign-a2")), Equal(objectKey(nsB, "owned-b2")), Equal(objectKey(nsB, "owned-b")))))
+		Eventually(enqueued(h.queue)).Should(ConsistOf(user(nsA, "g1")))
+		// ...and not for an unlabeled one or one in another namespace.
+		createConfigMap(nsA, "foreign-a2", false)
+		createConfigMap(nsB, "owned-b2", true)
+		Consistently(h.drained, "500ms").Should(BeEmpty())
 	})
 
 	It("shares a watch between users and stops it once idle", func() {
@@ -259,7 +273,7 @@ var _ = Describe("Registry", func() {
 			go func() {
 				reader, err := h.registry.Acquire(ctx, user(ns, strconv.Itoa(i)), target(ns))
 				if err == nil {
-					err = reader.Get(ctx, objectKey(ns, "owned"), newConfigMap())
+					err = reader.Get(ctx, ownedKey(ns), newConfigMap())
 				}
 				errs <- err
 			}()
@@ -278,19 +292,19 @@ var _ = Describe("Registry", func() {
 		h := newRegistry(cfg, namespaced, 200*time.Millisecond)
 		reader, err := h.registry.Acquire(ctx, "u", target(ns))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(reader.Get(ctx, objectKey(ns, "owned"), newConfigMap())).To(Succeed())
+		Expect(reader.Get(ctx, ownedKey(ns), newConfigMap())).To(Succeed())
 
 		// A typed read would start a second informer the registry does not track.
-		Expect(reader.Get(ctx, objectKey(ns, "owned"), &corev1.ConfigMap{})).To(MatchError(ContainSubstring("holds unstructured objects")))
+		Expect(reader.Get(ctx, ownedKey(ns), &corev1.ConfigMap{})).To(MatchError(ContainSubstring("holds unstructured objects")))
 		Expect(reader.List(ctx, &corev1.ConfigMapList{})).To(MatchError(ContainSubstring("holds unstructured objects")))
 		secret := &unstructured.Unstructured{}
 		secret.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Secret"})
-		Expect(reader.Get(ctx, objectKey(ns, "owned"), secret)).To(MatchError(ContainSubstring("this reader serves")))
+		Expect(reader.Get(ctx, ownedKey(ns), secret)).To(MatchError(ContainSubstring("this reader serves")))
 		Expect(h.registry.Active()).To(HaveLen(1))
 
 		h.registry.Release("u")
 		Eventually(h.registry.Active, "5s").Should(BeEmpty())
-		Expect(reader.Get(ctx, objectKey(ns, "owned"), newConfigMap())).To(MatchError(resourcewatch.ErrWatchStopped))
+		Expect(reader.Get(ctx, ownedKey(ns), newConfigMap())).To(MatchError(resourcewatch.ErrWatchStopped))
 		Expect(reader.List(ctx, newConfigMapList())).To(MatchError(resourcewatch.ErrWatchStopped))
 	})
 
@@ -310,32 +324,35 @@ var _ = Describe("Registry", func() {
 		first, second := startSource(rctx, registry), startSource(rctx, registry)
 		createConfigMap(ns, "late", true)
 		for _, queue := range []workqueue.TypedRateLimitingInterface[reconcile.Request]{first, second} {
-			Eventually(func() []types.NamespacedName { return drain(queue) }, "10s").Should(ContainElement(objectKey(ns, "late")))
+			Eventually(enqueued(queue), "10s").Should(ConsistOf("u"))
 		}
 	})
 
-	It("reports who holds a target, so events can be routed without owner references", func() {
+	It("enqueues the users that hold an object's kind and namespace", func() {
 		nsA, nsB := newNamespace(), newNamespace()
 		h := newRegistry(cfg, namespaced, time.Minute)
 		for _, hold := range []struct{ user, ns string }{{"a", nsA}, {"b", nsA}, {"b", nsB}} {
 			_, err := h.registry.Acquire(ctx, hold.user, target(hold.ns))
 			Expect(err).NotTo(HaveOccurred())
 		}
-		Expect(h.registry.Holders(target(nsA))).To(ConsistOf("a", "b"))
-		Expect(h.registry.Holders(target(nsB))).To(ConsistOf("b"))
+		createConfigMap(nsB, "one", true)
+		Eventually(enqueued(h.queue)).Should(ConsistOf("b"))
+		Consistently(h.drained, "300ms").Should(BeEmpty())
 
+		createConfigMap(nsA, "one", true)
+		Eventually(enqueued(h.queue)).Should(ConsistOf("a", "b"))
+
+		// A user that dropped a target is no longer enqueued for it.
 		h.registry.Retain("b", target(nsB))
-		Expect(h.registry.Holders(target(nsA))).To(ConsistOf("a"))
-		h.registry.Release("a")
-		h.registry.Release("b")
-		Expect(h.registry.Holders(target(nsA))).To(BeEmpty())
-		Expect(h.registry.Holders(target(nsB))).To(BeEmpty())
+		createConfigMap(nsA, "two", true)
+		Eventually(enqueued(h.queue)).Should(ConsistOf("a"))
+		Consistently(h.drained, "300ms").Should(BeEmpty())
 	})
 
-	It("delivers create, update, and delete events with the object before and after, filtered by predicates", func() {
+	It("asks each user's predicate, with the event type and the object before and after", func() {
 		ns := newNamespace()
 		createConfigMap(ns, "existing", true)
-		registry, rctx := newBareRegistry(cfg, namespaced, time.Minute)
+		h := newRegistry(cfg, namespaced, time.Minute)
 
 		var (
 			mu     sync.Mutex
@@ -357,65 +374,94 @@ var _ = Describe("Registry", func() {
 			value, _, _ := unstructured.NestedString(u.Object, "data", "value")
 			return value
 		}
-		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-		DeferCleanup(queue.ShutDown)
-		type q = workqueue.TypedRateLimitingInterface[reconcile.Request]
-		src := registry.Source(
-			handler.Funcs{
-				CreateFunc: func(_ context.Context, e event.CreateEvent, _ q) {
-					record("create %s initial=%t", e.Object.GetName(), e.IsInInitialList)
-				},
-				UpdateFunc: func(_ context.Context, e event.UpdateEvent, _ q) {
-					record("update %s %q->%q", e.ObjectNew.GetName(), data(e.ObjectOld), data(e.ObjectNew))
-				},
-				DeleteFunc: func(_ context.Context, e event.DeleteEvent, _ q) { record("delete %s", e.Object.GetName()) },
+		// "picky" wants only updates that change the data; it records everything it is asked about.
+		picky := predicate.Funcs{
+			CreateFunc: func(e event.CreateEvent) bool {
+				record("create %s initial=%t", e.Object.GetName(), e.IsInInitialList)
+				return false
 			},
-			// Skip updates that leave the data as it was, such as a changed annotation.
-			predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool { return data(e.ObjectOld) != data(e.ObjectNew) }},
-		)
-		Expect(src.Start(rctx, queue)).To(Succeed())
-
-		_, err := registry.Acquire(ctx, "u", target(ns))
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				changed := data(e.ObjectOld) != data(e.ObjectNew)
+				if changed {
+					record("update %s %q->%q", e.ObjectNew.GetName(), data(e.ObjectOld), data(e.ObjectNew))
+				}
+				return changed
+			},
+			DeleteFunc: func(e event.DeleteEvent) bool {
+				record("delete %s", e.Object.GetName())
+				return false
+			},
+		}
+		_, err := h.registry.Acquire(ctx, "picky", target(ns), resourcewatch.WithPredicate(picky))
 		Expect(err).NotTo(HaveOccurred())
+		_, err = h.registry.Acquire(ctx, "everything", target(ns))
+		Expect(err).NotTo(HaveOccurred())
+
 		createConfigMap(ns, "added", true)
 		Eventually(recorded).Should(ConsistOf("create existing initial=true", "create added initial=false"))
+		Eventually(enqueued(h.queue)).Should(ConsistOf("everything"), "picky declined the creates")
+		Consistently(h.drained, "300ms").Should(BeEmpty())
 
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "added"}}
 		patch := func(body string) {
 			Expect(k8sClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(body)))).To(Succeed())
 		}
-		patch(`{"metadata":{"annotations":{"note":"ignored"}}}`)
+		patch(`{"metadata":{"annotations":{"note":"not data"}}}`)
+		Eventually(enqueued(h.queue)).Should(ConsistOf("everything"))
+		Consistently(h.drained, "300ms").Should(BeEmpty(), "picky declined an update that left the data alone")
+
 		patch(`{"data":{"value":"one"}}`)
-		patch(`{"metadata":{"annotations":{"note":"ignored again"}}}`)
+		Eventually(enqueued(h.queue)).Should(ConsistOf("everything", "picky"))
 		patch(`{"data":{"value":"two"}}`)
 		Expect(k8sClient.Delete(ctx, cm)).To(Succeed())
 		Eventually(recorded).Should(Equal([]string{
 			"create existing initial=true", "create added initial=false",
 			`update added ""->"one"`, `update added "one"->"two"`,
 			"delete added",
-		}), "annotation-only updates are skipped by the predicate")
+		}))
+
+		// The predicate belongs to the hold and is replaced by the next Acquire: without one, picky wants it all.
+		Eventually(h.drained).Should(BeEmpty())
+		_, err = h.registry.Acquire(ctx, "picky", target(ns))
+		Expect(err).NotTo(HaveOccurred())
+		createConfigMap(ns, "later", true)
+		Eventually(enqueued(h.queue)).Should(ConsistOf("everything", "picky"))
 	})
 
-	It("lets an event handler call back into the registry while idle watches are being stopped", func() {
-		// The handler runs on the watch's goroutine and takes the registry lock through Holders, while the
-		// idle sweep takes it too. Holding a lock across the handler call deadlocks the two.
-		nsBusy, nsIdle := newNamespace(), newNamespace()
-		registry, rctx := newBareRegistry(cfg, namespaced, 20*time.Millisecond)
+	It("applies a source's predicates to every event before any user is asked", func() {
+		ns := newNamespace()
+		registry, rctx := newBareRegistry(cfg, namespaced, time.Minute)
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(queue.ShutDown)
-		src := registry.Source(handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-			// A handler that takes a moment makes it near certain that a sweep starts while one is running.
-			time.Sleep(time.Millisecond)
-			users := registry.Holders(resourcewatch.Target{GVK: obj.GetObjectKind().GroupVersionKind(), Namespace: obj.GetNamespace()})
-			requests := make([]reconcile.Request, 0, len(users))
-			for _, u := range users {
-				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: u}})
-			}
-			return requests
-		}))
+		noUpdates := predicate.Funcs{UpdateFunc: func(event.UpdateEvent) bool { return false }}
+		src := registry.Source(func(user string) reconcile.Request {
+			return reconcile.Request{NamespacedName: types.NamespacedName{Name: user}}
+		}, noUpdates)
 		Expect(src.Start(rctx, queue)).To(Succeed())
 
-		_, err := registry.Acquire(ctx, "busy", target(nsBusy))
+		_, err := registry.Acquire(ctx, "u", target(ns))
+		Expect(err).NotTo(HaveOccurred())
+		createConfigMap(ns, "cm", true)
+		Eventually(enqueued(queue)).Should(ConsistOf("u"))
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cm"}}
+		Expect(k8sClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(`{"data":{"value":"one"}}`)))).To(Succeed())
+		Consistently(func() []string { return drain(queue) }, "400ms").Should(BeEmpty())
+	})
+
+	It("lets a predicate call back into the registry while idle watches are being stopped", func() {
+		// A predicate runs on the watch's goroutine. If the registry held a lock while calling it, a predicate
+		// that takes the registry lock (Stats here) would deadlock with the idle sweep.
+		nsBusy, nsIdle := newNamespace(), newNamespace()
+		registry, rctx := newBareRegistry(cfg, namespaced, 20*time.Millisecond)
+		queue := startSource(rctx, registry)
+		callsBack := predicate.NewPredicateFuncs(func(client.Object) bool {
+			// A predicate that takes a moment makes it near certain that a sweep starts while one is running.
+			time.Sleep(time.Millisecond)
+			_ = registry.Stats()
+			return true
+		})
+
+		_, err := registry.Acquire(ctx, "busy", target(nsBusy), resourcewatch.WithPredicate(callsBack))
 		Expect(err).NotTo(HaveOccurred())
 		for i := range 300 {
 			createConfigMap(nsBusy, "cm-"+strconv.Itoa(i), true)
@@ -429,11 +475,10 @@ var _ = Describe("Registry", func() {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			registry.Holders(target(nsBusy))
 			_ = registry.Stats()
 		}()
 		Eventually(done, "5s").Should(BeClosed(), "the registry lock is stuck")
-		Eventually(func() []types.NamespacedName { return drain(queue) }, "5s").Should(ContainElement(types.NamespacedName{Name: "busy"}))
+		Eventually(enqueued(queue), "5s").Should(ContainElement("busy"))
 	})
 
 	It("uses one cluster-wide watch for an identity with cluster-wide access", func() {
