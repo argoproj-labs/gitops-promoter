@@ -14,16 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package resourcewatch runs watches on arbitrary resource kinds only where and while something needs them.
-//
-// A controller that works with kinds it does not know at build time, in namespaces it does not know at start,
-// usually ends up with one cluster-wide informer per kind. That needs cluster-wide list and watch RBAC and caches
-// every object of the kind. A Registry instead starts a watch for a kind in a namespace when a user first
-// declares it needs one, and stops it when no user does. The controller then needs list and watch only in the
-// namespaces that granted it, and a label selector keeps each cache to the objects the controller cares about.
-//
-// A user is whatever the caller says needs the watch, identified by any comparable key: typically the object
-// being reconciled.
 package resourcewatch
 
 import (

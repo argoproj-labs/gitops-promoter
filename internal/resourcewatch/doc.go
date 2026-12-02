@@ -1,0 +1,142 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package resourcewatch runs watches on arbitrary resource kinds only where and while something needs them.
+//
+// A controller that works with kinds it does not know at build time, in namespaces it does not know at start,
+// usually ends up with one cluster-wide informer per kind. That needs cluster-wide list and watch RBAC and caches
+// every object of the kind. A Registry instead starts a watch for a kind in a namespace when a user first
+// declares it needs one, and stops it when no user does. The controller then needs list and watch only in the
+// namespaces that granted it, and a label selector keeps each cache to the objects the controller cares about.
+//
+// # Concepts
+//
+// A Target is a kind in a namespace. A user is whatever the caller says needs a target, identified by any
+// comparable key: typically the namespaced name of the object being reconciled. Users that need the same target
+// share one watch. A watch that no user holds is stopped after Options.IdleTimeout.
+//
+// A Target resolves to a watch on that namespace, or to one cluster-wide watch for the kind when
+// Options.ScopeFor returns ScopeCluster. Callers always name the namespace; the scope only decides how many
+// watches serve them and which RBAC the controller needs.
+//
+// # Setup
+//
+// Create one Registry per controller and add its event source to the controller. The context bounds the
+// lifetime of every watch, so pass the manager's:
+//
+//	selector := labels.SelectorFromSet(labels.Set{"example.com/managed-by": "my-controller"})
+//	watches, err := resourcewatch.New[types.NamespacedName](ctx, resourcewatch.Options{
+//		Config:     mgr.GetConfig(),
+//		HTTPClient: mgr.GetHTTPClient(),
+//		Scheme:     mgr.GetScheme(),
+//		Mapper:     mgr.GetRESTMapper(),
+//		Selector:   selector,
+//	})
+//
+//	owned := handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &myv1.Thing{})
+//	err = ctrl.NewControllerManagedBy(mgr).
+//		For(&myv1.Thing{}).
+//		WatchesRawSource(watches.Source(owned)).
+//		Complete(reconciler)
+//
+// Options.Selector is required and applies to every watch. Use a label the controller stamps on the objects it
+// creates, or one that opts objects in.
+//
+// # Reconciling
+//
+// Declare what the object needs on every reconcile. Acquire starts the watch if it is not running, waits for it
+// to sync, and returns a reader; for a target the user already holds it costs well under a microsecond.
+//
+//	target := resourcewatch.Target{GVK: gvk, Namespace: thing.Namespace}
+//	watches.Retain(req.NamespacedName, target) // drop targets from an earlier spec
+//	reader, err := watches.Acquire(ctx, req.NamespacedName, target)
+//	if err != nil {
+//		return ctrl.Result{}, err // report it on the object; the retry picks up a fix
+//	}
+//	list := &unstructured.UnstructuredList{}
+//	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+//	err = reader.List(ctx, list, client.InNamespace(thing.Namespace))
+//
+// Targets accumulate, so a user that needs several calls Acquire for each and passes them all to Retain. When
+// the object is deleted, including when a reconcile finds it already gone, call Release.
+//
+// The package example is a complete controller built this way.
+//
+// The reader serves only *unstructured.Unstructured and *unstructured.UnstructuredList of the acquired kind. Do
+// not keep it between reconciles: once its watch stops it returns ErrWatchStopped.
+//
+// # Errors
+//
+// Acquire returns a *WatchError when the watch cannot be trusted, and never blocks longer than
+// Options.SyncTimeout:
+//
+//   - The API server refused the list, typically for missing RBAC. This is reported within a fraction of a
+//     second; IsForbidden tells it apart, and the message names the controller's identity and the verb.
+//   - The watch did not sync within Options.SyncTimeout.
+//   - The watch synced earlier and is now failing to reconnect, so its data may be stale.
+//
+// The user keeps its hold and the watch keeps retrying with client-go's backoff, so a later Acquire succeeds
+// once the cause is fixed, with no restart: usually within seconds, at most after about a minute. A failing
+// watch does not affect the others.
+//
+// # Routing events without owner references
+//
+// Source emits an event for every add, update, and delete, carrying the object. A controller that owns the
+// watched objects maps them with handler.EnqueueRequestForOwner. One that does not can ask which users hold the
+// object's kind and namespace:
+//
+//	toHolders := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+//		holders := watches.Holders(resourcewatch.Target{
+//			GVK:       obj.GetObjectKind().GroupVersionKind(),
+//			Namespace: obj.GetNamespace(),
+//		})
+//		requests := make([]reconcile.Request, 0, len(holders))
+//		for _, holder := range holders {
+//			requests = append(requests, reconcile.Request{NamespacedName: holder})
+//		}
+//		return requests
+//	})
+//
+// Handlers run on the watch's goroutine and share the object with the cache: keep them quick and do not modify
+// the object. Every started Source receives every event; events observed while none is started are discarded.
+//
+// # Reading your own writes
+//
+// The reader trails the controller's writes. After creating an object, a Get may briefly return NotFound, so
+// confirm a miss with a direct read from the API server before acting on it.
+//
+// Do not write the watched kinds through a manager client that has read-your-writes consistency enabled
+// (client.CacheOptions.EnableReadYourWritesConsistency): it starts a cluster-wide informer for the kind on the
+// first write and blocks until it syncs. Use an uncached client for those writes.
+//
+// # Cost and scale
+//
+// Measured with controller-runtime 0.25, each namespace watch costs about 14 goroutines and 150 KiB of memory
+// (heap and goroutine stacks), a third of it response decompression state; see Options.HTTPClient for turning
+// that off. That is fine for hundreds of watches and adds up to over a gigabyte at ten thousand. For a kind used
+// in very many namespaces, return ScopeCluster from Options.ScopeFor: one watch then serves every namespace, at
+// the price of cluster-wide list and watch RBAC. ScopeFor is consulted on every Acquire, so the choice can
+// change while the controller runs.
+//
+// New watches are started at Options.StartQPS (20 per second by default), because every watch has its own
+// client-side rate limiter and a controller that needs hundreds at once would otherwise send their requests in
+// one burst.
+//
+// # Observability
+//
+// Stats returns each running watch with its state (syncing, synced, or failing) and the number of holds on it.
+// Export it as a metric: a failing watch is otherwise visible only in logs and in the errors Acquire returns.
+package resourcewatch
