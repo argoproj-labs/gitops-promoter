@@ -2,7 +2,7 @@
 
 This page documents breaking changes and migration steps between releases.
 
-## 0.51 — Validating admission webhook
+## 0.52 — Validating admission webhook
 
 The installation manifests add a validating admission webhook for KubernetesResourceCommitStatus. The controller
 serves it on port 9443 behind the `promoter-webhook-service` Service and manages its certificate itself, so no
@@ -24,7 +24,7 @@ both under the field manager `promoter-webhook-cert-rotator`, so a client-side o
 generated values in place. A sync with `Replace=true` clears them; the controller watches both objects and writes them
 again, generating a new certificate if the Secret was cleared.
 
-## 0.51 — KubernetesResourceCommitStatus configuration section
+## 0.52 — KubernetesResourceCommitStatus configuration section
 
 `ControllerConfiguration.spec.kubernetesResourceCommitStatus` is a new required section (like every other controller
 section). The installation manifests include it with the standard work-queue defaults and an empty `resources` list.
