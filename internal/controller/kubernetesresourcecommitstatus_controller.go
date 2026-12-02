@@ -741,6 +741,13 @@ func (r *KubernetesResourceCommitStatusReconciler) withRBACHint(err error, gvk s
 	if mapping, mapErr := r.mapper.RESTMapping(gvk.GroupKind(), gvk.Version); mapErr == nil {
 		resource = mapping.Resource.Resource
 	}
+	var watchErr *resourcewatch.WatchError
+	if errors.As(err, &watchErr) && watchErr.Key.Namespace == "" {
+		return fmt.Errorf("%w. ControllerConfiguration.spec.kubernetesResourceCommitStatus.watches sets scope Cluster for this kind, "+
+			"which needs list and watch on %q (API group %q) in every namespace through a ClusterRole and ClusterRoleBinding; "+
+			"remove the entry to watch only the namespaces that have gates",
+			err, resource, gvk.Group)
+	}
 	return fmt.Errorf("%w. Grant the controller's ServiceAccount get, list, watch, create, patch, and delete on %q (API group %q) "+
 		"with a Role and RoleBinding in namespace %q; the gate recovers on its own once access is granted",
 		err, resource, gvk.Group, namespace)

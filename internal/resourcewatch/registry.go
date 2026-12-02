@@ -76,12 +76,13 @@ type Key struct {
 	Namespace string
 }
 
-// String returns "Kind.group/version in namespace ns" or "Kind.group/version cluster-wide".
+// String returns "Kind (group/version) in namespace ns" or "Kind (group/version) cluster-wide".
 func (k Key) String() string {
+	kind := fmt.Sprintf("%s (%s)", k.GVK.Kind, k.GVK.GroupVersion())
 	if k.Namespace == "" {
-		return k.GVK.String() + " cluster-wide"
+		return kind + " cluster-wide"
 	}
-	return k.GVK.String() + " in namespace " + k.Namespace
+	return kind + " in namespace " + k.Namespace
 }
 
 // WatchError reports that a watch cannot be trusted: it could not sync because the API server refused the list
