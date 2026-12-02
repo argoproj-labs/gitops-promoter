@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { FiChevronDown, FiChevronUp } from 'react-icons/fi';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import { PluginErrorBoundary, useCommitStatusPlugins } from '@shared/components/plugins';
 import { getChecks } from '@shared/utils/PSData';
 import type { EnrichedBranchCommitStatus } from '@shared/types/promotion';
 import { safeHttpUrl } from '../helpers';
@@ -58,14 +58,23 @@ const CheckRow: React.FC<{
 }> = ({ status, tone, branch }) => {
   const [expanded, setExpanded] = useState(false);
   const [panelId] = useState(() => `cell-check-panel-${++panelSeq}`);
+  const plugins = useCommitStatusPlugins();
   const href = safeHttpUrl(status.url);
-  const surface = status.kind ? commitStatusPlugins[status.kind]?.cell : undefined;
+  const surface = status.kind ? plugins[status.kind]?.cell : undefined;
   const context =
     surface && status.manager
       ? { check: getChecks([status], branch)[0], manager: status.manager }
       : undefined;
   const Header = context ? surface?.header : undefined;
   const Content = context ? surface?.content : undefined;
+  const label =
+    Header && context ? (
+      <PluginErrorBoundary fallback={status.key}>
+        <Header {...context} />
+      </PluginErrorBoundary>
+    ) : (
+      status.key
+    );
 
   return (
     <li
@@ -83,12 +92,10 @@ const CheckRow: React.FC<{
           onClick={(e) => e.stopPropagation()}
           onKeyDown={stopActivation}
         >
-          {Header && context ? <Header {...context} /> : status.key}
+          {label}
         </a>
       ) : (
-        <span className="cell-check__name">
-          {Header && context ? <Header {...context} /> : status.key}
-        </span>
+        <span className="cell-check__name">{label}</span>
       )}
       <span className="hp-sr-only">{TONE_LABEL[tone]}</span>
       {Content && context && (
@@ -117,7 +124,9 @@ const CheckRow: React.FC<{
             onClick={(e) => e.stopPropagation()}
             onKeyDown={stopActivation}
           >
-            <Content {...context} />
+            <PluginErrorBoundary fallback={null}>
+              <Content {...context} />
+            </PluginErrorBoundary>
           </div>
         </>
       )}
