@@ -19,7 +19,9 @@ package resourcewatch_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,7 +41,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/argoproj-labs/gitops-promoter/internal/resourcewatch"
@@ -326,6 +330,70 @@ var _ = Describe("Registry", func() {
 		h.registry.Release("b")
 		Expect(h.registry.Holders(target(nsA))).To(BeEmpty())
 		Expect(h.registry.Holders(target(nsB))).To(BeEmpty())
+	})
+
+	It("delivers create, update, and delete events with the object before and after, filtered by predicates", func() {
+		ns := newNamespace()
+		createConfigMap(ns, "existing", true)
+		registry, rctx := newBareRegistry(cfg, namespaced, time.Minute)
+
+		var (
+			mu     sync.Mutex
+			events []string
+		)
+		record := func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, fmt.Sprintf(format, args...))
+		}
+		recorded := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(events)
+		}
+		data := func(obj client.Object) string {
+			u, ok := obj.(*unstructured.Unstructured)
+			Expect(ok).To(BeTrue())
+			value, _, _ := unstructured.NestedString(u.Object, "data", "value")
+			return value
+		}
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		type q = workqueue.TypedRateLimitingInterface[reconcile.Request]
+		src := registry.Source(
+			handler.Funcs{
+				CreateFunc: func(_ context.Context, e event.CreateEvent, _ q) {
+					record("create %s initial=%t", e.Object.GetName(), e.IsInInitialList)
+				},
+				UpdateFunc: func(_ context.Context, e event.UpdateEvent, _ q) {
+					record("update %s %q->%q", e.ObjectNew.GetName(), data(e.ObjectOld), data(e.ObjectNew))
+				},
+				DeleteFunc: func(_ context.Context, e event.DeleteEvent, _ q) { record("delete %s", e.Object.GetName()) },
+			},
+			// Skip updates that leave the data as it was, such as a changed annotation.
+			predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool { return data(e.ObjectOld) != data(e.ObjectNew) }},
+		)
+		Expect(src.Start(rctx, queue)).To(Succeed())
+
+		_, err := registry.Acquire(ctx, "u", target(ns))
+		Expect(err).NotTo(HaveOccurred())
+		createConfigMap(ns, "added", true)
+		Eventually(recorded).Should(ConsistOf("create existing initial=true", "create added initial=false"))
+
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "added"}}
+		patch := func(body string) {
+			Expect(k8sClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(body)))).To(Succeed())
+		}
+		patch(`{"metadata":{"annotations":{"note":"ignored"}}}`)
+		patch(`{"data":{"value":"one"}}`)
+		patch(`{"metadata":{"annotations":{"note":"ignored again"}}}`)
+		patch(`{"data":{"value":"two"}}`)
+		Expect(k8sClient.Delete(ctx, cm)).To(Succeed())
+		Eventually(recorded).Should(Equal([]string{
+			"create existing initial=true", "create added initial=false",
+			`update added ""->"one"`, `update added "one"->"two"`,
+			"delete added",
+		}), "annotation-only updates are skipped by the predicate")
 	})
 
 	It("lets an event handler call back into the registry while idle watches are being stopped", func() {

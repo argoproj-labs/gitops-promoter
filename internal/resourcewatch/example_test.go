@@ -28,7 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/argoproj-labs/gitops-promoter/internal/resourcewatch"
@@ -110,7 +112,10 @@ func Example() {
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.ConfigMap{}).
-		WatchesRawSource(watches.Source(toHolders)).
+		// The count only changes when a Job appears or disappears, so updates are skipped.
+		WatchesRawSource(watches.Source(toHolders, predicate.Funcs{
+			UpdateFunc: func(event.UpdateEvent) bool { return false },
+		})).
 		Complete(&jobCounter{client: mgr.GetClient(), watches: watches})
 	if err != nil {
 		panic(err)

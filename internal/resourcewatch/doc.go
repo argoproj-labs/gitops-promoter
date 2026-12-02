@@ -105,11 +105,24 @@ limitations under the License.
 // once the cause is fixed, with no restart: usually within seconds, at most after about a minute. A failing
 // watch does not affect the others.
 //
-// # Routing events without owner references
+// # Events
 //
-// Source emits an event for every add, update, and delete, carrying the object. A controller that owns the
-// watched objects maps them with handler.EnqueueRequestForOwner. One that does not can ask which users hold the
-// object's kind and namespace:
+// Source delivers what a controller-runtime watch on a kind delivers: a create event for every object found or
+// added, an update event carrying the object before and after, and a delete event. It takes a handler that maps
+// events to reconcile requests, and optional predicates that drop the events a controller does not care about:
+//
+//	statusChanged := predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+//		before, after := e.ObjectOld.(*unstructured.Unstructured), e.ObjectNew.(*unstructured.Unstructured)
+//		return !equality.Semantic.DeepEqual(before.Object["status"], after.Object["status"])
+//	}}
+//	source := watches.Source(owned, statusChanged)
+//
+// Predicates and handlers run on the watch's goroutine and share the objects with the cache: keep them quick and
+// do not modify the objects. Every started Source receives every event; events observed while none is started
+// are discarded.
+//
+// A controller that owns the watched objects maps them with handler.EnqueueRequestForOwner. One that does not
+// can ask which users hold the object's kind and namespace:
 //
 //	toHolders := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 //		holders := watches.Holders(resourcewatch.Target{
@@ -122,9 +135,6 @@ limitations under the License.
 //		}
 //		return requests
 //	})
-//
-// Handlers run on the watch's goroutine and share the object with the cache: keep them quick and do not modify
-// the object. Every started Source receives every event; events observed while none is started are discarded.
 //
 // # Reading your own writes
 //

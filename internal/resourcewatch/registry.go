@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
@@ -178,9 +179,10 @@ type Registry[U comparable] struct {
 
 // sink is one started Source: the controller queue it feeds and the handler that maps events to requests.
 type sink struct {
-	ctx     context.Context //nolint:containedctx // the source's lifetime, checked on every event
-	queue   workqueue.TypedRateLimitingInterface[reconcile.Request]
-	handler handler.EventHandler
+	ctx        context.Context //nolint:containedctx // the source's lifetime, checked on every event
+	queue      workqueue.TypedRateLimitingInterface[reconcile.Request]
+	handler    handler.EventHandler
+	predicates []predicate.Predicate
 }
 
 type watch struct {
@@ -263,15 +265,19 @@ func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) 
 	return r, nil
 }
 
-// Source returns a controller source that emits a generic event for every add, update, and delete the watches
-// observe, mapped to requests by h. Every started source receives every event, so several controllers can each
-// have one. Events observed while no source is started are discarded. The event's object is shared with the
-// watch's cache: handlers must not modify it.
-func (r *Registry[U]) Source(h handler.EventHandler) source.Source {
+// Source returns a controller source for the objects the watches observe. It delivers what a controller-runtime
+// watch on a kind delivers: a create event for each object found or added (IsInInitialList tells the two apart),
+// an update event with the object before and after, and a delete event. Events that every predicate accepts are
+// mapped to requests by h.
+//
+// Every started source receives every event, so several controllers can each have one. Events observed while no
+// source is started are discarded. Event objects are shared with the watch's cache: predicates and handlers must
+// not modify them.
+func (r *Registry[U]) Source(h handler.EventHandler, predicates ...predicate.Predicate) source.Source {
 	return source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 		r.sinksMu.Lock()
 		defer r.sinksMu.Unlock()
-		r.sinks = append(slices.Clone(r.sinks), &sink{ctx: ctx, queue: queue, handler: h})
+		r.sinks = append(slices.Clone(r.sinks), &sink{ctx: ctx, queue: queue, handler: h, predicates: predicates})
 		return nil
 	})
 }
@@ -617,10 +623,10 @@ func (r *Registry[U]) run(ctx context.Context, w *watch) error {
 		return fmt.Errorf("failed to start the watch for %s: %w", key, err)
 	}
 	w.informer = informer
-	if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
-		AddFunc:    func(obj any) { r.emit(obj) },
-		UpdateFunc: func(_, obj any) { r.emit(obj) },
-		DeleteFunc: func(obj any) { r.emit(obj) },
+	if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerDetailedFuncs{
+		AddFunc:    r.emitCreate,
+		UpdateFunc: r.emitUpdate,
+		DeleteFunc: r.emitDelete,
 	}); err != nil {
 		cancel()
 		return fmt.Errorf("failed to register the event handler for %s: %w", key, err)
@@ -635,26 +641,75 @@ func (r *Registry[U]) run(ctx context.Context, w *watch) error {
 	return nil
 }
 
-// emit hands an observed object to every started source. It never blocks on a consumer: handlers add to the
-// controller's work queue.
-func (r *Registry[U]) emit(obj any) {
+// Events are handed to every started source on the watch's goroutine. Delivery never blocks on a consumer:
+// handlers add to the controller's work queue.
+
+func (r *Registry[U]) emitCreate(obj any, isInInitialList bool) {
+	o, ok := obj.(client.Object)
+	if !ok {
+		return
+	}
+	evt := event.CreateEvent{Object: o, IsInInitialList: isInInitialList}
+	for _, s := range r.startedSinks() {
+		if s.accepts(func(p predicate.Predicate) bool { return p.Create(evt) }) {
+			s.handler.Create(s.ctx, evt, s.queue)
+		}
+	}
+}
+
+func (r *Registry[U]) emitUpdate(oldObj, newObj any) {
+	o, okOld := oldObj.(client.Object)
+	n, okNew := newObj.(client.Object)
+	if !okOld || !okNew {
+		return
+	}
+	evt := event.UpdateEvent{ObjectOld: o, ObjectNew: n}
+	for _, s := range r.startedSinks() {
+		if s.accepts(func(p predicate.Predicate) bool { return p.Update(evt) }) {
+			s.handler.Update(s.ctx, evt, s.queue)
+		}
+	}
+}
+
+func (r *Registry[U]) emitDelete(obj any) {
+	evt := event.DeleteEvent{}
+	// A delete the watch missed arrives as a tombstone holding the last state it knew.
 	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		evt.DeleteStateUnknown = true
 		obj = tombstone.Obj
 	}
 	o, ok := obj.(client.Object)
 	if !ok {
 		return
 	}
-	// Handlers are the caller's code and may call back into the registry (Holders), so no registry lock is held
-	// while they run. sinks is replaced, never modified in place, so the snapshot stays valid.
-	r.sinksMu.RLock()
-	sinks := r.sinks
-	r.sinksMu.RUnlock()
-	for _, s := range sinks {
-		if s.ctx.Err() == nil {
-			s.handler.Generic(s.ctx, event.GenericEvent{Object: o}, s.queue)
+	evt.Object = o
+	for _, s := range r.startedSinks() {
+		if s.accepts(func(p predicate.Predicate) bool { return p.Delete(evt) }) {
+			s.handler.Delete(s.ctx, evt, s.queue)
 		}
 	}
+}
+
+// startedSinks returns the started sources. Predicates and handlers are the caller's code and may call back into
+// the registry (Holders), so no registry lock is held while they run. sinks is replaced, never modified in place,
+// so the snapshot stays valid.
+func (r *Registry[U]) startedSinks() []*sink {
+	r.sinksMu.RLock()
+	defer r.sinksMu.RUnlock()
+	return r.sinks
+}
+
+// accepts reports whether the sink's controller is still running and every predicate accepts the event.
+func (s *sink) accepts(accept func(predicate.Predicate) bool) bool {
+	if s.ctx.Err() != nil {
+		return false
+	}
+	for _, p := range s.predicates {
+		if !accept(p) {
+			return false
+		}
+	}
+	return true
 }
 
 // reader serves reads from one watch. It accepts only what the watch holds, and stops working once the watch
