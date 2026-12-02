@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/flowcontrol"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -67,6 +68,8 @@ const (
 )
 
 const (
+	defaultStartQPS    = 20
+	defaultStartBurst  = 30
 	defaultSyncTimeout = 10 * time.Second
 	defaultIdleTimeout = 5 * time.Minute
 	// defaultStaleAfter is twice client-go's maximum reflector backoff (30s): a watch that is still failing
@@ -121,7 +124,10 @@ type ScopeFunc func(ctx context.Context, gk schema.GroupKind) (Scope, error)
 
 // Options configures a Registry.
 type Options struct {
-	// Config and HTTPClient connect the watches to the API server.
+	// Config and HTTPClient connect the watches to the API server. Every watch decodes its own response stream,
+	// and with response compression that costs roughly 50 KiB of decompression state per watch. A registry that
+	// runs hundreds of watches can pass an HTTPClient built from a Config with DisableCompression set; its lists
+	// are filtered by Selector, so they are usually small.
 	Config     *rest.Config
 	HTTPClient *http.Client
 	Scheme     *runtime.Scheme
@@ -136,6 +142,12 @@ type Options struct {
 	// IdleTimeout is how long a watch nothing uses keeps running before it is stopped, so a user that is
 	// recreated or briefly stops needing a kind does not restart it. Default 5m.
 	IdleTimeout time.Duration
+	// StartQPS and StartBurst pace how fast new watches are started. Each watch has its own client-side rate
+	// limiter, so without this a controller that needs hundreds of watches at once (after a restart, say) sends
+	// all their list and watch requests in one burst. Default 20 and 30, the budget controller-runtime gives a
+	// controller's client; a negative StartQPS removes the limit.
+	StartQPS   float32
+	StartBurst int
 	// StaleAfter is how long after its last error a synced watch is still reported as failing. A watch that
 	// lost access (for example a deleted RoleBinding) keeps serving its last data, so Acquire returns a
 	// WatchError rather than a reader that silently never changes. Default 1m.
@@ -151,6 +163,10 @@ type Registry[U comparable] struct {
 	watches map[Key]*watch
 	// holds records, per user, the watch each of its targets currently resolves to.
 	holds map[U]map[Target]*watch
+	// holders is the reverse of holds: the users of each target.
+	holders map[Target]map[U]struct{}
+	// startLimiter paces watch starts; nil means unlimited.
+	startLimiter flowcontrol.RateLimiter
 	// sinks are the started sources; every event goes to each of them.
 	sinks   []*sink
 	opts    Options
@@ -228,6 +244,17 @@ func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) 
 		baseCtx: ctx,
 		watches: map[Key]*watch{},
 		holds:   map[U]map[Target]*watch{},
+		holders: map[Target]map[U]struct{}{},
+	}
+	if opts.StartQPS >= 0 {
+		qps, burst := opts.StartQPS, opts.StartBurst
+		if qps == 0 {
+			qps = defaultStartQPS
+		}
+		if burst <= 0 {
+			burst = defaultStartBurst
+		}
+		r.startLimiter = flowcontrol.NewTokenBucketRateLimiter(qps, burst)
 	}
 	go r.sweep(ctx)
 	return r, nil
@@ -241,7 +268,7 @@ func (r *Registry[U]) Source(h handler.EventHandler) source.Source {
 	return source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 		r.sinksMu.Lock()
 		defer r.sinksMu.Unlock()
-		r.sinks = append(r.sinks, &sink{ctx: ctx, queue: queue, handler: h})
+		r.sinks = append(slices.Clone(r.sinks), &sink{ctx: ctx, queue: queue, handler: h})
 		return nil
 	})
 }
@@ -279,18 +306,40 @@ func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target) (clien
 // Retain declares that targets are everything user still needs: every other target the user holds is dropped. It
 // does not acquire anything. Call it before or after Acquire when the set of kinds a user needs can change.
 func (r *Registry[U]) Retain(user U, targets ...Target) {
+	keep := make(map[Target]struct{}, len(targets))
+	for _, target := range targets {
+		keep[target] = struct{}{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	held := r.holds[user]
 	for target, w := range held {
-		if !slices.Contains(targets, target) {
-			delete(held, target)
-			unref(w)
+		if _, ok := keep[target]; ok {
+			continue
+		}
+		delete(held, target)
+		unref(w)
+		delete(r.holders[target], user)
+		if len(r.holders[target]) == 0 {
+			delete(r.holders, target)
 		}
 	}
 	if len(held) == 0 {
 		delete(r.holds, user)
 	}
+}
+
+// Holders returns the users that currently hold target. A controller that cannot map an observed object to its
+// users through owner references can route a Source event with it: the users to reconcile for an object are the
+// holders of the object's kind and namespace.
+func (r *Registry[U]) Holders(target Target) []U {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	users := make([]U, 0, len(r.holders[target]))
+	for user := range r.holders[target] {
+		users = append(users, user)
+	}
+	return users
 }
 
 // Release drops everything user holds. Each watch stops after IdleTimeout unless a user acquires it again.
@@ -396,20 +445,15 @@ func (r *Registry[U]) hold(ctx context.Context, user U, target Target, key Key) 
 		}
 		held[target] = w
 		w.refs++
+		if r.holders[target] == nil {
+			r.holders[target] = map[U]struct{}{}
+		}
+		r.holders[target][user] = struct{}{}
 	}
 	r.mu.Unlock()
 
 	if !exists {
-		w.startErr = r.run(ctx, w)
-		close(w.started)
-		if w.startErr != nil {
-			// Forget the failed attempt so the next Acquire starts over.
-			r.mu.Lock()
-			if r.watches[key] == w {
-				delete(r.watches, key)
-			}
-			r.mu.Unlock()
-		}
+		r.start(ctx, w)
 	}
 	select {
 	case <-w.started:
@@ -420,6 +464,27 @@ func (r *Registry[U]) hold(ctx context.Context, user U, target Target, key Key) 
 		return nil, w.startErr
 	}
 	return w, nil
+}
+
+// start starts a new watch, paced by the start limiter, and publishes the outcome to everyone waiting on it. A
+// failed attempt is forgotten so the next Acquire starts over.
+func (r *Registry[U]) start(ctx context.Context, w *watch) {
+	defer close(w.started)
+	if r.startLimiter != nil {
+		if err := r.startLimiter.Wait(ctx); err != nil {
+			w.startErr = fmt.Errorf("waiting to start the watch on %s: %w", w.key, err)
+		}
+	}
+	if w.startErr == nil {
+		w.startErr = r.run(ctx, w)
+	}
+	if w.startErr != nil {
+		r.mu.Lock()
+		if r.watches[w.key] == w {
+			delete(r.watches, w.key)
+		}
+		r.mu.Unlock()
+	}
 }
 
 // unref drops one hold on w. Callers hold Registry.mu.
@@ -503,9 +568,12 @@ func (r *Registry[U]) emit(obj any) {
 	if !ok {
 		return
 	}
+	// Handlers are the caller's code and may call back into the registry (Holders), so no registry lock is held
+	// while they run. sinks is replaced, never modified in place, so the snapshot stays valid.
 	r.sinksMu.RLock()
-	defer r.sinksMu.RUnlock()
-	for _, s := range r.sinks {
+	sinks := r.sinks
+	r.sinksMu.RUnlock()
+	for _, s := range sinks {
 		if s.ctx.Err() == nil {
 			s.handler.Generic(s.ctx, event.GenericEvent{Object: o}, s.queue)
 		}
@@ -611,6 +679,15 @@ func (r *Registry[U]) sweep(ctx context.Context) {
 }
 
 func (r *Registry[U]) stopIdle(ctx context.Context, now time.Time) {
+	r.stopIdleWatches(ctx, now)
+
+	// Drop the sources whose controller has stopped. The two locks are never held together.
+	r.sinksMu.Lock()
+	defer r.sinksMu.Unlock()
+	r.sinks = slices.DeleteFunc(slices.Clone(r.sinks), func(s *sink) bool { return s.ctx.Err() != nil })
+}
+
+func (r *Registry[U]) stopIdleWatches(ctx context.Context, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, w := range r.watches {
@@ -625,9 +702,4 @@ func (r *Registry[U]) stopIdle(ctx context.Context, now time.Time) {
 			log.FromContext(ctx).Info("stopped idle watch", "watch", key.String())
 		}
 	}
-
-	// Drop the sources whose controller has stopped.
-	r.sinksMu.Lock()
-	defer r.sinksMu.Unlock()
-	r.sinks = slices.DeleteFunc(r.sinks, func(s *sink) bool { return s.ctx.Err() != nil })
 }

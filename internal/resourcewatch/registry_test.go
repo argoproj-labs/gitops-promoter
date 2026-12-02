@@ -304,6 +304,64 @@ var _ = Describe("Registry", func() {
 		}
 	})
 
+	It("reports who holds a target, so events can be routed without owner references", func() {
+		nsA, nsB := newNamespace(), newNamespace()
+		h := newRegistry(cfg, nil, time.Minute)
+		for _, hold := range []struct{ user, ns string }{{"a", nsA}, {"b", nsA}, {"b", nsB}} {
+			_, err := h.registry.Acquire(ctx, hold.user, target(hold.ns))
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(h.registry.Holders(target(nsA))).To(ConsistOf("a", "b"))
+		Expect(h.registry.Holders(target(nsB))).To(ConsistOf("b"))
+
+		h.registry.Retain("b", target(nsB))
+		Expect(h.registry.Holders(target(nsA))).To(ConsistOf("a"))
+		h.registry.Release("a")
+		h.registry.Release("b")
+		Expect(h.registry.Holders(target(nsA))).To(BeEmpty())
+		Expect(h.registry.Holders(target(nsB))).To(BeEmpty())
+	})
+
+	It("lets an event handler call back into the registry while idle watches are being stopped", func() {
+		// The handler runs on the watch's goroutine and takes the registry lock through Holders, while the
+		// idle sweep takes it too. Holding a lock across the handler call deadlocks the two.
+		nsBusy, nsIdle := newNamespace(), newNamespace()
+		registry, rctx := newBareRegistry(cfg, nil, 20*time.Millisecond)
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		src := registry.Source(handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			// A handler that takes a moment makes it near certain that a sweep starts while one is running.
+			time.Sleep(time.Millisecond)
+			users := registry.Holders(resourcewatch.Target{GVK: obj.GetObjectKind().GroupVersionKind(), Namespace: obj.GetNamespace()})
+			requests := make([]reconcile.Request, 0, len(users))
+			for _, u := range users {
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: u}})
+			}
+			return requests
+		}))
+		Expect(src.Start(rctx, queue)).To(Succeed())
+
+		_, err := registry.Acquire(ctx, "busy", target(nsBusy))
+		Expect(err).NotTo(HaveOccurred())
+		for i := range 300 {
+			createConfigMap(nsBusy, "cm-"+strconv.Itoa(i), true)
+			if i%10 == 0 {
+				// Keep the sweep busy: acquire and release a watch that goes idle right away.
+				_, err := registry.Acquire(ctx, "idle", target(nsIdle))
+				Expect(err).NotTo(HaveOccurred())
+				registry.Release("idle")
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			registry.Holders(target(nsBusy))
+			_ = registry.Stats()
+		}()
+		Eventually(done, "5s").Should(BeClosed(), "the registry lock is stuck")
+		Eventually(func() []types.NamespacedName { return drain(queue) }, "5s").Should(ContainElement(types.NamespacedName{Name: "busy"}))
+	})
+
 	It("uses one cluster-wide watch when the scope hint says Cluster, and applies hint changes on the next acquire", func() {
 		nsA, nsB := newNamespace(), newNamespace()
 		createConfigMap(nsA, "owned-a", true)

@@ -90,7 +90,8 @@ on "jobs" (API group "batch") with a Role and RoleBinding in namespace "team-a";
 access is granted
 ```
 
-Nothing needs restarting or re-creating after the grant: the watch retries, and the gate reconciles within seconds.
+Nothing needs restarting or re-creating after the grant: the watch retries with backoff and the gate recovers, usually
+within seconds and at most after about a minute.
 A namespace without access does not affect gates in other namespaces. If access is revoked later, the gate returns
 to `Ready=False` when the controller next fails to write the resource or to reconnect its watch.
 
@@ -118,6 +119,10 @@ spec:
 | --- | --- | --- |
 | `watches[]` | `{group, kind, scope}` | Watch scope per kind. `Namespace` (the default for kinds that are not listed) runs one watch per namespace that has a gate for the kind. `Cluster` runs a single cluster-wide watch for the kind. Use the empty string as `group` for core kinds such as ConfigMap. |
 | `namespaceMetadata` | `Enabled` (default), `Disabled` | Whether the controller reads the gate's namespace to fill the `NamespaceMetadata` expression variable. |
+
+Each namespace watch costs the controller roughly 100 KiB of memory and 14 goroutines, and one watch stream on the API
+server. After a restart the controller starts at most 20 watches per second, so gates in 600 namespaces take about half
+a minute to all be watched again.
 
 `scope: Cluster` trades privilege for connections: it needs `list` and `watch` on the kind in **every** namespace
 (a `ClusterRole` and `ClusterRoleBinding`), and replaces one watch per namespace with one watch in total. Consider it

@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	acmetav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -1046,9 +1047,18 @@ func (r *KubernetesResourceCommitStatusReconciler) SetupWithManager(ctx context.
 	if err != nil {
 		return err
 	}
+	// The watches get their own HTTP client without response compression: every watch stream otherwise keeps
+	// about 50 KiB of decompression state, a third of a watch's memory, and their lists are small because they
+	// are filtered to the resources this controller created.
+	watchConfig := rest.CopyConfig(mgr.GetConfig())
+	watchConfig.DisableCompression = true
+	watchHTTPClient, err := rest.HTTPClientFor(watchConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create the HTTP client for resource watches: %w", err)
+	}
 	r.watches, err = resourcewatch.New[types.NamespacedName](ctx, resourcewatch.Options{
-		Config:     mgr.GetConfig(),
-		HTTPClient: mgr.GetHTTPClient(),
+		Config:     watchConfig,
+		HTTPClient: watchHTTPClient,
 		Scheme:     mgr.GetScheme(),
 		Mapper:     r.mapper,
 		Selector:   selector,
