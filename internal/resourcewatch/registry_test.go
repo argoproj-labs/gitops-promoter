@@ -19,6 +19,7 @@ package resourcewatch_test
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -73,13 +74,12 @@ func ownedSelector() labels.Selector {
 type registryHarness struct {
 	registry *resourcewatch.Registry[string]
 	queue    workqueue.TypedRateLimitingInterface[reconcile.Request]
-	cancel   context.CancelFunc
 }
 
-// newRegistry builds a Registry that connects as restCfg and feeds a work queue that records the name of every
-// object the watches observe.
-func newRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idle time.Duration) *registryHarness {
+// newBareRegistry builds a Registry that connects as restCfg, with no event source started.
+func newBareRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idle time.Duration) (*resourcewatch.Registry[string], context.Context) {
 	rctx, rcancel := context.WithCancel(ctx)
+	DeferCleanup(rcancel)
 	httpClient, err := rest.HTTPClientFor(restCfg)
 	Expect(err).NotTo(HaveOccurred())
 	mapper, err := apiutil.NewDynamicRESTMapper(restCfg, httpClient)
@@ -95,34 +95,58 @@ func newRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idle ti
 		IdleTimeout: idle,
 	})
 	Expect(err).NotTo(HaveOccurred())
+	return registry, rctx
+}
 
+// startSource starts an event source on registry and returns the work queue it feeds, which records the name
+// of every object the watches observe.
+func startSource(rctx context.Context, registry *resourcewatch.Registry[string]) workqueue.TypedRateLimitingInterface[reconcile.Request] {
 	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 	src := registry.Source(handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
 	}))
 	Expect(src.Start(rctx, queue)).To(Succeed())
-	DeferCleanup(func() {
-		rcancel()
-		queue.ShutDown()
-	})
-	return &registryHarness{registry: registry, queue: queue, cancel: rcancel}
+	DeferCleanup(queue.ShutDown)
+	return queue
 }
 
-// drained returns the requests queued so far.
-func (h *registryHarness) drained() []types.NamespacedName {
+// newRegistry builds a Registry that connects as restCfg and has one event source.
+func newRegistry(restCfg *rest.Config, scopeFor resourcewatch.ScopeFunc, idle time.Duration) *registryHarness {
+	registry, rctx := newBareRegistry(restCfg, scopeFor, idle)
+	return &registryHarness{registry: registry, queue: startSource(rctx, registry)}
+}
+
+// drain returns the requests queued so far.
+func drain(queue workqueue.TypedRateLimitingInterface[reconcile.Request]) []types.NamespacedName {
 	var out []types.NamespacedName
-	for h.queue.Len() > 0 {
-		item, _ := h.queue.Get()
+	for queue.Len() > 0 {
+		item, _ := queue.Get()
 		out = append(out, item.NamespacedName)
-		h.queue.Done(item)
-		h.queue.Forget(item)
+		queue.Done(item)
+		queue.Forget(item)
 	}
 	return out
 }
 
-func listNames(reader client.Reader, namespace string) []string {
+// drained returns the requests queued so far.
+func (h *registryHarness) drained() []types.NamespacedName {
+	return drain(h.queue)
+}
+
+func newConfigMap() *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(configMapGVK)
+	return obj
+}
+
+func newConfigMapList() *unstructured.UnstructuredList {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(configMapGVK.GroupVersion().WithKind("ConfigMapList"))
+	return list
+}
+
+func listNames(reader client.Reader, namespace string) []string {
+	list := newConfigMapList()
 	ExpectWithOffset(1, reader.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
 	names := make([]string, 0, len(list.Items))
 	for _, item := range list.Items {
@@ -212,6 +236,72 @@ var _ = Describe("Registry", func() {
 
 		h.registry.Release("u")
 		Eventually(h.registry.Active, "5s").Should(BeEmpty())
+	})
+
+	It("starts one watch when many users acquire the same target at once", func() {
+		ns := newNamespace()
+		createConfigMap(ns, "owned", true)
+		h := newRegistry(cfg, nil, time.Minute)
+
+		const users = 20
+		errs := make(chan error, users)
+		for i := range users {
+			go func() {
+				reader, err := h.registry.Acquire(ctx, user(ns, strconv.Itoa(i)), target(ns))
+				if err == nil {
+					err = reader.Get(ctx, objectKey(ns, "owned"), newConfigMap())
+				}
+				errs <- err
+			}()
+		}
+		for range users {
+			Expect(<-errs).NotTo(HaveOccurred())
+		}
+		Expect(h.registry.Stats()).To(ConsistOf(resourcewatch.Stat{
+			Key: resourcewatch.Key{GVK: configMapGVK, Namespace: ns}, State: resourcewatch.StateSynced, Holds: users,
+		}))
+	})
+
+	It("serves only unstructured reads of the watched kind, and refuses reads once the watch has stopped", func() {
+		ns := newNamespace()
+		createConfigMap(ns, "owned", true)
+		h := newRegistry(cfg, nil, 200*time.Millisecond)
+		reader, err := h.registry.Acquire(ctx, "u", target(ns))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reader.Get(ctx, objectKey(ns, "owned"), newConfigMap())).To(Succeed())
+
+		// A typed read would start a second informer the registry does not track.
+		Expect(reader.Get(ctx, objectKey(ns, "owned"), &corev1.ConfigMap{})).To(MatchError(ContainSubstring("holds unstructured objects")))
+		Expect(reader.List(ctx, &corev1.ConfigMapList{})).To(MatchError(ContainSubstring("holds unstructured objects")))
+		secret := &unstructured.Unstructured{}
+		secret.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Secret"})
+		Expect(reader.Get(ctx, objectKey(ns, "owned"), secret)).To(MatchError(ContainSubstring("this reader serves")))
+		Expect(h.registry.Active()).To(HaveLen(1))
+
+		h.registry.Release("u")
+		Eventually(h.registry.Active, "5s").Should(BeEmpty())
+		Expect(reader.Get(ctx, objectKey(ns, "owned"), newConfigMap())).To(MatchError(resourcewatch.ErrWatchStopped))
+		Expect(reader.List(ctx, newConfigMapList())).To(MatchError(resourcewatch.ErrWatchStopped))
+	})
+
+	It("delivers every event to every source, and does not stall when there is none", func() {
+		ns := newNamespace()
+		registry, rctx := newBareRegistry(cfg, nil, time.Minute)
+
+		// No source yet: more events than any buffer would hold must not block the watch.
+		reader, err := registry.Acquire(ctx, "u", target(ns))
+		Expect(err).NotTo(HaveOccurred())
+		const before = 1500
+		for i := range before {
+			createConfigMap(ns, fmt.Sprintf("early-%d", i), true)
+		}
+		Eventually(func() int { return len(listNames(reader, ns)) }, "60s").Should(Equal(before))
+
+		first, second := startSource(rctx, registry), startSource(rctx, registry)
+		createConfigMap(ns, "late", true)
+		for _, queue := range []workqueue.TypedRateLimitingInterface[reconcile.Request]{first, second} {
+			Eventually(func() []types.NamespacedName { return drain(queue) }, "10s").Should(ContainElement(objectKey(ns, "late")))
+		}
 	})
 
 	It("uses one cluster-wide watch when the scope hint says Cluster, and applies hint changes on the next acquire", func() {

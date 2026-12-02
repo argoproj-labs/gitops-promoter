@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,11 +44,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
@@ -69,7 +72,6 @@ const (
 	// defaultStaleAfter is twice client-go's maximum reflector backoff (30s): a watch that is still failing
 	// reports an error at least that often.
 	defaultStaleAfter = time.Minute
-	defaultBufferSize = 1024
 )
 
 // Target is what a user needs watched: a kind in a namespace.
@@ -138,8 +140,6 @@ type Options struct {
 	// lost access (for example a deleted RoleBinding) keeps serving its last data, so Acquire returns a
 	// WatchError rather than a reader that silently never changes. Default 1m.
 	StaleAfter time.Duration
-	// BufferSize is the size of the event channel. Default 1024.
-	BufferSize int
 }
 
 // Registry starts watches on demand and stops them once no user has needed them for IdleTimeout. U is the type
@@ -148,19 +148,33 @@ type Registry[U comparable] struct {
 	// baseCtx bounds every watch. A watch outlives the Acquire call that starts it, so it cannot use the
 	// caller's context.
 	baseCtx context.Context //nolint:containedctx // see above
-	events  chan event.GenericEvent
 	watches map[Key]*watch
 	// holds records, per user, the watch each of its targets currently resolves to.
-	holds map[U]map[Target]Key
-	opts  Options
-	mu    sync.Mutex
+	holds map[U]map[Target]*watch
+	// sinks are the started sources; every event goes to each of them.
+	sinks   []*sink
+	opts    Options
+	mu      sync.Mutex
+	sinksMu sync.RWMutex
+}
+
+// sink is one started Source: the controller queue it feeds and the handler that maps events to requests.
+type sink struct {
+	ctx     context.Context //nolint:containedctx // the source's lifetime, checked on every event
+	queue   workqueue.TypedRateLimitingInterface[reconcile.Request]
+	handler handler.EventHandler
 }
 
 type watch struct {
+	// cache, informer, cancel, stopped, and startErr are written by the Acquire call that starts the watch and
+	// may be read once started is closed.
 	cache    cache.Cache
 	informer cache.Informer
+	startErr error
 	lastErr  error
 	cancel   context.CancelFunc
+	stopped  <-chan struct{}
+	started  chan struct{}
 	synced   chan struct{}
 	// idleSince and refs are guarded by Registry.mu.
 	idleSince time.Time
@@ -202,9 +216,6 @@ func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) 
 	if opts.StaleAfter <= 0 {
 		opts.StaleAfter = defaultStaleAfter
 	}
-	if opts.BufferSize <= 0 {
-		opts.BufferSize = defaultBufferSize
-	}
 	if opts.HTTPClient == nil {
 		httpClient, err := rest.HTTPClientFor(opts.Config)
 		if err != nil {
@@ -215,18 +226,24 @@ func New[U comparable](ctx context.Context, opts Options) (*Registry[U], error) 
 	r := &Registry[U]{
 		opts:    opts,
 		baseCtx: ctx,
-		events:  make(chan event.GenericEvent, opts.BufferSize),
 		watches: map[Key]*watch{},
-		holds:   map[U]map[Target]Key{},
+		holds:   map[U]map[Target]*watch{},
 	}
 	go r.sweep(ctx)
 	return r, nil
 }
 
 // Source returns a controller source that emits a generic event for every add, update, and delete the watches
-// observe, mapped to requests by h.
+// observe, mapped to requests by h. Every started source receives every event, so several controllers can each
+// have one. Events observed while no source is started are discarded. The event's object is shared with the
+// watch's cache: handlers must not modify it.
 func (r *Registry[U]) Source(h handler.EventHandler) source.Source {
-	return source.Channel(r.events, h)
+	return source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+		r.sinksMu.Lock()
+		defer r.sinksMu.Unlock()
+		r.sinks = append(r.sinks, &sink{ctx: ctx, queue: queue, handler: h})
+		return nil
+	})
 }
 
 // Acquire records that user needs target, starts its watch if it is not running, and waits up to SyncTimeout for
@@ -256,7 +273,7 @@ func (r *Registry[U]) Acquire(ctx context.Context, user U, target Target) (clien
 	if err := r.waitForSync(ctx, w); err != nil {
 		return nil, err
 	}
-	return w.cache, nil
+	return &reader{watch: w}, nil
 }
 
 // Retain declares that targets are everything user still needs: every other target the user holds is dropped. It
@@ -265,10 +282,10 @@ func (r *Registry[U]) Retain(user U, targets ...Target) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	held := r.holds[user]
-	for target, key := range held {
+	for target, w := range held {
 		if !slices.Contains(targets, target) {
 			delete(held, target)
-			r.unref(key)
+			unref(w)
 		}
 	}
 	if len(held) == 0 {
@@ -356,40 +373,57 @@ func compareStrings(a, b string) int {
 	}
 }
 
-// hold records that user's target resolves to key, starting the watch if needed. A target that resolved to
-// another key before (its kind's scope changed) moves to the new one.
+// hold records that user's target resolves to key and returns its watch, starting it if needed. A target that
+// resolved to another watch before (its kind's scope changed, or that watch failed to start) moves to this one.
+//
+// Starting a watch talks to the API server, so it happens outside the registry lock: the first caller for a key
+// starts it and the others wait for that attempt.
 func (r *Registry[U]) hold(ctx context.Context, user U, target Target, key Key) (*watch, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	w, ok := r.watches[key]
-	if !ok {
-		var err error
-		if w, err = r.start(ctx, key); err != nil {
-			return nil, err
-		}
+	w, exists := r.watches[key]
+	if !exists {
+		w = &watch{key: key, started: make(chan struct{}), synced: make(chan struct{})}
 		r.watches[key] = w
 	}
 	held := r.holds[user]
 	if held == nil {
-		held = map[Target]Key{}
+		held = map[Target]*watch{}
 		r.holds[user] = held
 	}
-	if prev, ok := held[target]; !ok || prev != key {
-		if ok {
-			r.unref(prev)
+	if prev := held[target]; prev != w {
+		if prev != nil {
+			unref(prev)
 		}
-		held[target] = key
+		held[target] = w
 		w.refs++
+	}
+	r.mu.Unlock()
+
+	if !exists {
+		w.startErr = r.run(ctx, w)
+		close(w.started)
+		if w.startErr != nil {
+			// Forget the failed attempt so the next Acquire starts over.
+			r.mu.Lock()
+			if r.watches[key] == w {
+				delete(r.watches, key)
+			}
+			r.mu.Unlock()
+		}
+	}
+	select {
+	case <-w.started:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("waiting for the watch on %s to start: %w", key, ctx.Err())
+	}
+	if w.startErr != nil {
+		return nil, w.startErr
 	}
 	return w, nil
 }
 
-// unref drops one reference to key. Callers hold r.mu.
-func (r *Registry[U]) unref(key Key) {
-	w, ok := r.watches[key]
-	if !ok {
-		return
-	}
+// unref drops one hold on w. Callers hold Registry.mu.
+func unref(w *watch) {
 	w.refs--
 	if w.refs <= 0 {
 		w.refs = 0
@@ -397,13 +431,13 @@ func (r *Registry[U]) unref(key Key) {
 	}
 }
 
-// start creates and starts the watch for key. Callers hold r.mu. It does not wait for the sync. The watch runs
-// on the registry's context, not ctx: it outlives the call that starts it.
+// run creates and starts w's cache and informer. It does not wait for the sync. The watch runs on the registry's
+// context, not ctx: it outlives the call that starts it.
 //
 //nolint:contextcheck // see above
-func (r *Registry[U]) start(ctx context.Context, key Key) (*watch, error) {
+func (r *Registry[U]) run(ctx context.Context, w *watch) error {
+	key := w.key
 	logger := log.FromContext(ctx).WithValues("watch", key.String())
-	w := &watch{key: key, synced: make(chan struct{})}
 	opts := cache.Options{
 		HTTPClient:           r.opts.HTTPClient,
 		Scheme:               r.opts.Scheme,
@@ -421,11 +455,12 @@ func (r *Registry[U]) start(ctx context.Context, key Key) (*watch, error) {
 	}
 	c, err := cache.New(r.opts.Config, opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the watch for %s: %w", key, err)
+		return fmt.Errorf("failed to create the watch for %s: %w", key, err)
 	}
 	wctx, cancel := context.WithCancel(r.baseCtx)
 	w.cache = c
 	w.cancel = cancel
+	w.stopped = wctx.Done()
 	go func() {
 		if err := c.Start(wctx); err != nil {
 			logger.Error(err, "watch stopped with an error")
@@ -437,16 +472,16 @@ func (r *Registry[U]) start(ctx context.Context, key Key) (*watch, error) {
 	informer, err := c.GetInformer(wctx, obj, cache.BlockUntilSynced(false))
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("failed to start the watch for %s: %w", key, err)
+		return fmt.Errorf("failed to start the watch for %s: %w", key, err)
 	}
 	w.informer = informer
 	if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
-		AddFunc:    func(obj any) { r.emit(wctx, obj) },
-		UpdateFunc: func(_, obj any) { r.emit(wctx, obj) },
-		DeleteFunc: func(obj any) { r.emit(wctx, obj) },
+		AddFunc:    func(obj any) { r.emit(obj) },
+		UpdateFunc: func(_, obj any) { r.emit(obj) },
+		DeleteFunc: func(obj any) { r.emit(obj) },
 	}); err != nil {
 		cancel()
-		return nil, fmt.Errorf("failed to register the event handler for %s: %w", key, err)
+		return fmt.Errorf("failed to register the event handler for %s: %w", key, err)
 	}
 	go func() {
 		if toolscache.WaitForCacheSync(wctx.Done(), informer.HasSynced) {
@@ -455,10 +490,12 @@ func (r *Registry[U]) start(ctx context.Context, key Key) (*watch, error) {
 		}
 	}()
 	logger.Info("started watch")
-	return w, nil
+	return nil
 }
 
-func (r *Registry[U]) emit(ctx context.Context, obj any) {
+// emit hands an observed object to every started source. It never blocks on a consumer: handlers add to the
+// controller's work queue.
+func (r *Registry[U]) emit(obj any) {
 	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
 		obj = tombstone.Obj
 	}
@@ -466,10 +503,60 @@ func (r *Registry[U]) emit(ctx context.Context, obj any) {
 	if !ok {
 		return
 	}
-	select {
-	case r.events <- event.GenericEvent{Object: o}:
-	case <-ctx.Done():
+	r.sinksMu.RLock()
+	defer r.sinksMu.RUnlock()
+	for _, s := range r.sinks {
+		if s.ctx.Err() == nil {
+			s.handler.Generic(s.ctx, event.GenericEvent{Object: o}, s.queue)
+		}
 	}
+}
+
+// reader serves reads from one watch. It accepts only what the watch holds, and stops working once the watch
+// has stopped, so a caller cannot start an untracked informer or keep reading a cache that no longer updates.
+type reader struct {
+	watch *watch
+}
+
+// ErrWatchStopped is returned by a reader whose watch has stopped. Call Acquire again for a fresh reader.
+var ErrWatchStopped = errors.New("the watch has stopped; call Acquire again")
+
+func (rd *reader) check(gvk schema.GroupVersionKind) error {
+	select {
+	case <-rd.watch.stopped:
+		return fmt.Errorf("%s: %w", rd.watch.key, ErrWatchStopped)
+	default:
+	}
+	if gvk != rd.watch.key.GVK {
+		return fmt.Errorf("this reader serves %s, not %s", rd.watch.key.GVK, gvk)
+	}
+	return nil
+}
+
+// Get implements client.Reader for an *unstructured.Unstructured of the watched kind.
+func (rd *reader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return fmt.Errorf("the watch on %s holds unstructured objects; read into *unstructured.Unstructured, not %T", rd.watch.key, obj)
+	}
+	if err := rd.check(u.GroupVersionKind()); err != nil {
+		return err
+	}
+	return rd.watch.cache.Get(ctx, key, obj, opts...) //nolint:wrapcheck // keep API errors such as NotFound intact
+}
+
+// List implements client.Reader for an *unstructured.UnstructuredList of the watched kind.
+func (rd *reader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	u, ok := list.(*unstructured.UnstructuredList)
+	if !ok {
+		return fmt.Errorf("the watch on %s holds unstructured objects; list into *unstructured.UnstructuredList, not %T", rd.watch.key, list)
+	}
+	gvk := u.GroupVersionKind()
+	gvk.Kind = strings.TrimSuffix(gvk.Kind, "List")
+	if err := rd.check(gvk); err != nil {
+		return err
+	}
+	return rd.watch.cache.List(ctx, list, opts...) //nolint:wrapcheck // keep API errors intact
 }
 
 // waitForSync waits until w has synced, its watch reported an error, or SyncTimeout passed. A watch that synced
@@ -527,10 +614,20 @@ func (r *Registry[U]) stopIdle(ctx context.Context, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, w := range r.watches {
+		select {
+		case <-w.started:
+		default:
+			continue // still starting
+		}
 		if w.refs == 0 && now.Sub(w.idleSince) >= r.opts.IdleTimeout {
 			w.cancel()
 			delete(r.watches, key)
 			log.FromContext(ctx).Info("stopped idle watch", "watch", key.String())
 		}
 	}
+
+	// Drop the sources whose controller has stopped.
+	r.sinksMu.Lock()
+	defer r.sinksMu.Unlock()
+	r.sinks = slices.DeleteFunc(r.sinks, func(s *sink) bool { return s.ctx.Err() != nil })
 }
