@@ -137,4 +137,35 @@ An external plugin bundle must:
 
 Plugins can only target the commit status manager kinds that the PromotionStrategyDetails view includes. Statuses written by other controllers have no manager in the view, so they always use the generic rendering.
 
-See [argoproj-labs/gitops-promoter-ui-plugins](https://github.com/argoproj-labs/gitops-promoter-ui-plugins) for a worked example. The standalone dashboard does not load external plugins.
+See [argoproj-labs/gitops-promoter-ui-plugins](https://github.com/argoproj-labs/gitops-promoter-ui-plugins) for a worked example.
+
+### Loading external plugins in the dashboard
+
+The standalone dashboard installs the same `window.promoterPluginsAPI`, sets `window.React` and `window.ReactDOM`, and loads `/plugins.js`. That route concatenates every file under the dashboard's `--plugins-dir` (default `/tmp/plugins`, searched recursively) whose name matches `plugin*.js` or `extension-plugin*.js`. Files are read on every request and served as-is, so a bundle with a syntax error stops every plugin in the response from loading.
+
+Name a bundle `extension-plugin-<name>.js` to load it in both Argo CD and the dashboard. To install plugins into the dashboard, use the same `argocd-extension-installer` init container as for Argo CD, and mount its volume at the plugins directory in the dashboard container:
+
+```yaml
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: plugin-timed-commit-status
+          image: quay.io/argoprojlabs/argocd-extension-installer:v1.1.0
+          env:
+            - name: EXTENSION_NAME
+              value: timed-commit-status
+            - name: EXTENSION_URL
+              value: https://example.com/plugin-timed-commit-status.tar.gz
+          volumeMounts:
+            - name: plugins
+              mountPath: /tmp/extensions/
+      containers:
+        - name: dashboard
+          volumeMounts:
+            - name: plugins
+              mountPath: /tmp/plugins/
+      volumes:
+        - name: plugins
+          emptyDir: {}
+```
