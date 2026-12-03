@@ -36,8 +36,8 @@ import (
 // written from a logic review of the controller and currently FAIL: each one reproduces a way the
 // invariant is violated.
 //
-// Invariant under test: a proposed hydrated commit is only merged into the active branch when every
-// proposed commit status is `success` for that same commit.
+// Invariant under test (INVARIANTS.md G1): a proposed hydrated commit is only merged into the active
+// branch when every proposed commit status is `success` for that same commit.
 var _ = Describe("ChangeTransferPolicy gating invariants", Label(fakeSCMOnlyLabel), func() {
 	const gateKey = "review-gate"
 
@@ -213,7 +213,7 @@ var _ = Describe("ChangeTransferPolicy gating invariants", Label(fakeSCMOnlyLabe
 
 // docs/advanced-usage/multi-tenancy.md lets a gate be satisfied by a CommitStatus in any namespace
 // and argues this is safe because "the worst a malicious or faulty CommitStatus can do is block an
-// environment's promotion". This spec holds the controller to that statement.
+// environment's promotion". This spec holds the controller to that statement (INVARIANTS.md G4).
 var _ = Describe("ChangeTransferPolicy gating across namespaces", Label(fakeSCMOnlyLabel), func() {
 	const gateKey = "compliance-gate"
 
@@ -279,6 +279,7 @@ var _ = Describe("ChangeTransferPolicy gating across namespaces", Label(fakeSCMO
 	})
 })
 
+// INVARIANTS.md L6 (unique derived names) and T2 (no user-controlled value adds a trailer line).
 var _ = Describe("ChangeTransferPolicy derived names and validation", func() {
 	It("gives two PromotionStrategy/branch pairs two ChangeTransferPolicy names", func() {
 		Expect(utils.ChangeTransferPolicyNameForEnvironment("payments", "api-prod")).
