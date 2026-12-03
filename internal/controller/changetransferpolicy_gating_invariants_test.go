@@ -24,11 +24,14 @@ import (
 	"time"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -276,6 +279,101 @@ var _ = Describe("ChangeTransferPolicy gating across namespaces", Label(fakeSCMO
 			g.Expect(ctp.Status.Active.Dry.Sha).NotTo(Equal(drySha),
 				"a CommitStatus in namespace %q released the gate and the change was promoted", otherNamespace.Name)
 		}, 15*time.Second, 500*time.Millisecond).Should(Succeed())
+	})
+})
+
+// INVARIANTS.md H4: the gate phases in status.active and status.proposed are the ones evaluated for the
+// hydrated commit recorded beside them. The promotion ordering gate reads an upstream environment's
+// active phases together with its active dry SHA (INVARIANTS.md O2), so phases left over from an earlier
+// commit let it report an upstream as healthy on a commit nobody has checked.
+var _ = Describe("ChangeTransferPolicy status invariants", Label(fakeSCMOnlyLabel), func() {
+	const healthKey = "health-gate"
+
+	It("does not report the previous active commit's gate phases for a new active commit when the reconcile fails", func() {
+		name, scmSecret, scmProvider, gitRepo, commitStatus, changeTransferPolicy := changeTransferPolicyResources(ctx, "ctp-status-invariant", "default")
+		ctpKey := types.NamespacedName{Name: name, Namespace: "default"}
+
+		changeTransferPolicy.Spec.ProposedBranch = testBranchDevelopmentNext
+		changeTransferPolicy.Spec.ActiveBranch = testBranchDevelopment
+		changeTransferPolicy.Spec.AutoMerge = new(false)
+		changeTransferPolicy.Spec.ActiveCommitStatuses = []promoterv1alpha1.CommitStatusSelector{{Key: healthKey}}
+
+		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		Expect(k8sClient.Create(ctx, changeTransferPolicy)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, changeTransferPolicy)
+			_ = k8sClient.Delete(ctx, commitStatus)
+			_ = k8sClient.Delete(ctx, gitRepo)
+			_ = k8sClient.Delete(ctx, scmProvider)
+			_ = k8sClient.Delete(ctx, scmSecret)
+		})
+
+		clone, err := cloneTestRepo(ctx, gitRepo)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = os.RemoveAll(clone) })
+		revParse := func(rev string) string {
+			GinkgoHelper()
+			out, err := runGitCmd(ctx, clone, "rev-parse", rev)
+			Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+
+		By("Reporting the active gate as passing for the current active commit")
+		previousActive := revParse("origin/" + testBranchDevelopment)
+		commitStatus.Labels = map[string]string{promoterv1alpha1.CommitStatusLabel: healthKey}
+		commitStatus.Spec.Name = healthKey
+		commitStatus.Spec.Sha = previousActive
+		commitStatus.Spec.Phase = promoterv1alpha1.CommitPhaseSuccess
+		Expect(k8sClient.Create(ctx, commitStatus)).To(Succeed())
+		Eventually(func(g Gomega) {
+			var ctp promoterv1alpha1.ChangeTransferPolicy
+			g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
+			g.Expect(ctp.Status.Active.Hydrated.Sha).To(Equal(previousActive))
+			g.Expect(ctp.Status.Active.CommitStatuses).To(HaveLen(1))
+			g.Expect(ctp.Status.Active.CommitStatuses[0].Phase).To(Equal(string(promoterv1alpha1.CommitPhaseSuccess)))
+		}, constants.EventuallyTimeout).Should(Succeed())
+
+		By("Leaving a proposed commit with no hydrator.metadata, which fails every reconcile after the branches are read")
+		_, err = runGitCmd(ctx, clone, "checkout", "-B", testBranchDevelopmentNext, "origin/"+testBranchDevelopmentNext)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, clone, "rm", "hydrator.metadata")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, clone, "commit", "-m", "hydrated without metadata")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, clone, "push", "origin", testBranchDevelopmentNext)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Moving the active branch to a commit that no CommitStatus names")
+		_, err = runGitCmd(ctx, clone, "checkout", "-B", testBranchDevelopment, "origin/"+testBranchDevelopment)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(clone, "manifests-fake.yaml"), []byte(`{"replicas": 3}`), 0o644)).To(Succeed())
+		_, err = runGitCmd(ctx, clone, "add", "manifests-fake.yaml")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, clone, "commit", "-m", "a commit the health gate has not seen")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, clone, "push", "origin", testBranchDevelopment)
+		Expect(err).NotTo(HaveOccurred())
+		newActive := revParse("HEAD")
+		sendWebhookForPush(ctx, previousActive, testBranchDevelopment)
+
+		By("Waiting for the status to name the new active commit, written by a reconcile that failed")
+		var ctp promoterv1alpha1.ChangeTransferPolicy
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
+			g.Expect(ctp.Status.Active.Hydrated.Sha).To(Equal(newActive))
+			ready := meta.FindStatusCondition(ctp.Status.Conditions, string(promoterConditions.Ready))
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		}, constants.EventuallyTimeout).Should(Succeed())
+
+		// The status is written in one patch, so the phases read here are the ones stored with newActive.
+		for _, status := range ctp.Status.Active.CommitStatuses {
+			Expect(status.Phase).NotTo(Equal(string(promoterv1alpha1.CommitPhaseSuccess)),
+				"status.active reports %q as success for %s, but the only CommitStatus is for %s",
+				status.Key, newActive, previousActive)
+		}
 	})
 })
 
