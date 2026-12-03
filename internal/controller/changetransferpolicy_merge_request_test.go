@@ -27,6 +27,7 @@ import (
 	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
+	"github.com/argoproj-labs/gitops-promoter/test/scmserver"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
@@ -37,11 +38,19 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// unreportedRequiredStatus is the status scmserver's branch protection requires on the active branch.
+// Nothing reports it, so the provider keeps refusing the merge until the protection is removed.
+const unreportedRequiredStatus = "scm-merge-gate"
+
 // A proposed commit is merged only if every proposed gate was `success` for that exact commit when
 // the merge was requested, and a merge request does not outlive the commit it was made for. autoMerge
 // turned off and a pending restore rest on the same rule: a merge request stands only while the
 // controller would still make it.
-var _ = Describe("ChangeTransferPolicy merge requests", Label(fakeSCMOnlyLabel), func() {
+//
+// The specs run against the fake provider and against every scmserver provider. Only the
+// RestoreActiveCommit spec is fake-only: it needs a push to the active branch to be refused, and
+// scmserver's branch protection guards pull request merges, not pushes.
+var _ = Describe("ChangeTransferPolicy merge requests", func() {
 	const gateKey = "review-gate"
 
 	var (
@@ -66,11 +75,19 @@ var _ = Describe("ChangeTransferPolicy merge requests", Label(fakeSCMOnlyLabel),
 		return fields[0]
 	}
 
-	// protectActiveBranch installs a server-side update hook that rejects pushes to the active branch
-	// while a flag file exists. It stands in for anything that keeps the SCM from completing a merge
-	// the promoter has asked for: branch protection, a required review, an SCM outage.
+	// protectActiveBranch keeps the SCM from completing a merge the promoter asks for, the way branch
+	// protection, a required review or an SCM outage would.
+	//
+	// On scmserver the active branch requires a status that nothing ever reports, so the provider
+	// refuses every merge of a pull request into it with its own native error. In fake mode it installs
+	// a server-side update hook that rejects pushes to the active branch while a flag file exists.
 	protectActiveBranch := func() {
 		GinkgoHelper()
+		if !scmTarget.isFake() {
+			Expect(scmTarget.admin.SetProtection(ctx, scmTarget.repoID(gitRepo), testBranchDevelopment,
+				scmserver.ProtectionRequest{RequiredStatuses: []string{unreportedRequiredStatus}})).To(Succeed())
+			return
+		}
 		bareRepo := filepath.Join(gitStoragePath, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
 		protectionFlag = filepath.Join(bareRepo, "active-branch-protected")
 		hook := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"refs/heads/%s\" ] && [ -f %q ]; then\n  echo 'protected branch: merge not allowed yet' >&2\n  exit 1\nfi\nexit 0\n",
@@ -81,6 +98,12 @@ var _ = Describe("ChangeTransferPolicy merge requests", Label(fakeSCMOnlyLabel),
 
 	unprotectActiveBranch := func() {
 		GinkgoHelper()
+		if !scmTarget.isFake() {
+			// No required statuses removes the protection.
+			Expect(scmTarget.admin.SetProtection(ctx, scmTarget.repoID(gitRepo), testBranchDevelopment,
+				scmserver.ProtectionRequest{})).To(Succeed())
+			return
+		}
 		Expect(os.Remove(protectionFlag)).To(Succeed())
 	}
 
@@ -340,7 +363,7 @@ var _ = Describe("ChangeTransferPolicy merge requests", Label(fakeSCMOnlyLabel),
 		})
 	})
 
-	It("withdraws a merge request the SCM has not completed when a RestoreActiveCommit is created", func() {
+	It("withdraws a merge request the SCM has not completed when a RestoreActiveCommit is created", Label(fakeSCMOnlyLabel), func() {
 		By("Promoting a first change, so the active branch has an earlier commit to restore")
 		restoreTo := branchTip(Default, testBranchDevelopment)
 		firstDrySha, firstProposedSha := hydrate()
