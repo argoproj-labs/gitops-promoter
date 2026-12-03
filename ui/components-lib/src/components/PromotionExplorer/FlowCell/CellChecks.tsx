@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { FiChevronDown, FiChevronUp } from 'react-icons/fi';
-import { PluginErrorBoundary, useCommitStatusPlugins } from '@shared/components/plugins';
+import { PluginErrorBoundary, useCommitStatusPluginResolver } from '@shared/components/plugins';
 import { getChecks } from '@shared/utils/PSData';
 import type { EnrichedBranchCommitStatus } from '@shared/types/promotion';
 import { safeHttpUrl } from '../helpers';
@@ -58,9 +58,9 @@ const CheckRow: React.FC<{
 }> = ({ status, tone, branch }) => {
   const [expanded, setExpanded] = useState(false);
   const [panelId] = useState(() => `cell-check-panel-${++panelSeq}`);
-  const plugins = useCommitStatusPlugins();
+  const resolvePlugin = useCommitStatusPluginResolver();
   const href = safeHttpUrl(status.url);
-  const surface = status.kind ? plugins[status.kind]?.cell : undefined;
+  const surface = resolvePlugin(status.kind, status.manager)?.cell;
   const context =
     surface && status.manager
       ? { check: getChecks([status], branch)[0], manager: status.manager }

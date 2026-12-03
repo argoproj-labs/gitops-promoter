@@ -11,7 +11,7 @@ import {
   extractBodyPreTrailer,
 } from '@shared/utils/util';
 import { getChecks } from '@shared/utils/PSData';
-import { PluginErrorBoundary, useCommitStatusPlugins } from '@shared/components/plugins';
+import { PluginErrorBoundary, useCommitStatusPluginResolver } from '@shared/components/plugins';
 import type { Check } from '@shared/types/promotion';
 import type { ScmProviderSpec } from '@shared/types/view';
 import type { CellState, CommitRow, EnvColumn, HealthKey } from '../types';
@@ -57,12 +57,12 @@ const CopyCommandButton: React.FC<{ command: string }> = ({ command }) => {
 
 const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
-  const plugins = useCommitStatusPlugins();
+  const resolvePlugin = useCommitStatusPluginResolver();
 
   return (
     <ul className="hp-drawer__checks">
       {checks.map((check) => {
-        const surface = check.kind ? plugins[check.kind]?.drawer : undefined;
+        const surface = resolvePlugin(check.kind, check.manager)?.drawer;
         const manager = surface ? check.manager : undefined;
         const Header = manager ? surface?.header : undefined;
         const Content = manager ? surface?.content : undefined;
