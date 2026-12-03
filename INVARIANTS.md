@@ -59,20 +59,19 @@ controller whose code it depends on.
 - **Dry SHA**: the source commit a hydrated commit was built from, read from `hydrator.metadata`.
 - **Gate**: a commit status key listed in `proposedCommitStatuses` or `activeCommitStatuses`.
 - **Merge request**: the controller setting `spec.state: merged` on a PullRequest, which tells the
-  PullRequest controller to merge it on the SCM. Setting it back to `open` before the SCM has merged
-  withdraws the request.
+  PullRequest controller to merge it on the SCM.
 
 ## Gating
 
 | ID | Invariant | Status | Where to look |
 |---|---|---|---|
-| G1 | A proposed commit is merged only if every proposed gate was `success` for that exact commit when the merge was requested. A merge request stands only while that is still true: it does not carry over to a newer commit, and it is withdrawn when a gate stops passing. | Holds | `mergeBlocker`, `pullRequestSpecState`; specs "does not carry a merge request over to a newer proposed commit whose gate is pending" and "withdraws the merge request when the gate stops passing for the same commit, and makes it again when the gate passes". A merge call the PullRequest controller has already sent to the SCM is not recalled. |
+| G1 | A proposed commit is merged only if every proposed gate was `success` for that exact commit when the merge was requested. A merge request does not outlive the commit it was made for. | **Violated** | [V1](#v1-a-merge-request-carries-over-to-newer-commits) |
 | G2 | A CommitStatus counts for a gate only if its key matches and its `spec.sha` equals the commit being evaluated. The phase is read from `spec`, not `status`. | Holds | `setCommitStatusState`; spec "should read phase from spec instead of status to avoid stale reads" |
 | G3 | No matching CommitStatus, or more than one, evaluates to `pending`. | Holds | `setCommitStatusState` |
 | G4 | A CommitStatus outside the ChangeTransferPolicy's namespace can block a promotion but cannot release one. This is the safety claim in `docs/advanced-usage/multi-tenancy.md`. | **Violated** | [V2](#v2-a-commitstatus-in-another-namespace-releases-a-gate) |
 | G5 | `spec.mergeSha` on the PullRequest is the proposed commit evaluated in the same reconcile, and the SCM merge call requires the source branch head to equal it. | Holds, except on Bitbucket Cloud | `createOrUpdatePullRequest`; each provider's `Merge`; spec "should set mergeSha to proposed hydrated SHA". Bitbucket Cloud's merge API has no head guard (`docs/contributing/test-scm-server.md`). |
-| G6 | With `autoMerge: false` the controller never requests a merge, and withdraws one it requested before `autoMerge` was turned off. | Holds | `mergeBlocker`, `pullRequestSpecState`; spec "withdraws the merge request when autoMerge is turned off" |
-| G7 | Environment N is promoted only after environment N-1's active gates are `success` for the same dry SHA. | Holds, given G4 and H4 | The rule is [O2](#promotion-ordering). O1 puts it on every environment and G1 enforces it. A CommitStatus from another namespace (G4) releases it like any other gate, and stale active phases (H4) make an upstream look healthy on a commit nobody has checked. |
+| G6 | With `autoMerge: false` the controller never requests a merge. | Holds for new requests | `mergePullRequests`. A request made before `autoMerge` was turned off is not withdrawn. Same cause as [V1](#v1-a-merge-request-carries-over-to-newer-commits). |
+| G7 | Environment N is promoted only after environment N-1's active gates are `success` for the same dry SHA. | Holds, given G1, G4 and H4 | The rule is [O2](#promotion-ordering). O1 puts it on every environment and G1 enforces it, so V1 applies to it too. A CommitStatus from another namespace (G4) releases it like any other gate, and stale active phases (H4) make an upstream look healthy on a commit nobody has checked. |
 
 ## Promotion ordering
 
@@ -180,8 +179,8 @@ The merge head guard is G5.
 
 | ID | Invariant | Status | Where to look |
 |---|---|---|---|
-| R1 | While a RestoreActiveCommit has not recorded its restore, no pull request is opened, no merge is requested, and a merge requested earlier is withdrawn. | Holds | `evaluateRevertGate`, `skipPullRequestAfterRevert`, `withdrawMergeRequest`; spec "withdraws a merge request the SCM has not completed when a RestoreActiveCommit is created" |
-| R2 | While the active tip is a restore commit without `Promoter-restore-unblocked-at`, nothing is auto-merged, a merge requested earlier is withdrawn, and no pull request is opened for the dry SHA the restore moved off of. | Holds | `skipPullRequestAfterRevert`, `mergeBlocker`; spec "does not open a pull request for the dry SHA that was blocked". The withdrawal is covered by the `pullRequestSpecState` table only, not by a spec against a real restore. |
+| R1 | While a RestoreActiveCommit has not recorded its restore, no pull request is opened and no merge is requested. | Holds for new requests | `evaluateRevertGate`, `skipPullRequestAfterRevert`, `mergePullRequests`. A merge requested earlier is not withdrawn. Same cause as [V1](#v1-a-merge-request-carries-over-to-newer-commits). |
+| R2 | While the active tip is a restore commit without `Promoter-restore-unblocked-at`, nothing is auto-merged, and no pull request is opened for the dry SHA the restore moved off of. | Holds for new requests | `skipPullRequestAfterRevert`, `mergePullRequests`; spec "does not open a pull request for the dry SHA that was blocked". A merge requested earlier is not withdrawn. Same cause as [V1](#v1-a-merge-request-carries-over-to-newer-commits). |
 | R3 | Only setting `spec.blockEnvironment: false` stamps `Promoter-restore-unblocked-at`. Deleting the RestoreActiveCommit does not. | Holds | `handleFinalizer` in the RestoreActiveCommit controller |
 | R4 | `Promoter-restore-unblocked-at` is read from the promotion-history note only, never from a commit message. | Holds | `RestoreBlockState` in `internal/git` |
 | R5 | A RestoreActiveCommit is deleted as superseded only when its restore commit is a strict ancestor of the active tip. A commit missing from the clone is not treated as superseded. | Holds | `deleteSupersededRestoreActiveCommits`; spec "deletes a RestoreActiveCommit whose restore is behind a newer restore" |
@@ -248,9 +247,30 @@ Deliveries that have no effect, so the promotion waits for the requeue:
 
 ## Known violations
 
-Each one has a failing spec. The specs for V2, V3, V4 and V6 are in
+Each one has a failing spec. The specs for V1, V2, V3, V4 and V6 are in
 `internal/controller/changetransferpolicy_gating_invariants_test.go`, and the spec for V5 is in
 `test/scmserver/invariants_test.go`. From V7 on, each entry names its file.
+
+### V1: a merge request carries over to newer commits
+
+Breaks G1, and through it G6, G7, R1 and R2.
+
+Once the controller sets a PullRequest to `spec.state: merged`, nothing sets it back to `open`. On
+later reconciles `createOrUpdatePullRequest` keeps the existing state and updates `spec.mergeSha` to
+the new proposed commit, without checking that commit's gates. The PullRequest controller then
+merges it.
+
+This needs a delay between the merge request and the SCM merge: a required review or check on the
+SCM, an SCM outage, or a hydrator push that lands in that window. In the last case the head guard
+rejects the first attempt, the next reconcile rewrites `spec.mergeSha`, and the retry succeeds.
+
+Specs: "does not carry a merge request over to a newer proposed commit whose gate is pending" and
+"does not promote a proposed commit whose gate reports failure".
+
+Fix: [#2480](https://github.com/argoproj-labs/gitops-promoter/pull/2480) decides the PullRequest state
+on every reconcile and keeps a merge request only while a new one would still be made: every proposed
+gate `success` for the proposed commit, `autoMerge` on, and no restore hold. When it
+merges, set G1, G6, R1 and R2 back to Holds and delete this entry.
 
 ### V2: a CommitStatus in another namespace releases a gate
 
