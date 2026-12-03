@@ -4,7 +4,8 @@ These are the properties the promotion controllers must keep true however reconc
 calls and git pushes interleave. Breaking one does not crash anything. It promotes the wrong commit,
 promotes too early, or loses the record of what was promoted.
 
-Read this file before changing `internal/controller/`, `internal/git/` or `internal/scms/`.
+Read this file before changing `internal/controller/`, `internal/git/`, `internal/scms/`,
+`internal/webrequest/` or `internal/webhookreceiver/`.
 
 ## Using this file
 
@@ -28,9 +29,9 @@ Status values:
 
 Entries marked Holds rest on reading the code in the review listed here. The reviews read the code at
 `559b254` and then the changes to the same files up to `77c7309`. After the last review the suites in
-`internal/controller` and `test/scmserver` were run, and the only failing specs were the ones under
-[Known violations](#known-violations). An invariant is listed under each controller whose code it
-depends on.
+`internal/controller`, `internal/webrequest` and `test/scmserver` were run, and the only failing specs
+were the ones under [Known violations](#known-violations). An invariant is listed under each
+controller whose code it depends on.
 
 | Controller or package | Reviewed | At commit | Invariants |
 |---|---|---|---|
@@ -38,11 +39,18 @@ depends on.
 | PullRequest controller | 2026-12-03 | `77c7309` | P1–P6 |
 | PromotionStrategy controller | 2026-12-03 | `77c7309` | O1, O5, O6, L6 |
 | DependentsSuccessfulCommitStatus controller | 2026-12-03 | `77c7309` | G7, O2–O4 |
-| SCM providers in `internal/scms` | 2026-12-03, `FindOpen` and `Merge` only | `77c7309` | G5, S1 |
-| RestoreActiveCommit controller | 2026-12-03, finalizer handling only | `77c7309` | R3 |
-| `internal/git` | 2026-12-03, `RestoreBlockState` only | `77c7309` | R4 |
-| CommitStatus controller, and the Argo CD, Timed, Git, WebRequest and Scheduled gate controllers | Not reviewed | | |
-| ChangeTransferPolicyHistory controller, webhook receiver | Not reviewed | | |
+| CommitStatus controller | 2026-12-03 | `77c7309` | C1, C2 |
+| Argo CD gate controller | 2026-12-03 | `77c7309` | C3, C4, C6, C7 |
+| Git gate controller | 2026-12-03 | `77c7309` | C3, C4, C7, C8 |
+| Timed gate controller | 2026-12-03 | `77c7309` | C3, C4, C10 |
+| Scheduled gate controller | 2026-12-03 | `77c7309` | C3, C4, C9 |
+| Web request gate controller and `internal/webrequest` | 2026-12-03 | `77c7309` | C3, C4, C5 |
+| RestoreActiveCommit controller | 2026-12-03 | `77c7309` | R3, R6–R8 |
+| ChangeTransferPolicyHistory controller | 2026-12-03 | `77c7309` | H5, T1 |
+| Webhook receiver in `internal/webhookreceiver` | 2026-12-03 | `77c7309` | W1, W2 |
+| SCM providers in `internal/scms` | 2026-12-03, `FindOpen`, `Merge` and commit status `Set` only | `77c7309` | G5, S1, C2 |
+| `internal/git` | 2026-12-03, the restore functions and trailer parsing only | `77c7309` | R4, R6, R8, T1 |
+| `internal/utils` | 2026-12-03, repository and SCM provider lookups only | `77c7309` | N2 |
 
 ## Terms
 
@@ -87,6 +95,44 @@ Two limits that O2 does not cover:
   reconcile, a `success` already reported for a proposed commit stays in place, even if an upstream
   environment turns unhealthy.
 - An environment with no `activeCommitStatuses` counts as healthy as soon as the commit is active.
+
+## Commit statuses and built-in gates
+
+A built-in gate is a controller that writes one CommitStatus per environment for a PromotionStrategy:
+the Argo CD, Git, Timed, Scheduled and web request gates. The ordering gate has its own section above.
+The CommitStatus controller publishes CommitStatuses to the SCM.
+
+| ID | Invariant | Status | Where to look |
+|---|---|---|---|
+| C1 | The CommitStatus controller posts to the SCM only when `spec.publishTo` includes `scm`. | Holds | `Reconcile` in the CommitStatus controller, `PublishesToSCM` |
+| C2 | `status.sha` and `status.phase` on a CommitStatus are what was last published. A failed publish leaves them as they were and sets Ready to false. No promotion decision reads them (G2). | Holds | `Set` in each `internal/scms/*/commit_status.go`, `commitStatusAlreadyPublished` |
+| C3 | A built-in gate writes the commit and the phase in one apply, so a reader never sees a new commit beside the phase from an earlier write. | Holds | `UpsertCommitStatus` |
+| C4 | A built-in gate deletes only CommitStatuses it controls. | Holds | `CleanupOrphanedCommitStatuses` |
+| C5 | The web request gate's phase for a commit comes from a request made while that commit was the one reported on. A new commit does not inherit the previous commit's phase. | **Violated** in polling mode | [V7](#v7-the-web-request-gate-passes-a-commit-it-never-asked-about) |
+| C6 | The Argo CD gate reports `success` for an environment only if every Application the selector matches for it, on every cluster the gate is configured to read, is synced to the active commit and healthy. | **Violated** | [V8](#v8-the-argo-cd-gate-reports-success-from-the-clusters-it-can-reach) |
+| C7 | A gate whose own configuration stops it from evaluating a commit does not go on reporting `success` for that commit. | **Violated** for the Argo CD and Git gates | [V9](#v9-a-gate-that-cannot-evaluate-keeps-its-earlier-success) |
+| C8 | `Commit.Trailers` in a Git gate expression holds the trailers git reads from the commit's message. | **Violated** | [V10](#v10-the-git-gate-misses-trailers-that-directly-follow-the-subject) |
+| C9 | A Scheduled gate exclusion window holds promotions every time its schedule comes round in its time zone, including on the day clocks go forward. | **Violated** | [V11](#v11-the-scheduled-gate-skips-an-exclusion-that-starts-in-the-skipped-hour) |
+| C10 | The Timed gate counts from when the commit became the active commit. | **Violated** for fast-forward merges | [V12](#v12-the-timed-gate-counts-from-the-commit-date) |
+
+Limits these do not cover:
+
+- A gate answers for the moment it last reconciled. A reconcile that fails before the CommitStatus is
+  written leaves the previous one in place. Because the CommitStatus names its commit (C3), that
+  cannot release another commit (G2). It can keep an earlier `success` for the same commit. The
+  Scheduled gate documentation calls this by design. C7 is the case where the failure is not
+  transient.
+- The Argo CD gate reconciles on Application health, sync and revision changes. A change to an
+  Application's labels alone is picked up at the next requeue, five minutes at most.
+- The Argo CD gate's requests carry a cluster name when an Application triggers them and none
+  otherwise, so two reconciles of one ArgoCDCommitStatus can run at once and the older view can be
+  written last. This was not reproduced.
+- The Argo CD gate checks that the Applications it selects agree on a repository URL. It does not
+  compare that URL with the PromotionStrategy's GitRepository.
+- When the web request gate reports on the proposed commit, a `success` is final for that commit. A
+  later change to the gate's spec does not make it ask again.
+- In trigger mode the user's `trigger.when` expression decides whether a request is sent, so C5 is the
+  expression author's to keep.
 
 ## Pull request lifecycle
 
@@ -139,6 +185,14 @@ The merge head guard is G5.
 | R3 | Only setting `spec.blockEnvironment: false` stamps `Promoter-restore-unblocked-at`. Deleting the RestoreActiveCommit does not. | Holds | `handleFinalizer` in the RestoreActiveCommit controller |
 | R4 | `Promoter-restore-unblocked-at` is read from the promotion-history note only, never from a commit message. | Holds | `RestoreBlockState` in `internal/git` |
 | R5 | A RestoreActiveCommit is deleted as superseded only when its restore commit is a strict ancestor of the active tip. A commit missing from the clone is not treated as superseded. | Holds | `deleteSupersededRestoreActiveCommits`; spec "deletes a RestoreActiveCommit whose restore is behind a newer restore" |
+| R6 | A restore target is a commit already in the active branch's history, and is not itself a restore commit. | Holds | `ensureInHistory`, `refuseRestoreTarget`; specs "refuses a target that was never on the active branch" and "refuses a commit that carries Promoter-restored-from" |
+| R7 | A RestoreActiveCommit restores once. `spec.sha`, `spec.branch` and `spec.promotionStrategyRef` cannot change, and once `status.restoredFrom` equals `spec.sha` the controller writes nothing more to git for it except the unblock stamp (R3). | Holds | `Reconcile` in the RestoreActiveCommit controller; spec "rejects changes to spec.sha, spec.promotionStrategyRef, and spec.branch" |
+| R8 | A restore is a new commit on top of the active tip. The push is leased on the tip it was built on, so it never rewrites the branch. With an `activePath`, only that path changes. The restore's history note is pushed before the branch. | Holds | `RestoreActiveBranch`, `createRestoreCommit`, `restoreTree`; spec "replaces only activePath and keeps the rest of the active tree" |
+
+One limit: a restore made by hand is adopted only if its `Promoter-restored-from` is a full commit
+SHA. For any other value the API server rejects the RestoreActiveCommit the ChangeTransferPolicy
+controller creates for the restore (`ensureRestoreActiveCommitForRestoreTip`), and that
+ChangeTransferPolicy's reconcile fails until the active tip changes.
 
 ## Hydrator metadata and history
 
@@ -148,12 +202,22 @@ The merge head guard is G5.
 | H2 | A hydrator note from an earlier proposed commit is never reported for the current one. | Holds | `setCommitMetadata`; spec "should clear Status.Proposed.Note when the new proposed hydrated commit has no git note" |
 | H3 | The promotion-history note records the commit that actually merged. When that differs from the pull request's snapshot, the merge commit wins and the note is flagged. | Holds | `reconcileProposedTrailersWithMergeCommit`; spec "rewrites the proposed trailers from the merge commit and flags mergeCommitSnapshotMismatch" |
 | H4 | `status.active.commitStatuses` and `status.proposed.commitStatuses` on a ChangeTransferPolicy hold the phases evaluated for the hydrated commit recorded in the same status. | **Violated** | [V6](#v6-a-failed-reconcile-keeps-the-previous-commits-gate-phases) |
+| H5 | A ChangeTransferPolicyHistory lists only the promotions of its own ChangeTransferPolicy. | **Violated** when PromotionStrategies share an active branch | [V14](#v14-history-on-a-shared-active-branch-lists-every-promotion-strategys-promotions) |
+
+Two limits on history:
+
+- The promotion-history notes are the record. Anyone who can push `refs/notes/promoter.history` can
+  change what history shows and can lift a restore block. `docs/advanced-usage/rolling-back.md`
+  documents doing the second by hand.
+- A commit whose entry cannot be built is left out of history, and the reconcile still succeeds
+  (`calculateHistory`). A change to `spec.activePath` is picked up at the next promotion
+  (`shouldSkipHistoryRecalculation`).
 
 ## Trailers
 
 | ID | Invariant | Status | Where to look |
 |---|---|---|---|
-| T1 | Promoter trailers are the final paragraph of the merge commit message, so `git interpret-trailers` parses them. | Holds | `assembleCommitMessageWithTrailers`; spec "keeps the trailer block as the final paragraph after a non-empty base" |
+| T1 | Promoter trailers are the final paragraph of the merge commit message, and `git interpret-trailers` parses that paragraph. | **Violated** for gate keys with `_` or `.` | `assembleCommitMessageWithTrailers`; spec "keeps the trailer block as the final paragraph after a non-empty base". Keys: [V13](#v13-a-gate-key-with-an-underscore-or-a-dot-makes-git-drop-every-trailer) |
 | T2 | No value a user controls can add a trailer line. | **Violated** for gate keys | CommitStatus URLs (CRD pattern and `isURL`) and descriptions (JSON-encoded) hold. Keys: [V4](#v4-gate-keys-accept-any-characters) |
 
 ## Tenancy
@@ -161,14 +225,32 @@ The merge head guard is G5.
 | ID | Invariant | Status | Where to look |
 |---|---|---|---|
 | N1 | PullRequest and RestoreActiveCommit lookups are limited to the ChangeTransferPolicy's namespace. | Holds | `ctpPullRequestListOptions`, `restoreActiveCommitsForPolicy` |
-| N2 | GitRepository, ScmProvider and Secret references resolve in the namespace of the object that references them. | Not checked | Described in `docs/advanced-usage/multi-tenancy.md` |
+| N2 | GitRepository, ScmProvider and Secret references resolve in the namespace of the object that references them. A ClusterScmProvider is the one exception: it is cluster-scoped and its Secret is read from the controller's namespace. | Holds | `GetScmProviderAndSecretFromRepositoryReference` in `internal/utils`; `docs/advanced-usage/multi-tenancy.md` |
 
 CommitStatus lookups are cluster-wide on purpose. G4 is the limit that is supposed to make that safe.
 
+## Webhooks
+
+| ID | Invariant | Status | Where to look |
+|---|---|---|---|
+| W1 | A webhook delivery only makes a ChangeTransferPolicy reconcile sooner. The payload supplies a SHA and a ref, used to find which one. No promotion decision reads the payload. | Holds | `postRoot`, `lookupCTPByHydratedSHA` |
+| W2 | No promotion depends on a webhook arriving. Every ChangeTransferPolicy is reconciled again after the configured requeue duration. | Holds | `Reconcile` in the ChangeTransferPolicy controller |
+
+Deliveries that have no effect, so the promotion waits for the requeue:
+
+- The receiver runs on every replica, but only the leader's ChangeTransferPolicy controller reads the
+  queue it fills. A delivery that reaches another replica is acknowledged and goes nowhere.
+- A push whose previous SHA matches more than one ChangeTransferPolicy wakes none of them (spec "does
+  not enqueue or async-retry when multiple CTPs match the same sha"). ChangeTransferPolicies that
+  share an active branch match together on every push to it.
+- For Bitbucket Cloud, Bitbucket Data Center and Azure DevOps only the first ref change in a payload
+  is read.
+
 ## Known violations
 
-Each one has a failing spec. The spec for V5 is in `test/scmserver/invariants_test.go`. The others are
-in `internal/controller/changetransferpolicy_gating_invariants_test.go`.
+Each one has a failing spec. The specs for V2, V3, V4 and V6 are in
+`internal/controller/changetransferpolicy_gating_invariants_test.go`, and the spec for V5 is in
+`test/scmserver/invariants_test.go`. From V7 on, each entry names its file.
 
 ### V2: a CommitStatus in another namespace releases a gate
 
@@ -260,3 +342,146 @@ reconcile fails".
 
 Fix direction: evaluate a commit's gates before anything else in the reconcile can fail, or clear the
 phases whenever the hydrated SHA beside them changes.
+
+### V7: the web request gate passes a commit it never asked about
+
+Breaks C5.
+
+In polling mode the gate decides whether to send a request from the time of the last request alone
+(`resolveHTTPExecutionDecision`). When a new commit arrives within the polling interval of the last
+request, no request is sent, and `success.when` is evaluated with `Response` nil and `Phase` set to
+the phase reported for the previous commit. The expression the documentation gives for polling mode,
+`Response != nil ? Response.StatusCode == 200 : Phase == "success"`, then returns `success` for the
+new commit. When the gate reports on the proposed commit, that `success` is final, so the new commit
+is never requested at all.
+
+Spec: "does not report success for a commit that arrives within the polling interval of the last
+approval", both entries, in `internal/webrequest/invariants_test.go`.
+
+Fix direction: send a request whenever the commit reported on differs from the one the last request
+was made for, whatever the interval says, and do not pass the previous commit's phase as `Phase`.
+
+### V8: the Argo CD gate reports success from the clusters it can reach
+
+Breaks C6.
+
+The gate lists Applications on the clusters the kubeconfig provider has connected at that moment. A
+cluster is missing from that list until its cache has synced after a controller start, and from the
+moment its kubeconfig Secret is deleted or changed. The gate does not know which clusters an
+environment's Applications are expected on, so it reports from the rest: `success` if the Applications
+it can still see are healthy.
+
+Spec: "does not report success for an environment while one of its clusters is not connected", in
+`internal/controller/gate_controller_invariants_test.go`. It deletes the kubeconfig Secret of a cluster
+that holds a degraded Application. The controller start case rests on reading the code.
+
+Fix direction: record the clusters an environment's Applications were last seen on, and report
+`pending` while one of them is not connected. Wait for every configured cluster before the first
+evaluation after a start.
+
+### V9: a gate that cannot evaluate keeps its earlier success
+
+Breaks C7.
+
+Both gates return an error before they write any CommitStatus, so the ones already written stay.
+
+- The Argo CD gate stops for every environment when the Applications it selects do not share one
+  repository URL, or when it selects none. One Application with the selector's labels and another
+  repository is enough. An environment that was `success` stays `success` while its Applications
+  degrade.
+- The Git gate stops when its expression does not compile. The API documentation of
+  `status.environments[].phase` says that case is reported as `failure`.
+
+The stale `success` is for a commit that did pass. It matters when that commit should stop passing:
+an environment that degrades while a Timed gate is still counting is promoted from anyway.
+
+Specs: "does not keep reporting success for an environment it can no longer evaluate" and "does not
+keep reporting success once its expression no longer compiles", in
+`internal/controller/gate_controller_invariants_test.go`.
+
+Fix direction: when the gate's own configuration is what stops it, write `pending` or `failure` for
+each environment before returning the error. In the Argo CD gate, evaluate each environment on its
+own so one environment's fault does not stop the others.
+
+### V10: the Git gate misses trailers that directly follow the subject
+
+Breaks C8.
+
+`getCommitData` parses trailers from the commit body alone. For a message that is a subject line and
+a trailer block, the body is only the trailer block, and git does not read trailers from a message
+with no paragraph before them. `Commit.Trailers` is empty. An expression that requires a trailer, such
+as the documented `"Approved-for-production" in Commit.Trailers`, holds a commit that carries it. An
+expression that forbids one, such as `!("Do-not-promote" in Commit.Trailers)`, passes a commit that
+carries it.
+
+Spec: "gives the expression the trailers of a commit whose message is a subject and a trailer block",
+in `internal/controller/gate_controller_invariants_test.go`.
+
+Fix direction: parse the trailers from the subject and body together.
+
+### V11: the Scheduled gate skips an exclusion that starts in the skipped hour
+
+Breaks C9.
+
+`isInsideCronWindow` asks the cron library for the window starts between `now - duration` and `now`.
+The library returns no start for a time that does not exist on the wall clock, so on the day clocks
+go forward an exclusion that starts in the skipped hour does not happen at all, for its whole
+duration. `0 2 * * 0` for four hours in `America/New_York` does not hold promotions on the second
+Sunday of March. An allow window is missed the same way, which holds promotions rather than releasing
+them.
+
+Spec: "holds an exclusion that starts in the hour a daylight-saving change skips", in
+`internal/controller/gate_controller_invariants_test.go`.
+
+Fix direction: when a start falls in the skipped hour, start the window at the first instant after
+it.
+
+### V12: the Timed gate counts from the commit date
+
+Breaks C10.
+
+The gate measures from `Active.Hydrated.CommitTime`, the committer date of the active branch's tip.
+The documentation says this is when the commit was deployed. That is true when the merge creates a
+commit. A fast-forward merge makes the hydrator's own commit the tip, and its date is when it was
+hydrated. Later environments are hydrated at the same time as the first and merged after the earlier
+ones have waited, so their wait is already over when the commit becomes active.
+
+Spec: "does not count the time before a commit became active", in
+`internal/controller/gate_controller_invariants_test.go`.
+
+Fix direction: count from the time the controller first saw the commit as active, for example a
+timestamp the ChangeTransferPolicy records when `status.active.hydrated.sha` changes. The merge time
+in the promotion-history note falls back to the same commit date, so it does not help here.
+
+### V13: a gate key with an underscore or a dot makes git drop every trailer
+
+Breaks T1.
+
+Each gate adds a trailer whose token contains the gate's key. Git accepts only letters, digits and
+`-` in a trailer token, and one line it does not accept makes it read the whole paragraph as text.
+The CRD pattern for a key allows `_` and `.`. With such a key, git finds no trailers in the pull
+request's commit message, `writePromotionHistoryNote` records nothing for that promotion, and history
+shows it without its pull request or commit statuses. Anchoring the pattern (V4) does not fix this.
+
+Spec: "keeps the trailer block parseable for a commit status key the CRD accepts", entries "with an
+underscore" and "with a dot", in `internal/controller/history_invariants_test.go`.
+
+Fix direction: encode the key in the trailer token, or read the promoter's trailers with the
+controller's own parser instead of git's.
+
+### V14: history on a shared active branch lists every promotion strategy's promotions
+
+Breaks H5.
+
+`calculateHistory` walks the active branch's first-parent commits and makes an entry from each. It
+does not check that the commit promoted this ChangeTransferPolicy's `activePath`.
+`docs/structuring-your-repos.md` recommends one active branch per environment for large monorepos,
+with a PromotionStrategy per directory. There every ChangeTransferPolicyHistory for the branch lists
+the pull requests of all of them, and the twenty-commit limit is shared, so a busy neighbour pushes a
+policy's own promotions out of its history.
+
+Spec: "lists only its own promotions when PromotionStrategies share an active branch", in
+`internal/controller/history_invariants_test.go`.
+
+Fix direction: keep a commit only if its note's `Pull-request-source-branch` is this policy's proposed
+branch, or if the commit changed `activePath`.
