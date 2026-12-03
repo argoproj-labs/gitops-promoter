@@ -1,5 +1,5 @@
 import type React from 'react';
-import type { Check, CommitStatusManager, CommitStatusManagerKind } from '../../types/promotion';
+import type { Check, CommitStatusManager } from '../../types/promotion';
 
 export interface CommitStatusContext {
   check: Check;
@@ -16,8 +16,15 @@ export interface CommitStatusPlugin {
   drawer?: PluginSurface;
 }
 
+export interface PluginTarget {
+  group: string;
+  version: string;
+  kind: string;
+  annotation?: string;
+}
+
 export interface PromoterPluginsAPI {
-  registerCommitStatusPlugin: (plugin: CommitStatusPlugin, kind: CommitStatusManagerKind) => void;
+  registerCommitStatusPlugin: (plugin: CommitStatusPlugin, target: PluginTarget) => () => void;
 }
 
 declare global {

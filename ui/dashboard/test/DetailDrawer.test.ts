@@ -10,7 +10,11 @@ import {
 } from '@lib/components/PromotionExplorer/restoreCommand';
 import { cellKindLabel } from '@lib/components/PromotionExplorer/presentation';
 import type { CommitStatusManager, EnrichedBranchCommitStatus } from '@shared/types/promotion';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import {
+  UI_PLUGIN_ANNOTATION,
+  commitStatusPlugins,
+  registerCommitStatusPlugin,
+} from '@shared/components/plugins';
 import type { CommitStatusContext } from '@shared/components/plugins';
 
 const HYDRATED_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -323,6 +327,48 @@ describe('DetailDrawer commit-status plugins', () => {
       expect(expandedPanel.textContent).toContain('details for gate');
     } finally {
       commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('renders the annotation-targeted drawer plugin over the GVK and built-in plugins', () => {
+    const target = {
+      group: 'promoter.argoproj.io',
+      version: 'v1alpha1',
+      kind: 'TimedCommitStatus',
+    };
+    const header = (label: string) => ({
+      drawer: {
+        header: () => React.createElement('span', { className: `${label}-header` }),
+      },
+    });
+    const cleanups = [
+      registerCommitStatusPlugin(header('gvk'), target),
+      registerCommitStatusPlugin(header('annotated'), { ...target, annotation: 'compact' }),
+    ];
+
+    try {
+      render(
+        makeCell([
+          { key: 'plain', phase: 'pending', kind: 'TimedCommitStatus', manager: timedManager },
+          {
+            key: 'annotated',
+            phase: 'pending',
+            kind: 'TimedCommitStatus',
+            manager: {
+              ...timedManager,
+              metadata: { annotations: { [UI_PLUGIN_ANNOTATION]: 'compact' } },
+            } as CommitStatusManager,
+          },
+        ]),
+      );
+
+      const items = container.querySelectorAll('.hp-drawer__check-item');
+      expect(items).toHaveLength(2);
+      expect(items[0].querySelector('.gvk-header')).not.toBeNull();
+      expect(items[1].querySelector('.annotated-header')).not.toBeNull();
+      expect(container.querySelector('.timed-commit-status')).toBeNull();
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
     }
   });
 

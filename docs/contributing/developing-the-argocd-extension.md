@@ -64,7 +64,7 @@ When you are done testing, re-apply your extension patch (e.g. the one from the 
 
 ## Commit status UI plugins
 
-A commit status UI plugin replaces the generic rendering of a commit status in the Promotion Explorer. Plugins are keyed by the kind of the commit status manager that produced the status (for example `TimedCommitStatus` or `ArgoCDCommitStatus`), so they only apply to statuses whose manager the view resolves. Built-in plugins live in `ui/shared/src/components/plugins/`.
+A commit status UI plugin replaces the generic rendering of a commit status in the Promotion Explorer. Plugins apply to statuses whose commit status manager (for example a `TimedCommitStatus` or `WebRequestCommitStatus`) the view resolves, and are selected by that manager resource.
 
 A plugin provides up to two surfaces. Each surface has a required `header` and an optional `content` component:
 
@@ -88,22 +88,53 @@ interface CommitStatusPlugin {
 - `cell` renders in the history view cells. `header` replaces the check name inside the host's row, which keeps the status icon, tooltip and link. `content` is shown behind an expand toggle.
 - `drawer` renders in the details drawer. `header` replaces the whole check row and `content` is shown behind an expand toggle.
 
-A status whose plugin lacks a surface falls back to the generic rendering on that surface. If a plugin component throws, the host renders the generic content in its place.
+If the selected plugin lacks a surface, that surface uses the generic rendering. If a plugin component throws, the host renders the generic content in its place.
+
+### Plugin resolution
+
+For each commit status, the UI picks one plugin for its manager in this order:
+
+1. A plugin registered for the manager's group, version and kind together with the value of the manager's `promoter.argoproj.io/ui-plugin` annotation.
+2. A plugin registered for the manager's group, version and kind.
+3. The built-in plugin for the manager's kind.
+4. None, so the generic rendering is used.
+
+The annotation lets one plugin serve many resources of a kind, or replace a built-in plugin for specific resources only:
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: WebRequestCommitStatus
+metadata:
+  name: change-management-approval
+  annotations:
+    promoter.argoproj.io/ui-plugin: change-management
+```
+
+### Built-in plugins
+
+Built-in plugins live in `ui/shared/src/components/plugins/` and are listed in the `commitStatusPlugins` map in `index.ts`, keyed by manager kind. To bundle a plugin into a custom build of the dashboard or extension, add its directory there and an entry to that map.
 
 ### External plugins
 
-Plugins built outside this repo can be loaded into the Argo CD extension. The extension installs `window.promoterPluginsAPI` when it loads:
+Plugins built outside this repo register through `window.promoterPluginsAPI`, which the Argo CD extension installs when it loads:
 
 ```ts
-window.promoterPluginsAPI.registerCommitStatusPlugin(plugin, 'TimedCommitStatus');
+window.promoterPluginsAPI.registerCommitStatusPlugin(plugin, {
+  group: 'promoter.argoproj.io',
+  version: 'v1alpha1',
+  kind: 'WebRequestCommitStatus',
+  annotation: 'change-management',
+});
 ```
 
-Registering a kind that already has a plugin, including a built-in one, replaces it. Views that are already rendered pick up the new plugin.
+Omit `annotation` to register for every resource of the kind. Registering the same target again replaces the earlier plugin. `registerCommitStatusPlugin` returns a function that removes the registration. Views that are already rendered pick up changes.
 
 An external plugin bundle must:
 
 - Treat `react` and `react-dom` as externals (`window.React` / `window.ReactDOM`) so it shares the Argo CD React instance.
 - Be named `extension*.js` so the Argo CD server serves it alongside `extension-promoter.js`.
 - Wait for `window.promoterPluginsAPI` before registering. Argo CD concatenates extension files in directory order, so the plugin may run before the promoter extension.
+
+Plugins can only target the commit status manager kinds that the PromotionStrategyDetails view includes. Statuses written by other controllers have no manager in the view, so they always use the generic rendering.
 
 See [argoproj-labs/gitops-promoter-ui-plugins](https://github.com/argoproj-labs/gitops-promoter-ui-plugins) for a worked example. The standalone dashboard does not load external plugins.
