@@ -372,6 +372,76 @@ describe('DetailDrawer commit-status plugins', () => {
     }
   });
 
+  it('opens the plugin modal from the drawer row and closes it on Escape', () => {
+    const stub = {
+      modal: ({ check }: CommitStatusContext) =>
+        React.createElement('p', { className: 'modal-body' }, `modal for ${check.name}`),
+    };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+
+    try {
+      render(
+        makeCell([
+          { key: 'gate', phase: 'pending', kind: 'GitCommitStatus', manager: timedManager },
+          { key: 'plain-check', phase: 'success' },
+        ]),
+      );
+
+      const triggers = container.querySelectorAll('.hp-drawer__check-modal');
+      expect(triggers).toHaveLength(1);
+      expect(container.querySelector('.hp-drawer__check-key')?.textContent).toBe('gate');
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        (triggers[0] as HTMLButtonElement).focus();
+        (triggers[0] as HTMLButtonElement).click();
+      });
+
+      const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dialog).not.toBeNull();
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      expect(dialog.textContent).toContain('gate');
+      expect(dialog.querySelector('.modal-body')?.textContent).toBe('modal for gate');
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('Close');
+
+      act(() => {
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(triggers[0]);
+    } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('closes the plugin modal from its close button and overlay', () => {
+    const stub = { modal: () => React.createElement('p', null, 'body') };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+
+    try {
+      render(
+        makeCell([
+          { key: 'gate', phase: 'pending', kind: 'GitCommitStatus', manager: timedManager },
+        ]),
+      );
+      const trigger = container.querySelector('.hp-drawer__check-modal') as HTMLButtonElement;
+
+      act(() => trigger.click());
+      act(() => (document.querySelector('.hp-plugin-modal__close') as HTMLButtonElement).click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => trigger.click());
+      act(() => (document.querySelector('.hp-plugin-modal__dialog') as HTMLElement).click());
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      act(() => (document.querySelector('.hp-plugin-modal') as HTMLElement).click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
   it('falls back to the default rendering when a plugin drawer header throws', () => {
     const stub = {
       drawer: {

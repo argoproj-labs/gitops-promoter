@@ -27,6 +27,7 @@ import { buildRestoreActiveCommitApplyCommand, canShowRestoreCommand } from '../
 import { restoreBlockTooltip } from '@shared/utils/environments';
 import Tooltip from '../Tooltip/Tooltip';
 import { StatusIcon } from '../../StatusIcon';
+import PluginModal from './PluginModal';
 
 const CopyCommandButton: React.FC<{ command: string }> = ({ command }) => {
   const [copied, setCopied] = React.useState(false);
@@ -57,12 +58,15 @@ const CopyCommandButton: React.FC<{ command: string }> = ({ command }) => {
 
 const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
+  const [modalCheck, setModalCheck] = React.useState<string | null>(null);
   const resolvePlugin = useCommitStatusPluginResolver();
 
   return (
     <ul className="hp-drawer__checks">
       {checks.map((check) => {
-        const surface = resolvePlugin(check.kind, check.manager)?.drawer;
+        const plugin = resolvePlugin(check.kind, check.manager);
+        const surface = plugin?.drawer;
+        const ModalBody = check.manager ? plugin?.modal : undefined;
         const manager = surface ? check.manager : undefined;
         const Header = manager ? surface?.header : undefined;
         const Content = manager ? surface?.content : undefined;
@@ -126,6 +130,17 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
               ) : (
                 genericHeader
               )}
+              {ModalBody && (
+                <button
+                  type="button"
+                  className="hp-drawer__check-modal"
+                  aria-haspopup="dialog"
+                  onClick={() => setModalCheck(check.name)}
+                >
+                  More
+                  <span className="hp-sr-only"> about {check.name}</span>
+                </button>
+              )}
             </div>
             {Content && manager && (
               <div id={panelId} className="hp-drawer__check-panel" hidden={!isExpanded}>
@@ -133,6 +148,13 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
                   <Content check={check} manager={manager} />
                 </PluginErrorBoundary>
               </div>
+            )}
+            {ModalBody && check.manager && modalCheck === check.name && (
+              <PluginModal title={check.name} onClose={() => setModalCheck(null)}>
+                <PluginErrorBoundary fallback={null}>
+                  <ModalBody check={check} manager={check.manager} />
+                </PluginErrorBoundary>
+              </PluginModal>
             )}
           </li>
         );

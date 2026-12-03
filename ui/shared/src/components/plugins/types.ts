@@ -14,6 +14,7 @@ export interface PluginSurface {
 export interface CommitStatusPlugin {
   cell?: PluginSurface;
   drawer?: PluginSurface;
+  modal?: React.FC<CommitStatusContext>;
 }
 
 export interface PluginTarget {

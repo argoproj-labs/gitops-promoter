@@ -66,7 +66,7 @@ When you are done testing, re-apply your extension patch (e.g. the one from the 
 
 A commit status UI plugin replaces the generic rendering of a commit status in the Promotion Explorer. Plugins apply to statuses whose commit status manager (for example a `TimedCommitStatus` or `WebRequestCommitStatus`) the view resolves, and are selected by that manager resource.
 
-A plugin provides up to two surfaces. Each surface has a required `header` and an optional `content` component:
+A plugin provides up to two surfaces, each with a required `header` and an optional `content` component, and an optional modal:
 
 ```ts
 interface CommitStatusContext {
@@ -82,11 +82,13 @@ interface PluginSurface {
 interface CommitStatusPlugin {
   cell?: PluginSurface;
   drawer?: PluginSurface;
+  modal?: React.FC<CommitStatusContext>;
 }
 ```
 
 - `cell` renders in the history view cells. `header` replaces the check name inside the host's row, which keeps the status icon, tooltip and link. `content` is shown behind an expand toggle.
 - `drawer` renders in the details drawer. `header` replaces the whole check row and `content` is shown behind an expand toggle.
+- `modal` renders in a dialog opened from a "More" button on the check's drawer row, for content that needs more room, such as embedded dashboards or graphs. It does not need a `drawer` surface.
 
 If the selected plugin lacks a surface, that surface uses the generic rendering. If a plugin component throws, the host renders the generic content in its place.
 
