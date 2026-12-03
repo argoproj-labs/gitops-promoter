@@ -36,6 +36,7 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 | Normal     | ResolvedConflict    | A git merge conflict was resolved for a ChangeTransferPolicy.                                                    |
 | Normal     | PullRequestCreated  | A pull request was created for a ChangeTransferPolicy.                                                           |
 | Normal     | PullRequestMerged   | A pull request was merged for a ChangeTransferPolicy.                                                            |
+| Normal     | PullRequestMergeWithdrawn | A merge the ChangeTransferPolicy had asked for, and the SCM had not yet completed, was taken back: the proposed commit changed, a proposed commit status left `success`, `autoMerge` was turned off, or a restore hold started. |
 | Warning    | TooManyMatchingSha  | There is more than one CommitStatus for a given key and SHA. There must only be one CommitStatus per key/sha.    |
 | Warning    | MissingProposedHydratorMetadata | The proposed branch has hydration output but no dry SHA was found at `<activePath>/hydrator.metadata`. Check that the hydrator writes metadata under `activePath`. |
 | Warning    | PullRequestNotReady | One or more of the [PullRequest](../crd-specs.md#pullrequest) managed by this ChangeTransferPolicy is not Ready. |
