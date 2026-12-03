@@ -23,6 +23,8 @@ Status values:
 
 - **Holds**: no violation is known.
 - **Violated**: a failing spec reproduces it. See [Known violations](#known-violations).
+- **Suspected**: reading the code shows a way to break it, but no spec reproduces it yet. See
+  [Security](#security). Writing the spec turns it into Violated, or shows it holds.
 - **Not checked**: this is the intended behavior, but nobody has reviewed the code for it yet.
 
 ## Review coverage
@@ -40,15 +42,15 @@ controller whose code it depends on.
 | PromotionStrategy controller | 2026-12-03 | `77c7309` | O1, O5, O6, L6 |
 | DependentsSuccessfulCommitStatus controller | 2026-12-03 | `77c7309` | G7, O2–O4 |
 | CommitStatus controller | 2026-12-03 | `77c7309` | C1, C2 |
-| Argo CD gate controller | 2026-12-03 | `77c7309` | C3, C4, C6, C7 |
+| Argo CD gate controller | 2026-12-03 | `77c7309` | C3, C4, C6, C7, X2 |
 | Git gate controller | 2026-12-03 | `77c7309` | C3, C4, C7, C8 |
 | Timed gate controller | 2026-12-03 | `77c7309` | C3, C4, C10 |
 | Scheduled gate controller | 2026-12-03 | `77c7309` | C3, C4, C9 |
-| Web request gate controller and `internal/webrequest` | 2026-12-03 | `77c7309` | C3, C4, C5 |
+| Web request gate controller and `internal/webrequest` | 2026-12-03 | `77c7309` | C3, C4, C5, X3, X4 |
 | RestoreActiveCommit controller | 2026-12-03 | `77c7309` | R3, R6–R8 |
 | ChangeTransferPolicyHistory controller | 2026-12-03 | `77c7309` | H5, T1 |
-| Webhook receiver in `internal/webhookreceiver` | 2026-12-03 | `77c7309` | W1, W2 |
-| SCM providers in `internal/scms` | 2026-12-03, `FindOpen`, `Merge` and commit status `Set` only | `77c7309` | G5, S1, C2 |
+| Webhook receiver in `internal/webhookreceiver` | 2026-12-03 | `77c7309` | W1, W2, X5 |
+| SCM providers in `internal/scms` | 2026-12-03, `FindOpen`, `Merge` and commit status `Set` only | `77c7309` | G5, S1, C2, X1 |
 | `internal/git` | 2026-12-03, the restore functions and trailer parsing only | `77c7309` | R4, R6, R8, T1 |
 | `internal/utils` | 2026-12-03, repository and SCM provider lookups only | `77c7309` | N2 |
 
@@ -244,6 +246,91 @@ Deliveries that have no effect, so the promotion waits for the requeue:
   share an active branch match together on every push to it.
 - For Bitbucket Cloud, Bitbucket Data Center and Azure DevOps only the first ref change in a payload
   is read.
+
+## Security
+
+Who can do what to a promotion through objects or input they control. The others in a tenant's
+namespace are N1, N2 and G4. Everything below was found by reading the code. None has a spec yet, and
+none was tried against a real SCM or cluster.
+
+| ID | Invariant | Status | Where to look |
+|---|---|---|---|
+| X1 | The controller adopts and merges only pull requests whose source branch is in the GitRepository itself, never one opened from a fork. | Holds on GitHub. **Suspected** on GitLab, Bitbucket Cloud, Azure DevOps, Gitea and Forgejo. Not checked on Bitbucket Data Center. | `FindOpen` in each provider; [X1 below](#x1-a-pull-request-from-a-fork-can-be-adopted) |
+| X2 | An ArgoCDCommitStatus reads, reports and is affected only by Applications its author is allowed to see. | **Suspected** | `Reconcile` in the Argo CD gate controller; [X2 below](#x2-the-argo-cd-gate-reads-applications-in-every-namespace) |
+| X3 | The web request gate attaches an SCM credential only to a request whose host is that credential's SCM. | **Suspected** | `validateURLHostAgainstScmProvider`, `applySCMAuthentication`; [X3 below](#x3-the-scm-credential-host-check-and-the-credential-come-from-two-lookups) |
+| X4 | Nothing a gate author controls makes the controller read or wait without bound. | **Suspected** for the web request gate | `makeHTTPRequest`, `applyAuthentication`; [X4 below](#x4-web-request-gate-responses-and-token-fetches-are-not-bounded) |
+| X5 | The webhook receiver acts only on deliveries from the SCM, and a delivery cannot exhaust the controller's memory or goroutines. | **Suspected** | `postRoot`, the enqueue function in the ChangeTransferPolicy controller; [X5 below](#x5-the-webhook-receiver-accepts-any-delivery-of-any-size) |
+
+A design point that is not a bug: with `authentication.scm` on a GitRepository that uses a
+ClusterScmProvider, any tenant who can create a WebRequestCommitStatus can send requests with any
+method to the SCM host under the cluster's credential, and read the responses through
+`status.successOutput`. The host check limits where the credential goes, not what it is used for.
+
+### X1: a pull request from a fork can be adopted
+
+`FindOpen` on GitLab, Bitbucket Cloud, Azure DevOps, Gitea and Forgejo looks for an open pull request
+by source and target branch name. None of them checks that the source branch is in the repository
+itself. Anyone who can open a pull request from a fork whose branch has the same name as the proposed
+branch (`<env>-next`) can have the controller adopt it (see [How the controller treats what `FindOpen`
+says](#pullrequest-resource-and-the-scm)). GitHub checks the head repository (`isSameRepositoryHead`).
+
+What follows differs by provider:
+
+- On Bitbucket Cloud the merge has no head guard (G5), so the fork's branch is merged into the
+  environment branch, whatever it contains. That content has passed none of the gates.
+- On the others the merge requires the head to be `spec.mergeSha`. A fork can reach that only by
+  pushing the proposed commit itself, so what merges is what the gates passed. The fork owner can
+  instead push something else to hold the environment's promotions.
+
+Fix direction: on every provider, keep only pull requests whose source repository is the
+GitRepository's, as the GitHub provider does.
+
+### X2: the Argo CD gate reads Applications in every namespace
+
+The gate lists Applications by its label selector in all namespaces of every connected cluster, with
+the controller's own access. `status.applicationsSelected` then names each one it matched: cluster,
+namespace, name, health, sync status and synced revision. A tenant who can create an
+ArgoCDCommitStatus can therefore read that much about Applications in namespaces they cannot read.
+The reverse also holds: a labelled Application in another namespace is counted in the tenant's gate.
+It can hold the environment (unhealthy), or stop the gate from evaluating with a different repository
+URL, which freezes an earlier `success` ([V9](#v9-a-gate-that-cannot-evaluate-keeps-its-earlier-success)).
+
+Fix direction: limit the list to namespaces the ArgoCDCommitStatus is allowed to use, for example
+Argo CD's own `sourceNamespaces` rules or an allow list on the gate.
+
+### X3: the SCM credential host check and the credential come from two lookups
+
+With `authentication.scm`, `validateURLHostAgainstScmProvider` resolves PromotionStrategy, then
+GitRepository, then ScmProvider, and checks the request's host against that provider. Later in the
+same reconcile, `applySCMAuthentication` resolves the chain again and attaches the credential of
+whatever provider it finds then. A tenant who can edit the GitRepository can switch
+`spec.scmProviderRef` between their own ScmProvider, whose host they choose, and a ClusterScmProvider.
+If the switch lands between the two lookups, the cluster's credential is sent to the tenant's host.
+The window is short, but the tenant can retry as often as the gate reconciles.
+
+Fix direction: resolve the provider and secret once, check the host against that, and attach that
+same credential.
+
+### X4: web request gate responses and token fetches are not bounded
+
+`makeHTTPRequest` reads the whole response body into memory with no limit. The OAuth2 token fetch in
+`applyAuthentication` runs outside the request's timeout. A gate pointed at a server that sends an
+endless body, or a token endpoint that never answers, can use up the controller's memory or hold a
+reconcile worker.
+
+Fix direction: read through `io.LimitReader`, and give the token fetch the request's context.
+
+### X5: the webhook receiver accepts any delivery of any size
+
+`postRoot` checks no signature or token, and reads the whole request body (`io.ReadAll`, marked TODO
+in the code). Anyone who can reach the receiver can make the controller reconcile ChangeTransferPolicies
+(W1 limits that to reconciles), or send a body large enough to exhaust memory. The receiver runs on
+every replica, and on a replica that is not the leader nothing drains the queue it fills. After 1024
+deliveries that matched a ChangeTransferPolicy, each further handler blocks for good, so goroutines
+and connections pile up.
+
+Fix direction: verify each provider's webhook secret or signature, cap the body size, and run the
+receiver only on the leader or make the enqueue non-blocking.
 
 ## Known violations
 
