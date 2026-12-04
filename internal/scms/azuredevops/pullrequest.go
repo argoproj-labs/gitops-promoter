@@ -13,6 +13,8 @@ import (
 	"github.com/microsoft/azure-devops-go-api/azuredevops/v7/git"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -22,6 +24,17 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 )
+
+const (
+	// completionTimeout bounds how long Merge waits for Azure DevOps to complete a pull request.
+	completionTimeout      = 30 * time.Second
+	completionPollInterval = time.Second
+)
+
+// azdoPullRequestGetter is the Azure DevOps git API surface used to wait for a pull request to complete.
+type azdoPullRequestGetter interface {
+	GetPullRequestById(context.Context, git.GetPullRequestByIdArgs) (*git.GitPullRequest, error)
+}
 
 // PullRequest implements the scms.PullRequestProvider interface for Azure DevOps.
 type PullRequest struct {
@@ -254,12 +267,70 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 
 	metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationMerge, statusCode, time.Since(start), nil)
 
+	// Azure DevOps completes a pull request asynchronously, and silently drops a completion request that arrives
+	// before the merge preview is ready. Wait for the merge to land; if it does not, the error makes the controller
+	// retry and request completion again.
+	mergedSha, err := waitForCompletion(ctx, gitClient, gitRepo, prId, completionTimeout, completionPollInterval)
+	if err != nil {
+		return scms.MergeResult{}, err
+	}
+
 	logger.V(4).Info("Azure DevOps pull request merged successfully", "prId", prId)
 
-	// Azure DevOps completes a pull request asynchronously: the response to the completion request
-	// carries the pre-completion merge preview commit, which is not necessarily the commit that
-	// lands on the target branch. The controller reads the SHA later via Get-by-ID instead.
-	return scms.MergeResult{}, nil
+	return scms.MergeResult{CommitSHA: mergedSha}, nil
+}
+
+// waitForCompletion polls the pull request until Azure DevOps reports it completed, and returns the merge commit
+// that landed on the target branch.
+func waitForCompletion(ctx context.Context, gitClient azdoPullRequestGetter, gitRepo *v1alpha1.GitRepository, prID int, timeout, interval time.Duration) (string, error) {
+	var last *git.GitPullRequest
+	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
+		start := time.Now()
+		adoPR, err := gitClient.GetPullRequestById(ctx, git.GetPullRequestByIdArgs{
+			PullRequestId: &prID,
+			Project:       &gitRepo.Spec.AzureDevOps.Project,
+		})
+		statusCode := http.StatusOK
+		if err != nil {
+			statusCode = http.StatusInternalServerError
+		}
+		// A request cut off by the end of the wait is not an SCM failure.
+		if ctx.Err() == nil {
+			metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationGet, statusCode, time.Since(start), nil)
+		}
+		if err != nil {
+			return false, fmt.Errorf("failed to get pull request %d after requesting completion: %w", prID, err)
+		}
+		if adoPR == nil || adoPR.Status == nil {
+			return false, nil
+		}
+		last = adoPR
+		switch *adoPR.Status {
+		case git.PullRequestStatusValues.Completed:
+			return true, nil
+		case git.PullRequestStatusValues.Abandoned:
+			return false, fmt.Errorf("pull request %d was abandoned while waiting for it to complete", prID)
+		default:
+		}
+		if message := ptr.Deref(adoPR.MergeFailureMessage, ""); message != "" {
+			return false, fmt.Errorf("pull request %d could not be completed: %s", prID, message)
+		}
+		return false, nil
+	})
+	if err != nil {
+		if wait.Interrupted(err) && ctx.Err() == nil {
+			mergeStatus := git.PullRequestAsyncStatus("")
+			if last != nil {
+				mergeStatus = ptr.Deref(last.MergeStatus, "")
+			}
+			return "", fmt.Errorf("pull request %d was not completed within %s of the completion request (mergeStatus %q)", prID, timeout, mergeStatus)
+		}
+		return "", err //nolint:wrapcheck // errors from the condition are already wrapped
+	}
+	if last == nil || last.LastMergeCommit == nil {
+		return "", nil
+	}
+	return ptr.Deref(last.LastMergeCommit.CommitId, ""), nil
 }
 
 // FindOpen checks if a pull request is open and returns its status.
