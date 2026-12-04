@@ -10,6 +10,11 @@ import (
 )
 
 // Specs for the SCM provider invariants in INVARIANTS.md. Each one names the invariant it covers.
+
+// knownViolationLabel marks a spec that reproduces an open violation. See the constant of the same
+// name in internal/controller.
+const knownViolationLabel = "known-violation"
+
 var _ = Describe("provider invariants", func() {
 	// INVARIANTS.md S1. A miss here is not harmless: the PullRequest controller reads it as "merged or closed outside
 	// the controller", deletes the PullRequest resource, and then holds it with an error because the pull request is
@@ -39,6 +44,12 @@ var _ = Describe("provider invariants", func() {
 			Expect(res.Found).To(BeTrue(), "pull request %s is still open on the server", prObj.Status.ID)
 			Expect(res.ID).To(Equal(prObj.Status.ID))
 		},
-		allProviderEntries,
+		Entry("GitHub", scmserver.GitHub),
+		Entry("GitLab", scmserver.GitLab),
+		Entry("Azure DevOps", scmserver.AzureDevOps),
+		Entry("Bitbucket Cloud", scmserver.BitbucketCloud),
+		Entry("Gitea", Label(knownViolationLabel), scmserver.Gitea),
+		Entry("Forgejo", Label(knownViolationLabel), scmserver.Forgejo),
+		Entry("Bitbucket Data Center", scmserver.BitbucketDataCenter),
 	)
 })

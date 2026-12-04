@@ -48,8 +48,8 @@ var _ = Describe("Promoter trailer invariants", func() {
 			Expect(parsed).To(HaveKeyWithValue(constants.TrailerPullRequestID, []string{"7"}))
 		},
 		Entry("with a hyphen", "e2e-tests"),
-		Entry("with an underscore", "e2e_tests"),
-		Entry("with a dot", "e2e.tests"),
+		Entry("with an underscore", Label(knownViolationLabel), "e2e_tests"),
+		Entry("with a dot", Label(knownViolationLabel), "e2e.tests"),
 	)
 })
 
@@ -109,7 +109,7 @@ var _ = Describe("Promotion history invariants", func() {
 
 	// INVARIANTS.md H5. docs/structuring-your-repos.md recommends one active branch per environment for
 	// large monorepos, with each PromotionStrategy scoped to its own directory by activePath.
-	It("lists only its own promotions when PromotionStrategies share an active branch", func() {
+	It("lists only its own promotions when PromotionStrategies share an active branch", Label(knownViolationLabel), func() {
 		promote("apps/a", dryA, "1")
 		tip := promote("apps/b", dryB, "2")
 		mustRunGit(workDir, "push", "origin", branch, git.PromoterHistoryNotesRef)

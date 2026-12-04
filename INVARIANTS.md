@@ -12,8 +12,17 @@ Read this file before changing `internal/controller/`, `internal/git/`, `interna
 - A change that touches an invariant needs a spec that fails when the invariant is broken. Name the
   invariant ID in a comment on the spec.
 - If you find a new way to break an invariant, write the failing spec first, then set its status
-  here to Violated and add an entry under [Known violations](#known-violations).
-- When a fix lands, set the status back to Holds and delete the entry under Known violations.
+  here to Violated and add an entry under [Known violations](#known-violations). Give the spec the
+  Ginkgo label `known-violation` (`Label(knownViolationLabel)`), on the `It` or on the failing
+  `Entry` only.
+- When a fix lands, remove the label from its specs, set the status back to Holds, and delete the
+  entry under Known violations.
+
+The required test run (`make test-parallel`, the "Continuous Integration" check) leaves out specs
+labelled `known-violation`. `make test-known-violations` runs only those, and so does the "Known
+invariant violations" check, which is not required. That check fails while any violation is still
+open, and its summary lists a labelled spec that has started to pass, which means its label is due
+to come off.
 - A new invariant takes the next free ID in its section. IDs are not reused.
 - Sections are by property, not by controller. When you review another controller, add its row to
   [Review coverage](#review-coverage) and put each invariant in the section for the property it
@@ -32,7 +41,7 @@ Status values:
 Entries marked Holds rest on reading the code in the review listed here. The reviews read the code at
 `559b254` and then the changes to the same files up to `77c7309`. After the last review the suites in
 `internal/controller`, `internal/webrequest` and `test/scmserver` were run, and the only failing specs
-were the ones under [Known violations](#known-violations). An invariant is listed under each
+were the ones under [Known violations](#known-violations), each labelled `known-violation`. An invariant is listed under each
 controller whose code it depends on.
 
 | Controller or package | Reviewed | At commit | Invariants |
@@ -357,7 +366,8 @@ Specs: "does not carry a merge request over to a newer proposed commit whose gat
 Fix: [#2480](https://github.com/argoproj-labs/gitops-promoter/pull/2480) decides the PullRequest state
 on every reconcile and keeps a merge request only while a new one would still be made: every proposed
 gate `success` for the proposed commit, `autoMerge` on, and no restore hold. When it
-merges, set G1, G6, R1 and R2 back to Holds and delete this entry.
+merges, remove the `known-violation` label from the two specs, set G1, G6, R1 and R2 back to Holds,
+and delete this entry.
 
 ### V2: a CommitStatus in another namespace releases a gate
 

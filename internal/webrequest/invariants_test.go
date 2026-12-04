@@ -32,6 +32,10 @@ import (
 // Specs for the gate controller invariants in INVARIANTS.md. Each one names the invariant it covers.
 // The ones for invariants INVARIANTS.md still lists as Violated fail until that violation is fixed.
 
+// knownViolationLabel marks a spec that reproduces an open violation. See the constant of the same
+// name in internal/controller.
+const knownViolationLabel = "known-violation"
+
 // approvingExecutor answers 200 for a URL that names approvedSha and 404 for every other URL.
 type approvingExecutor struct {
 	approvedSha string
@@ -71,7 +75,7 @@ var _ = Describe("Polling mode gate invariants", func() {
 	// INVARIANTS.md C5. The success expression is the carry-forward pattern the documentation
 	// recommends for polling mode: with no response in this reconcile, keep the previous phase. The
 	// previous phase belongs to the previous commit.
-	DescribeTable("does not report success for a commit that arrives within the polling interval of the last approval",
+	DescribeTable("does not report success for a commit that arrives within the polling interval of the last approval", Label(knownViolationLabel),
 		func(ctx SpecContext, contextMode promoterv1alpha1.ContextMode) {
 			wrcs := &promoterv1alpha1.WebRequestCommitStatus{
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{

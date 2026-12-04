@@ -169,7 +169,7 @@ var _ = Describe("Argo CD gate invariants", func() {
 
 	// INVARIANTS.md C7. Here the gate stops being able to evaluate because a second Application with its
 	// label points at another repository. Deleting the last selected Application has the same effect.
-	It("does not keep reporting success for an environment it can no longer evaluate", func() {
+	It("does not keep reporting success for an environment it can no longer evaluate", Label(knownViolationLabel), func() {
 		setup("argocd-gate-unevaluable")
 		app := application(name+"-app", argocd.HealthStatusHealthy)
 		createApplication(k8sClient, app)
@@ -207,7 +207,7 @@ var _ = Describe("Argo CD gate invariants", func() {
 
 	// INVARIANTS.md C6. A cluster leaves the gate's view when its kubeconfig Secret is deleted or
 	// changed, and it is not in the view yet when the controller has just started.
-	It("does not report success for an environment while one of its clusters is not connected", func() {
+	It("does not report success for an environment while one of its clusters is not connected", Label(knownViolationLabel), func() {
 		setup("argocd-gate-partial-view")
 
 		By("selecting a healthy Application on the local cluster and a degraded one on the dev cluster")
@@ -252,7 +252,7 @@ var _ = Describe("Git gate invariants", func() {
 	// carries trailers. With the trailers missing, an expression that requires one, such as the
 	// documented "Approved-for-production" in Commit.Trailers, holds a commit that has it, and one
 	// that forbids one, such as !("Do-not-promote" in Commit.Trailers), passes a commit that has it.
-	It("gives the expression the trailers of a commit whose message is a subject and a trailer block", func() {
+	It("gives the expression the trailers of a commit whose message is a subject and a trailer block", Label(knownViolationLabel), func() {
 		const sha = "1111111111111111111111111111111111111111"
 		gcs := &promoterv1alpha1.GitCommitStatus{
 			Spec: promoterv1alpha1.GitCommitStatusSpec{Target: constants.CommitRefProposed},
@@ -273,7 +273,7 @@ var _ = Describe("Git gate invariants", func() {
 
 	// INVARIANTS.md C7. The API documentation of status.environments[].phase says a compilation failure
 	// is reported as `failure`.
-	It("does not keep reporting success once its expression no longer compiles", func() {
+	It("does not keep reporting success once its expression no longer compiles", Label(knownViolationLabel), func() {
 		const (
 			namespace  = "default"
 			key        = "git-gate-invariant"
@@ -353,7 +353,7 @@ var _ = Describe("Git gate invariants", func() {
 var _ = Describe("Scheduled gate invariants", func() {
 	// INVARIANTS.md C9. In New York the clocks go from 01:59 EST to 03:00 EDT on 2026-03-08, so 02:00
 	// does not exist that Sunday.
-	It("holds an exclusion that starts in the hour a daylight-saving change skips", func() {
+	It("holds an exclusion that starts in the hour a daylight-saving change skips", Label(knownViolationLabel), func() {
 		exclude := []promoterv1alpha1.CronWindow{{
 			Description: "Sunday maintenance",
 			Cron:        "0 2 * * 0",
@@ -377,7 +377,7 @@ var _ = Describe("Timed gate invariants", Label(fakeSCMOnlyLabel), func() {
 	// INVARIANTS.md C10. A fast-forward merge makes the hydrator's own commit the active tip, and that
 	// commit can be much older than the merge. Here a commit made two hours ago is pushed to the active
 	// branch, which leaves the branch in the same state.
-	It("does not count the time before a commit became active", func() {
+	It("does not count the time before a commit became active", Label(knownViolationLabel), func() {
 		const namespace = "default"
 		name, scmSecret, scmProvider, gitRepo, _, _, promotionStrategy := promotionStrategyResource(ctx, "timed-gate-invariant", namespace)
 		promotionStrategy.Spec.ActiveCommitStatuses = []promoterv1alpha1.CommitStatusSelector{{Key: "timer"}}

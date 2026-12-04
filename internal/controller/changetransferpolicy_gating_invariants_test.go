@@ -35,6 +35,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+// knownViolationLabel marks a spec that reproduces a violation INVARIANTS.md lists under Known
+// violations. Such a spec fails until the fix lands. `make test-parallel` leaves these specs out, and
+// `make test-known-violations` runs only them, as a CI check that is not required. When the fix lands,
+// remove the label so the spec joins the required run.
+const knownViolationLabel = "known-violation"
+
 // These specs state invariants the ChangeTransferPolicy controller is expected to hold. They were
 // written from a logic review of the controller and currently FAIL: each one reproduces a way the
 // invariant is violated.
@@ -168,7 +174,7 @@ var _ = Describe("ChangeTransferPolicy gating invariants", Label(fakeSCMOnlyLabe
 		_ = k8sClient.Delete(ctx, scmSecret)
 	})
 
-	It("does not carry a merge request over to a newer proposed commit whose gate is pending", func() {
+	It("does not carry a merge request over to a newer proposed commit whose gate is pending", Label(knownViolationLabel), func() {
 		var pr promoterv1alpha1.PullRequest
 		Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
 		Expect(pr.Spec.MergeSha).To(Equal(secondProposedSha))
@@ -177,7 +183,7 @@ var _ = Describe("ChangeTransferPolicy gating invariants", Label(fakeSCMOnlyLabe
 			firstProposedSha, secondProposedSha)
 	})
 
-	It("does not promote a proposed commit whose gate reports failure", func() {
+	It("does not promote a proposed commit whose gate reports failure", Label(knownViolationLabel), func() {
 		By("Reporting the gate as failed for the second commit")
 		Eventually(func(g Gomega) {
 			var cs promoterv1alpha1.CommitStatus
@@ -220,7 +226,7 @@ var _ = Describe("ChangeTransferPolicy gating invariants", Label(fakeSCMOnlyLabe
 var _ = Describe("ChangeTransferPolicy gating across namespaces", Label(fakeSCMOnlyLabel), func() {
 	const gateKey = "compliance-gate"
 
-	It("is not promoted by a CommitStatus that only another namespace reports", func() {
+	It("is not promoted by a CommitStatus that only another namespace reports", Label(knownViolationLabel), func() {
 		name, scmSecret, scmProvider, gitRepo, _, changeTransferPolicy := changeTransferPolicyResources(ctx, "ctp-cross-ns-gate", "default")
 		ctpKey := types.NamespacedName{Name: name, Namespace: "default"}
 
@@ -289,7 +295,7 @@ var _ = Describe("ChangeTransferPolicy gating across namespaces", Label(fakeSCMO
 var _ = Describe("ChangeTransferPolicy status invariants", Label(fakeSCMOnlyLabel), func() {
 	const healthKey = "health-gate"
 
-	It("does not report the previous active commit's gate phases for a new active commit when the reconcile fails", func() {
+	It("does not report the previous active commit's gate phases for a new active commit when the reconcile fails", Label(knownViolationLabel), func() {
 		name, scmSecret, scmProvider, gitRepo, commitStatus, changeTransferPolicy := changeTransferPolicyResources(ctx, "ctp-status-invariant", "default")
 		ctpKey := types.NamespacedName{Name: name, Namespace: "default"}
 
@@ -379,23 +385,23 @@ var _ = Describe("ChangeTransferPolicy status invariants", Label(fakeSCMOnlyLabe
 
 // INVARIANTS.md L6 (unique derived names) and T2 (no user-controlled value adds a trailer line).
 var _ = Describe("ChangeTransferPolicy derived names and validation", func() {
-	It("gives two PromotionStrategy/branch pairs two ChangeTransferPolicy names", func() {
+	It("gives two PromotionStrategy/branch pairs two ChangeTransferPolicy names", Label(knownViolationLabel), func() {
 		Expect(utils.ChangeTransferPolicyNameForEnvironment("payments", "api-prod")).
 			NotTo(Equal(utils.ChangeTransferPolicyNameForEnvironment("payments-api", "prod")))
 	})
 
-	It("gives two branches of one PromotionStrategy two ChangeTransferPolicy names", func() {
+	It("gives two branches of one PromotionStrategy two ChangeTransferPolicy names", Label(knownViolationLabel), func() {
 		Expect(utils.ChangeTransferPolicyNameForEnvironment("payments", "env/prod")).
 			NotTo(Equal(utils.ChangeTransferPolicyNameForEnvironment("payments", "env-prod")))
 	})
 
-	It("gives two repositories two PullRequest names", func() {
+	It("gives two repositories two PullRequest names", Label(knownViolationLabel), func() {
 		first := utils.KubeSafeUniqueName(utils.GetPullRequestName("acme", "web-config", testBranchProductionNext, testBranchProduction))
 		second := utils.KubeSafeUniqueName(utils.GetPullRequestName("acme-web", "config", testBranchProductionNext, testBranchProduction))
 		Expect(first).NotTo(Equal(second))
 	})
 
-	It("rejects a commit status key that is not a plain label-style key", func() {
+	It("rejects a commit status key that is not a plain label-style key", Label(knownViolationLabel), func() {
 		ctp := &promoterv1alpha1.ChangeTransferPolicy{}
 		ctp.Name = "ctp-key-validation-" + strings.ToLower(randomString(8))
 		ctp.Namespace = "default"
