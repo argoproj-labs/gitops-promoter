@@ -40,8 +40,8 @@ Status values:
 
 Entries marked Holds rest on reading the code in the review listed here. The reviews read the code at
 `559b254` and then the changes to the same files up to `77c7309`. After the last review the suites in
-`internal/controller`, `internal/webrequest` and `test/scmserver` were run, and the only failing specs
-were the ones under [Known violations](#known-violations), each labelled `known-violation`. An invariant is listed under each
+`internal/controller`, `internal/git`, `internal/webrequest` and `test/scmserver` were run, and the only
+failing specs were the ones under [Known violations](#known-violations), each labelled `known-violation`. An invariant is listed under each
 controller whose code it depends on.
 
 | Controller or package | Reviewed | At commit | Invariants |
@@ -51,7 +51,7 @@ controller whose code it depends on.
 | PromotionStrategy controller | 2026-12-03 | `77c7309` | O1, O5, O6, L6, A1 |
 | DependentsSuccessfulCommitStatus controller | 2026-12-03 | `77c7309` | G7, O2–O4 |
 | CommitStatus controller | 2026-12-03 | `77c7309` | C1, C2 |
-| Argo CD gate controller | 2026-12-03 | `77c7309` | C3, C4, C6, C7, X2 |
+| Argo CD gate controller | 2026-12-03 | `77c7309` | C3, C4, C6, C7, F2, X2 |
 | Git gate controller | 2026-12-03 | `77c7309` | C3, C4, C7, C8 |
 | Timed gate controller | 2026-12-03 | `77c7309` | C3, C4, C10, A2 |
 | Scheduled gate controller | 2026-12-03 | `77c7309` | C3, C4, C9 |
@@ -60,9 +60,10 @@ controller whose code it depends on.
 | ChangeTransferPolicyHistory controller | 2026-12-03 | `77c7309` | H5, T1 |
 | Webhook receiver in `internal/webhookreceiver` | 2026-12-03 | `77c7309` | W1, W2, X5 |
 | SCM providers in `internal/scms` | 2026-12-03, `FindOpen`, `Merge` and commit status `Set` only | `77c7309` | G5, S1, C2, X1 |
-| `internal/git` | 2026-12-03, the restore functions and trailer parsing only. 2026-12-04, every function that takes an `activePath` | `77c7309` | R4, R6, R8–R10, T1, A1, A3, A5 |
+| `internal/git` | 2026-12-03, the restore functions and trailer parsing only. 2026-12-04, every function that takes an `activePath`, then the whole package | `77c7309` | R4, R6, R8–R10, T1, A1, A3, A5, F1–F9 |
 | `internal/utils` | 2026-12-03, repository and SCM provider lookups only | `77c7309` | N2 |
 | `activePath` (shared active branches), wherever the code above uses it | 2026-12-04 | `77c7309` | A1–A5, R9, R10, and L6, H1, H5 and R8 again |
+| Git access: every call into `internal/git` from the controllers above | 2026-12-04 | `77c7309` | F1–F9, X6, X7, and R8 again |
 
 ## Terms
 
@@ -106,6 +107,10 @@ Two limits that O2 does not cover:
   reconcile, a `success` already reported for a proposed commit stays in place, even if an upstream
   environment turns unhealthy.
 - An environment with no `activeCommitStatuses` counts as healthy as soon as the commit is active.
+- "Has hydrated the dry SHA" is read from the hydrator's note on the proposed commit when there is
+  one, and that note also names the dry SHA the gate checks the upstreams for. Whoever can push
+  `refs/notes/hydrator.metadata` can therefore release the gate. See
+  [X6](#x6-the-notes-refs-decide-gates-and-branch-protection-does-not-cover-them).
 
 ## Commit statuses and built-in gates
 
@@ -289,6 +294,50 @@ Limits on a shared active branch. All of these come from reading the code. None 
 - Webhooks for pushes to a shared active branch wake no ChangeTransferPolicy. See
   [Webhooks](#webhooks).
 
+## Git access
+
+How the controllers reach git. Each ChangeTransferPolicy, each ChangeTransferPolicyHistory and each
+RestoreActiveCommit has its own bare clone in the controller's temporary directory. A clone holds
+commits and trees only. File contents and note texts are downloaded when something reads them. A
+reconcile asks the remote once for the tips of its branches and of the two notes refs
+(`SnapshotRemoteRefs`), fetches only what moved, and reads everything else from the clone. Writes are
+commits built in the clone and pushed: conflict resolution to the proposed branch, a restore to the
+active branch, and promotion-history notes. The Argo CD gate has no clone and only asks the remote
+for branch tips.
+
+| ID | Invariant | Status | Where to look |
+|---|---|---|---|
+| F1 | A clone is used by the reconciles of one object and by nothing else, so two git commands never run in one clone at the same time. | Holds | The clone key is the repository URL and an identity (`cloneKey`): `<namespace>/<name>` for a ChangeTransferPolicy and for its history, whose name ends in `-history`, and `<namespace>/<name>-revert` for a RestoreActiveCommit. One object is reconciled by one worker at a time. Specs "keeps each CTP's clone healthy under concurrent merges" and "does not produce mixed-version reads while the remote advances" |
+| F2 | A branch is read by its exact name. No other branch, tag or ref changes the answer or makes the read fail. | **Violated** | [V19](#v19-a-branch-name-that-ends-with-an-environment-branch-name-stops-the-argo-cd-gate), [V20](#v20-a-tag-named-originbranch-is-read-instead-of-the-branch) |
+| F3 | A branch tip that a reconcile acts on was read from the remote during that reconcile, and its commit is in the clone. A tip from status or from an earlier reconcile only decides whether to fetch. | Holds, apart from F2 | `SnapshotRemoteRefs`, `GetBranchSha`; specs "skips the fetch only when the clone's origin ref already matches the live remote tip" and "uses the SnapshotRemoteRefs snapshot instead of probing, and fetches when the snapshot shows a newer tip" |
+| F4 | A push never removes a commit or a note the controller did not read. Conflict resolution and note writes are plain pushes of a commit built on the fetched tip. A restore is leased on the tip it read (R8). Nothing is pushed with an unconditional force. | Holds | `MergeWithOursStrategy`, `MergeWithOursStrategyForPath`, `SetHistoryNote`, `pushCommitWithLease`; specs "leaves a proposed branch that moved after it was read", "leaves an active branch that was rewound after it was read" and "writes from a clone with a stale notes ref without losing the other clone's note" |
+| F5 | A read that fails is an error. A commit, a `hydrator.metadata` file or a note that could not be fetched is never reported as absent. | Holds | `GetShaMetadataFromFile`, `GetHistoryNote`, `GetHydratorNote`; specs "reports hydrator metadata it could not download as an error", "reports a promotion-history note it could not download as an error" and "GetShaMetadataFromFile returns an error for an unknown commit sha" |
+| F6 | A value from the API reaches git as one argument or one request line. It is never read as an option, as a second request, or as a revision other than the one named. | **Violated** for an `activePath` with a line break | Branches (the CRD refuses a leading `-`, `:` and `..`), commit SHAs (CRD pattern, and `fullObjectID` before a batch; spec "keeps an option-like revision out of the batch and still resolves the others") and the remote URL (spec "stores a remote URL without letting it change other config") hold. `activePath`: [V21](#v21-a-line-break-in-activepath-makes-a-metadata-read-answer-for-another-object) |
+| F7 | A git command returns when its context ends, and a reconcile's git commands have a deadline. A remote that stops answering cannot hold a reconcile worker. | **Violated** | [V22](#v22-a-git-command-outlives-its-context-and-nothing-gives-it-a-deadline) |
+| F8 | What is kept for the whole process cannot go stale: where each clone is, and conflict results keyed by repository URL and the two commit SHAs. Everything else read from git is kept for one reconcile. | Holds | `gitpaths`, `conflictCache`, and the maps on `EnvironmentOperations`, which each reconcile builds anew. [#2486](https://github.com/argoproj-labs/gitops-promoter/pull/2486) adds one more of the first kind, keyed by repository URL, commit and path. |
+| F9 | Credentials reach git only through the environment of the git process. They are not in the command line, the remote URL, the clone's config, a log line, an error, an event or status. | Holds | `gitChildEnv`, `gitHTTPHeaderEnv`, `GetGitHttpsRepoUrl` in each provider; specs "includes auth vars and PATH and omits unset proxy keys" and "sets a URL-scoped extraHeader through env-based git config" |
+
+Limits. All of these come from reading the code. None was run.
+
+- F1 rests on names. A generated ChangeTransferPolicy name ends in a hash of hex digits, so none ends
+  in `-history` or `-revert`. A ChangeTransferPolicy created by hand with such a name can share a
+  clone with another one's history, or with a RestoreActiveCommit, which deletes its clone when its
+  reconcile ends.
+- A clone is made once and never repaired (`CloneRepo` returns the registered path). If its directory
+  is damaged or removed, that object's reconciles fail until the controller restarts.
+- F5 rests on git: it must fail when it cannot download an object the remote is known to have. git
+  2.43 does. The image installs the git of its Debian base, which is newer. Three cases are read as
+  absent on purpose: a path that is not in a commit that exists, a note that is not valid JSON, and a
+  batched read (`LoadCommits`, `LoadHistoryNotes`) that fails, after which each item is read on its own.
+- A note is replaced whole (`SetHistoryNote`). A writer that read a commit's note before another
+  writer changed it writes its older copy back. Today two writers share a commit only when two
+  RestoreActiveCommits were adopted from one restore made by hand.
+- The askpass helper (`hack/git/promoter_askpass.sh`) answers every credential prompt with the same
+  token, whichever host asks. git follows a redirect on the first request of a fetch or push, so the
+  SCM host decides where the token can go.
+- Disk and memory are not bounded. See
+  [X7](#x7-clones-and-objects-read-from-git-are-not-bounded).
+
 ## Tenancy
 
 | ID | Invariant | Status | Where to look |
@@ -328,6 +377,8 @@ none was tried against a real SCM or cluster.
 | X3 | The web request gate attaches an SCM credential only to a request whose host is that credential's SCM. | **Suspected** | `validateURLHostAgainstScmProvider`, `applySCMAuthentication`; [X3 below](#x3-the-scm-credential-host-check-and-the-credential-come-from-two-lookups) |
 | X4 | Nothing a gate author controls makes the controller read or wait without bound. | **Suspected** for the web request gate | `makeHTTPRequest`, `applyAuthentication`; [X4 below](#x4-web-request-gate-responses-and-token-fetches-are-not-bounded) |
 | X5 | The webhook receiver acts only on deliveries from the SCM, and a delivery cannot exhaust the controller's memory or goroutines. | **Suspected** | `postRoot`, the enqueue function in the ChangeTransferPolicy controller; [X5 below](#x5-the-webhook-receiver-accepts-any-delivery-of-any-size) |
+| X6 | A gate is decided only by refs that the SCM's branch protection can cover. | **Suspected** | `setCommitMetadata`, `getEffectiveHydratedDrySha`, `RestoreBlockState`; [X6 below](#x6-the-notes-refs-decide-gates-and-branch-protection-does-not-cover-them) |
+| X7 | Nothing a tenant or a pusher controls makes the controller's clones or its reads from git grow without bound. | **Suspected** | `CloneRepo`, `RemoveClone`, `fetchBlobs`; [X7 below](#x7-clones-and-objects-read-from-git-are-not-bounded). A remote that stops answering is [V22](#v22-a-git-command-outlives-its-context-and-nothing-gives-it-a-deadline). |
 
 A design point that is not a bug: with `authentication.scm` on a GitRepository that uses a
 ClusterScmProvider, any tenant who can create a WebRequestCommitStatus can send requests with any
@@ -400,12 +451,59 @@ and connections pile up.
 Fix direction: verify each provider's webhook secret or signature, cap the body size, and run the
 receiver only on the leader or make the enqueue non-blocking.
 
+### X6: the notes refs decide gates, and branch protection does not cover them
+
+The controllers read two notes refs and trust them as much as the environment branches:
+
+- `refs/notes/hydrator.metadata`. The note on a proposed commit says which dry SHA that environment is
+  hydrated for, and it is preferred over the commit's own `hydrator.metadata` (`setCommitMetadata`,
+  `getEffectiveHydratedDrySha`). The ordering gate uses it twice: as the dry SHA it checks the
+  upstreams for, and as each upstream's "hydrated for" (O2).
+- `refs/notes/promoter.history`. A note with `Promoter-restore-unblocked-at` lifts a restore's hold
+  (R4), and the notes are the record history is built from. The limits under
+  [Hydrator metadata and history](#hydrator-metadata-and-history) already say so.
+
+Branch protection and rulesets on the SCM cover branches and tags. Whoever has write access to the
+repository can usually push `refs/notes/*`, including people who cannot push to an environment branch
+or its `-next` branch.
+
+What a writer of the hydrator notes can do: take a dry SHA that the downstream environment has
+proposed and its upstream has not promoted. Put a note on both proposed tips that names the dry SHA
+the upstream runs now. The gate then checks the upstream for that older dry SHA, finds it active and
+healthy, and reports `success` for the downstream's proposed commit, which carries the new change.
+The downstream merges ahead of its upstream. The gate's answer was checked by calling
+`evaluateUpstreams` with those statuses: pending with the hydrator's own notes, not pending with the
+rewritten ones. Pushing such notes past an SCM's permissions was not tried, and that check was not
+kept as a spec.
+
+Fix direction: none that is small. The note and `hydrator.metadata` disagree on purpose when a new dry
+commit changes nothing for an environment, and the controller cannot tell a newer dry SHA from an
+older one without the dry branch. Short of a redesign, document that the notes refs need the same
+protection as the environment branches, where the SCM offers it.
+
+### X7: clones and objects read from git are not bounded
+
+Two things grow with input a tenant or a pusher controls:
+
+- Clones. Only the RestoreActiveCommit controller removes its clone. The clone of a
+  ChangeTransferPolicy and the clone of its history stay on disk after the objects are deleted, until
+  the controller stops (`cmd/main.go` removes them on shutdown). Each holds the full commit and tree
+  history of its branches. A tenant who creates and deletes PromotionStrategies under new names
+  leaves two clones per environment each time.
+- Reads. `hydrator.metadata`, commit messages and notes are read whole into memory
+  (`runCmdWithEnvAndStdin` buffers all of a command's output). Whoever can push to a proposed branch
+  can commit a `hydrator.metadata` of any size, and the next reconcile downloads and buffers it.
+
+Fix direction: remove the clones when the ChangeTransferPolicy is deleted, and refuse a
+`hydrator.metadata` or a note above a size limit (`git cat-file --batch-check` gives the size before
+the content is read).
+
 ## Known violations
 
 Each one has a failing spec. The specs for V1, V2, V3, V4 and V6 are in
 `internal/controller/changetransferpolicy_gating_invariants_test.go`, and the spec for V5 is in
 `test/scmserver/invariants_test.go`. From V7 on, each entry names its file. V15 to V18 are about
-[shared active branches](#shared-active-branches).
+[shared active branches](#shared-active-branches), and V19 to V22 about [git access](#git-access).
 
 ### V1: a merge request carries over to newer commits
 
@@ -778,3 +876,107 @@ Spec: "keeps one PromotionStrategy's Timed gate running while the other one prom
 Fix direction: the same as [V12](#v12-the-timed-gate-counts-from-the-commit-date), counted for the
 PromotionStrategy and not for the branch: record when this PromotionStrategy's active dry SHA last
 changed and count from that.
+
+### V19: a branch name that ends with an environment branch name stops the Argo CD gate
+
+F2. `LsRemote` passes the branch names to `git ls-remote --heads <url>` as patterns, and git matches a
+pattern against the end of each ref name. `environment/development` therefore also selects
+`refs/heads/team/environment/development`. `LsRemote` expects one line per branch it asked for. With
+an extra line it fails with `missing branches: []`, for every branch in the call.
+
+The Argo CD gate resolves all the environment branches of an ArgoCDCommitStatus in one call
+(`getHeadShasForBranches`). While such a branch exists, the gate's reconcile fails before it writes
+any CommitStatus, for every environment. Phases it reported earlier stay
+([V9](#v9-a-gate-that-cannot-evaluate-keeps-its-earlier-success)). A new active commit gets no
+report, so every promotion that waits on the gate waits until the branch is deleted. Anyone who can
+push a branch of any name can cause this, and so can an ordinary name: with an environment branch
+`production`, a branch `hotfix/production` is enough. The gate's side was read, not run. The spec
+calls `LsRemote`.
+
+`GetBranchSha` uses `LsRemote` only to decide whether to fetch, and fetches when it fails.
+`SnapshotRemoteRefs` asks for full ref names and keeps exact matches, so it is not affected.
+
+Spec: "finds a branch when another branch's name ends with it", in
+`internal/git/access_invariants_test.go`.
+
+Fix direction: ask for `refs/heads/<branch>` and keep the exact matches only, as `lsRemoteRefs` does.
+
+### V20: a tag named `origin/<branch>` is read instead of the branch
+
+F2. `FetchBranch` fetches a branch into `refs/remotes/origin/<branch>` without `--no-tags`, so git
+also fetches every tag that points into that branch's history. The code then names the branch
+`origin/<branch>`, and git reads that name as the tag `refs/tags/origin/<branch>` before it reads the
+fetched branch.
+
+In the spec, a tag `origin/environment/development` points at the branch's first commit. After the
+branch moves, `GetBranchSha` returns the tag's commit as the tip. The other reads by that name were
+read, not run:
+
+- The ChangeTransferPolicy reports the tag's commit as its active or proposed commit in each
+  reconcile that fetches. The next reconcile skips the fetch and returns the real tip (F3).
+- History is listed from the tag's commit every time (`calculateHistory` walks `origin/<active>`).
+- A restore reads the tag's commit as the active tip. It refuses a target newer than the tag as not
+  in the branch's history. For an older target its lease names a commit the branch is not at. No
+  restore succeeds while the tag exists.
+- With such a tag for the proposed branch, conflict resolution builds on the tag's commit, and the
+  push is rejected.
+
+Anyone who can push a tag can cause it. Tags are protected separately from branches.
+
+Spec: "reads a branch, not a tag named origin/\<branch>", in `internal/git/access_invariants_test.go`.
+It uses a lightweight tag.
+
+Fix direction: fetch with `--no-tags`, and name the branch `refs/remotes/origin/<branch>` wherever
+`origin/<branch>` is used now (`GetBranchSha`, `HasConflict`, both conflict resolutions,
+`restoreTree`, `calculateHistory`).
+
+### V21: a line break in activePath makes a metadata read answer for another object
+
+F6. `spec.activePath` only has to be non-empty. `LoadCommitAndMetadataBlobs` writes one request per
+commit, `<sha>:<activePath>/hydrator.metadata`, on its own line to `git cat-file --batch`, and
+`parseCatFileBatch` pairs answers with requests by position. With a line break in the path each
+request is two lines, and the answer to the second line of the first request is recorded for the
+second request.
+
+The ChangeTransferPolicy controller makes this call on every reconcile, for the active and the
+proposed commit. In the spec the path is `apps/one/hydrator.metadata`, a line break, then
+`<active commit>:apps/two`. The proposed commit is then reported with the dry SHA of `apps/two` on the
+active commit. Any commit in the clone and any directory can be named that way.
+
+This gives nobody access they lack: whoever sets `activePath` already chooses the repository, the
+branches and the directory, and it is their own promotion that reads the wrong dry SHA. It is listed
+because a request is built from a value nothing validates, which is also the cause of
+[V17](#v17-an-activepath-with-a-trailing-slash-promotes-but-cannot-resolve-a-conflict-or-restore).
+
+Spec: "reads the commit it was asked about when activePath has a line break", in
+`internal/git/access_invariants_test.go`.
+
+Fix direction: validate `activePath` in the CRD as a clean relative path without control characters.
+That also fixes V17 and the `.` and `..` limit under
+[Shared active branches](#shared-active-branches).
+
+### V22: a git command outlives its context, and nothing gives it a deadline
+
+F7. There are two parts.
+
+No deadline. A reconcile's context has none (controller-runtime's `ReconciliationTimeout` is not
+set), no call into `internal/git` adds one, and git is given no low-speed limit. A remote that
+accepts the connection and then stops answering holds the git command, and with it the reconcile
+worker. The object is not reconciled again while that reconcile runs. This part was read.
+
+No stop. `runCmdWithEnvAndStdin` starts git with `exec.CommandContext` and collects its output
+through pipes. When the context ends, Go kills the git process. For a remote command git has started
+a helper (`git-remote-https`) that holds the connection and the same pipes, and the call waits for
+the pipes to close. It returns when the remote hangs up. In the spec the context ends after 2
+seconds, the remote never answers, and `LsRemote` has not returned 13 seconds later. So a deadline
+alone would not free the worker, and a reconcile stuck this way does not end on shutdown either.
+
+The ScmProvider names the host. A tenant with their own ScmProvider can point it at a server that
+stalls. Each of their ChangeTransferPolicies then holds one of the workers every tenant shares.
+
+Spec: "stops when its context ends while the remote does not answer", in
+`internal/git/access_invariants_test.go`.
+
+Fix direction: set `cmd.WaitDelay`, or kill git's process group, so the call returns once the context
+ends. Then give each reconcile, or each remote command, a deadline, and set git's
+`http.lowSpeedLimit` and `http.lowSpeedTime`.
