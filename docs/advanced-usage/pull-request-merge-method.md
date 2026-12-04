@@ -1,8 +1,12 @@
 # Pull Request Merge Method
 
-By default, GitOps Promoter merges promotion pull requests without squashing them. To land each promotion as a
-single **squash commit** on the environment branch, set `spec.pullRequest.merge.method` to `squash` on the
-PromotionStrategy.
+GitOps Promoter can merge promotion pull requests with a merge commit (`merge`) or as a single **squash commit**
+(`squash`). Set `spec.pullRequest.merge.method` on the PromotionStrategy to choose; `merge` is the default when you set
+`merge` without a method.
+
+If you leave out `spec.pullRequest.merge` entirely, GitOps Promoter keeps its existing behavior: it does not squash,
+except on Bitbucket Cloud, where it uses the repository's default merge strategy, which may be squash. Set
+`method: merge` to request a merge commit on Bitbucket Cloud too.
 
 ## Configure on PromotionStrategy
 
