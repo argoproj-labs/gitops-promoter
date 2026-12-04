@@ -634,52 +634,37 @@ func (g *EnvironmentOperations) GetShaMetadataFromGit(ctx context.Context, sha s
 }
 
 // LsRemote returns a map of branch names to SHAs for the given branches using git ls-remote.
+// Every requested branch must exist on the remote, or LsRemote returns an error naming the missing ones.
+//
+// Each branch is asked for by its full ref name and only exact matches are kept. ls-remote matches a
+// pattern against the tail of each ref name, so a bare branch name would also select every branch
+// whose name ends with it (environment/production would select team/environment/production).
 //
 // LsRemote is concurrency-safe: it queries the remote directly and uses no on-disk clone or other shared state.
 func LsRemote(ctx context.Context, gap scms.GitOperationsProvider, gitRepo *v1alpha1.GitRepository, branches ...string) (map[string]string, error) {
 	logger := log.FromContext(ctx)
 
-	start := time.Now()
-	args := make([]string, 0, 3+len(branches))
-	args = append(args, "ls-remote", "--heads", gap.GetGitHttpsRepoUrl(*gitRepo))
-	args = append(args, branches...)
-	stdout, stderr, err := runCmd(ctx, gap, "", args...)
-	metrics.RecordGitOperation(gitRepo, metrics.GitOperationLsRemote, metrics.GitOperationResultFromError(err), time.Since(start))
+	refs := make([]string, len(branches))
+	for i, branch := range branches {
+		refs[i] = branchRef(branch)
+	}
+	remoteRefs, err := lsRemoteRefs(ctx, gap, gitRepo, refs...)
 	if err != nil {
-		logger.Error(err, "could not git ls-remote", "gitError", stderr)
 		return nil, err
 	}
-	stdout = strings.TrimSpace(stdout)
-	lines := strings.Split(stdout, "\n")
-	if len(lines) != len(branches) {
-		// Determine which branches are missing
-		foundBranches := make(map[string]bool)
-		for _, line := range lines {
-			if line == "" {
-				continue
-			}
-			_, ref, found := strings.Cut(line, "\t")
-			if found {
-				branch := strings.TrimPrefix(ref, "refs/heads/")
-				foundBranches[branch] = true
-			}
-		}
-		missingBranches := make([]string, 0)
-		for _, branch := range branches {
-			if !foundBranches[branch] {
-				missingBranches = append(missingBranches, branch)
-			}
-		}
-		return nil, fmt.Errorf("missing branches: [%s] (these branches may not exist yet - check your PromotionStrategy to verify the environment branches have been created)", strings.Join(missingBranches, ", "))
-	}
+
 	shas := make(map[string]string, len(branches))
-	for i := range lines {
-		sha, ref, found := strings.Cut(lines[i], "\t")
-		if !found {
-			return nil, fmt.Errorf("could not parse line %q from ls-remote output", lines[i])
+	missingBranches := make([]string, 0)
+	for _, branch := range branches {
+		sha := remoteRefs[branchRef(branch)]
+		if sha == "" {
+			missingBranches = append(missingBranches, branch)
+			continue
 		}
-		branch := strings.TrimPrefix(ref, "refs/heads/")
 		shas[branch] = sha
+	}
+	if len(missingBranches) > 0 {
+		return nil, fmt.Errorf("missing branches: [%s] (these branches may not exist yet - check your PromotionStrategy to verify the environment branches have been created)", strings.Join(missingBranches, ", "))
 	}
 
 	logger.Info("ls-remote called", "repoUrl", gap.GetGitHttpsRepoUrl(*gitRepo), "branches", branches, "shas", shas)

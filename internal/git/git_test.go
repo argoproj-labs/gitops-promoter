@@ -591,6 +591,61 @@ var _ = Describe("LsRemote", func() {
 			Expect(err.Error()).To(ContainSubstring("environment/staging"))
 		})
 	})
+
+	// ls-remote matches a pattern against the tail of each ref name, so a bare branch name also
+	// selects every branch whose name ends with it.
+	Context("When another branch's name ends with a requested branch", func() {
+		repo := &v1alpha1.GitRepository{
+			Spec: v1alpha1.GitRepositorySpec{
+				GitHub:         &v1alpha1.GitHubRepo{Owner: "test-owner", Name: "testrepo"},
+				ScmProviderRef: v1alpha1.ScmProviderObjectReference{Kind: "ScmProvider", Name: "testprovider"},
+			},
+			Name:      "testrepo",
+			Namespace: "default",
+		}
+
+		pushBranch := func(branch, file string) string {
+			GinkgoHelper()
+			_, err := runGitCmd(workDir, "checkout", "-b", branch)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(filepath.Join(workDir, file), []byte(branch), 0o644)).To(Succeed())
+			_, err = runGitCmd(workDir, "add", file)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = runGitCmd(workDir, "commit", "-m", "Commit on "+branch)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = runGitCmd(workDir, "push", "origin", branch)
+			Expect(err).NotTo(HaveOccurred())
+			sha, err := runGitCmd(workDir, "rev-parse", "HEAD")
+			Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(sha)
+		}
+
+		It("finds a branch when another branch's name ends with it", func() {
+			devSha := pushBranch("environment/development", "dev.txt")
+			teamSha := pushBranch("team/environment/development", "team.txt")
+			Expect(teamSha).NotTo(Equal(devSha))
+			gap := &fakeGitProvider{tempDirPath: tempRepoDir}
+
+			shas, err := git.LsRemote(context.Background(), gap, repo, "environment/development")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(shas).To(Equal(map[string]string{"environment/development": devSha}))
+
+			shas, err = git.LsRemote(context.Background(), gap, repo, "team/environment/development", "environment/development")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(shas).To(Equal(map[string]string{
+				"environment/development":      devSha,
+				"team/environment/development": teamSha,
+			}))
+		})
+
+		It("reports a branch as missing when only a longer branch name ends with it", func() {
+			pushBranch("team/environment/prod", "team.txt")
+			gap := &fakeGitProvider{tempDirPath: tempRepoDir}
+
+			_, err := git.LsRemote(context.Background(), gap, repo, "environment/prod")
+			Expect(err).To(MatchError(ContainSubstring("missing branches: [environment/prod]")))
+		})
+	})
 })
 
 var _ = Describe("HasConflict", func() {
