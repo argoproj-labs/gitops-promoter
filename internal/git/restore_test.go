@@ -673,6 +673,20 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		Expect(state(resolved, appTwo)).To(Equal(git.RestoreBlock{}))
 	})
 
+	It("keeps the restore in force under a merge that only carries its path over from a parent", func() {
+		// Both branches start after the restore. The proposed side changes appOne, and the
+		// resolution [proposed, active] keeps the active side's appOne, which is still the restore's.
+		mustGit(workDir, "checkout", "-q", "-b", "next", restored.ActiveSha)
+		proposed := commitApp(appOne, dryOneV3)
+		mustGit(workDir, "checkout", "-q", branch)
+		active := commitApp(appTwo, dryTwoV3)
+		tree := strings.TrimSpace(mustGit(workDir, "write-tree"))
+		resolved := strings.TrimSpace(mustGit(workDir, "commit-tree", tree, "-p", proposed, "-p", active, "-m", "Resolve conflicts for "+appTwo))
+		pushTip(resolved)
+
+		Expect(state(resolved, appOne)).To(Equal(inForce()))
+	})
+
 	It("ends the restore when a later commit changes its path", func() {
 		later := commitApp(appTwo, dryTwoV3)
 		own := commitApp(appOne, dryOneV3)

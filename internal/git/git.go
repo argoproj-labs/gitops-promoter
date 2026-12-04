@@ -1650,6 +1650,7 @@ type RestoreResult struct {
 //	git rev-list -n 1 <activeTip> -- ':(literal)<activePath>'                  # R, with activePath only; cached per commit and path
 //	git rev-list --full-history --ancestry-path <R>..<activeTip> -- ':(literal)<activePath>' # later R hidden by a merge
 //	git ls-tree <activeTip|candidate> -- ':(literal)<activePath>'             # only when that list is non-empty
+//	git ls-tree <parent> -- ':(literal)<activePath>'                          # per parent of a matching merge candidate
 //	# activeTip's history note comes from the prefetch above (no notes show)
 //	git notes --ref=refs/notes/promoter.history show <R>                       # only when R is not activeTip
 //	git log --no-walk=unsorted --stdin -z --pretty=format:... <<< <R>          # fallback: message, only when that note is absent
@@ -1987,7 +1988,8 @@ func (g *EnvironmentOperations) RestoreStateCommit(ctx context.Context, sha, act
 }
 
 // laterPathCommit returns the most recent commit that changed pathspec, descends from commit, is an
-// ancestor of sha, and has sha's content at pathspec. It returns commit when there is none.
+// ancestor of sha, and has sha's content at pathspec. A merge that took that content from one of its
+// parents is skipped. It returns commit when there is none.
 func (g *EnvironmentOperations) laterPathCommit(ctx context.Context, commit, sha, pathspec string) (string, error) {
 	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "--full-history", "--ancestry-path", commit+".."+sha, "--", pathspec)
 	if err != nil {
@@ -2006,11 +2008,41 @@ func (g *EnvironmentOperations) laterPathCommit(ctx context.Context, commit, sha
 		if err != nil {
 			return "", err
 		}
-		if got == want {
+		if got != want {
+			continue
+		}
+		inherited, err := g.inheritsPathEntry(ctx, candidate, pathspec, got)
+		if err != nil {
+			return "", err
+		}
+		if !inherited {
 			return candidate, nil
 		}
 	}
 	return commit, nil
+}
+
+// inheritsPathEntry reports whether sha is a merge whose entry at pathspec equals one of its
+// parents'. --full-history lists such a merge when it differs from another parent, but the content
+// was set by an earlier commit, so the merge cannot be the restore in force.
+func (g *EnvironmentOperations) inheritsPathEntry(ctx context.Context, sha, pathspec, entry string) (bool, error) {
+	parents, err := g.GetCommitParents(ctx, sha)
+	if err != nil {
+		return false, err
+	}
+	if len(parents) < 2 {
+		return false, nil
+	}
+	for _, parent := range parents {
+		parentEntry, err := g.pathEntry(ctx, parent, pathspec)
+		if err != nil {
+			return false, err
+		}
+		if parentEntry == entry {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // pathEntry returns the ls-tree entry for pathspec at sha, or "" when sha has nothing there.
