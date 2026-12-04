@@ -1745,8 +1745,9 @@ func commitNotInClone(err error) bool {
 // restore commit is an ancestor of the active tip. The tip is the one calculateStatus just wrote.
 // With an activePath, a recorded commit that is still the latest commit to change that path is kept:
 // on an active branch shared by several PromotionStrategies, the others' commits land on top of it
-// and do not end it. That includes an Unchanged object whose activeSha is a plain tip, matching the
-// empty-activePath case where such an object is kept until the tip moves.
+// and do not end it. An Unchanged object, whose activeSha is the tip it found, is compared by the
+// latest commit to change activePath at that tip, matching the empty-activePath case where such an
+// object is kept until the tip moves.
 // Deletion does not stamp Promoter-restore-unblocked-at. The new tip's note blocks promotion until
 // its RestoreActiveCommit has spec.blockEnvironment set to false. A pending object (no activeSha), one whose restore is still the tip, and one
 // whose restore commit is not in the clone are left alone. A missing commit is not behind the tip;
@@ -1787,7 +1788,16 @@ func (r *ChangeTransferPolicyReconciler) deleteSupersededRestoreActiveCommits(ct
 		if err != nil {
 			return fmt.Errorf("failed to check whether RestoreActiveCommit %q restore %q is behind active tip %q: %w", rc.Name, rc.Status.ActiveSha, tip, err)
 		}
-		if rc.Status.ActiveSha == pathTip || !restoreActiveCommitSuperseded(rc.Status.ActiveSha, tip, isAncestor) {
+		if !restoreActiveCommitSuperseded(rc.Status.ActiveSha, tip, isAncestor) {
+			continue
+		}
+		// An Unchanged restore records the tip it found, which can be another path's commit, so
+		// compare the commit that last changed activePath at the recorded SHA.
+		recordedPathTip, err := gitOperations.RestoreStateCommit(ctx, rc.Status.ActiveSha, ctp.Spec.ActivePath)
+		if err != nil {
+			return fmt.Errorf("failed to find the latest commit that changed %q at RestoreActiveCommit %q restore %q: %w", ctp.Spec.ActivePath, rc.Name, rc.Status.ActiveSha, err)
+		}
+		if recordedPathTip == pathTip {
 			continue
 		}
 		logger.Info("Deleting RestoreActiveCommit whose restore is behind the active tip",

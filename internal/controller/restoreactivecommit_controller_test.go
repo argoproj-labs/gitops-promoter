@@ -1410,10 +1410,12 @@ var _ = Describe("Restore state on a shared active branch", func() {
 	})
 
 	It("keeps an Unchanged RestoreActiveCommit until a commit changes its path", func() {
-		By("Promoting application one, so its latest commit is a plain promotion, not a restore")
+		By("Promoting application one, then application two, so the tip is another path's commit")
 		plain := pushOnTip(func() string { return commitApp(activePathOne, dryOneV3) })
+		otherTip := pushOnTip(func() string { return commitApp(activePathTwo, dryTwoV3) })
 
-		// An Unchanged restore records the tip it found already matching as status.activeSha.
+		// An Unchanged restore records the tip it found already matching as status.activeSha, here
+		// application two's commit rather than the last commit to change application one.
 		restore := &promoterv1alpha1.RestoreActiveCommit{
 			Name: "app-one-unchanged", Namespace: "default",
 			Spec: promoterv1alpha1.RestoreActiveCommitSpec{
@@ -1421,13 +1423,13 @@ var _ = Describe("Restore state on a shared active branch", func() {
 				Branch:               branch,
 				Sha:                  plain,
 			},
-			Status: promoterv1alpha1.RestoreActiveCommitStatus{RestoredFrom: plain, ActiveSha: plain, BlockedDrySha: dryOneV3},
+			Status: promoterv1alpha1.RestoreActiveCommitStatus{RestoredFrom: plain, ActiveSha: otherTip},
 		}
 		reconciler := reconcilerWith(restore)
 		key := ctrlclient.ObjectKeyFromObject(restore)
 
-		By("Promoting application two on top of it")
-		other := pushOnTip(func() string { return commitApp(activePathTwo, dryTwoV3) })
+		By("Promoting application two again on top of it")
+		other := pushOnTip(func() string { return commitApp(activePathTwo, dryTwoV1) })
 		Expect(reconciler.deleteSupersededRestoreActiveCommits(localCtx, policy("app-one", activePathOne, other), gitOps)).To(Succeed())
 		Expect(reconciler.Get(localCtx, key, &promoterv1alpha1.RestoreActiveCommit{})).To(Succeed())
 
