@@ -42,6 +42,8 @@ type PullRequestSpecApplyConfiguration struct {
 	Description *string `json:"description,omitempty"`
 	// Commit contains configuration for how we will merge/squash/etc the pull request.
 	Commit *CommitConfigurationApplyConfiguration `json:"commit,omitempty"`
+	// Merge configures how the pull request is merged. When unset, the pull request is merged without squashing.
+	Merge *PullRequestMergeSpecApplyConfiguration `json:"merge,omitempty"`
 	// MergeSha is the commit SHA that the head branch must match before the PR can be merged.
 	// This prevents a race condition where a PR is merged with a different commit than intended.
 	// Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats.
@@ -105,6 +107,14 @@ func (b *PullRequestSpecApplyConfiguration) WithDescription(value string) *PullR
 // If called multiple times, the Commit field is set to the value of the last call.
 func (b *PullRequestSpecApplyConfiguration) WithCommit(value *CommitConfigurationApplyConfiguration) *PullRequestSpecApplyConfiguration {
 	b.Commit = value
+	return b
+}
+
+// WithMerge sets the Merge field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Merge field is set to the value of the last call.
+func (b *PullRequestSpecApplyConfiguration) WithMerge(value *PullRequestMergeSpecApplyConfiguration) *PullRequestSpecApplyConfiguration {
+	b.Merge = value
 	return b
 }
 
