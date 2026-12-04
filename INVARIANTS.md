@@ -40,9 +40,9 @@ Status values:
 
 Entries marked Holds rest on reading the code in the review listed here. The reviews read the code at
 `559b254` and then the changes to the same files up to `77c7309`. After the last review the suites in
-`internal/controller`, `internal/git`, `internal/webrequest` and `test/scmserver` were run, and the only
-failing specs were the ones under [Known violations](#known-violations), each labelled `known-violation`. An invariant is listed under each
-controller whose code it depends on.
+`internal/controller`, `internal/git`, `internal/metrics`, `internal/webrequest` and `test/scmserver`
+were run, and the only failing specs were the ones under [Known violations](#known-violations), each
+labelled `known-violation`. An invariant is listed under each controller whose code it depends on.
 
 | Controller or package | Reviewed | At commit | Invariants |
 |---|---|---|---|
@@ -64,6 +64,7 @@ controller whose code it depends on.
 | `internal/utils` | 2026-12-03, repository and SCM provider lookups only | `77c7309` | N2 |
 | `activePath` (shared active branches), wherever the code above uses it | 2026-12-04 | `77c7309` | A1–A5, R9, R10, and L6, H1, H5 and R8 again |
 | Git access: every call into `internal/git` from the controllers above | 2026-12-04 | `77c7309` | F1–F9, X6, X7, and R8 again |
+| SCM call metrics: `internal/metrics`, and every `RecordSCMCall` in the SCM providers in `internal/scms` | 2026-12-04 | `77c7309` | M1–M8, X8 |
 
 ## Terms
 
@@ -364,6 +365,46 @@ Deliveries that have no effect, so the promotion waits for the requeue:
 - For Bitbucket Cloud, Bitbucket Data Center and Azure DevOps only the first ref change in a payload
   is read.
 
+## SCM call metrics
+
+What the controller reports about its calls to an SCM's REST API. Each provider in `internal/scms`
+records its own calls with `metrics.RecordSCMCall`, next to the call. One record adds one to
+`scm_calls_total` and one observation to `scm_calls_duration_seconds`, labelled with the
+GitRepository, the ScmProvider, the API, the operation and the response code. For GitHub it also sets
+the three `scm_calls_rate_limit_*` gauges from the rate limit headers of the response.
+`docs/monitoring/metrics.md` is the contract: there are "counter and histogram metrics for all
+network-bound operations", and `response_code` is the HTTP response code. git traffic is counted by
+`git_operations_total` and is not covered here.
+
+| ID | Invariant | Status | Where to look |
+|---|---|---|---|
+| M1 | Every request that an SCM's API answers is counted once in `scm_calls_total` and observed once in `scm_calls_duration_seconds`, whatever the answer. | **Violated** | [V23](#v23-github-does-not-count-a-check-run-call-that-fails), [V25](#v25-gitlab-counts-one-call-for-several-requests-when-its-client-retries), [V26](#v26-some-requests-are-never-counted). Spec table "counts every request the SCM answered": 40 of its 52 entries hold |
+| M2 | `response_code` is the status code the SCM sent for that request. | **Violated** on Azure DevOps and Bitbucket Cloud | [V24](#v24-azure-devops-and-bitbucket-cloud-record-a-status-code-the-scm-did-not-send). The other five record the code of the response: spec table "records the status code the SCM answered a failed call with" |
+| M3 | A request that gets no response is counted, and not under a status code. Every provider records it the same way. | **Violated** | [V27](#v27-a-call-that-gets-no-response-is-not-counted-or-is-counted-as-a-500) |
+| M4 | A counted call is a request that was sent. | **Violated** on GitHub | [V29](#v29-github-counts-calls-that-were-not-sent-while-a-rate-limit-lasts) |
+| M5 | The rate limit gauges hold what GitHub last reported for the account. Every response that carries the rate limit headers updates them, and nothing else does. | **Violated** | [V23](#v23-github-does-not-count-a-check-run-call-that-fails), [V28](#v28-a-github-response-without-rate-limit-headers-sets-the-rate-limit-gauges-to-zero). An installation lookup does not touch them, as documented: `findInstallation` passes no rate |
+| M6 | A call is labelled with the GitRepository and the ScmProvider it was made for. Where `spec.metrics.labels.gitRepository` hides the repository, its labels are blank. | Holds | `SCMCallScope` in `api/v1alpha1`, `RecordSCMCall` and `withRepositoryLabels` in `internal/metrics`; spec table "labels a call with the GitRepository and the ScmProvider it was made for", and in `internal/metrics` the specs "keeps same-named namespaced resources on separate series" and "aggregates counters and histograms with None" |
+| M7 | The `api` and `operation` labels have the values `docs/monitoring/metrics.md` lists. | **Violated** on GitHub | [V30](#v30-github-records-commit-status-updates-under-an-operation-the-docs-do-not-list) |
+| M8 | Every metric the controller records is registered, so that it is exposed, and is listed in `docs/monitoring/metrics.md`. | **Violated** | [V31](#v31-webhook_calls_total-is-recorded-but-never-exposed). Every other metric in `internal/metrics` is registered and listed |
+
+Limits.
+
+- Everything here was run against the test SCM server in `test/scmserver`, not against a real SCM.
+  Each spec compares that server's request log with the metric. Where a result rests on what the
+  test server answers, the entry says so.
+- Only the first page of a list was run. GitHub and Bitbucket Data Center record each page of a
+  pull request list, which was read. Whether Bitbucket Cloud's client library fetches further pages
+  on its own was not checked.
+- The duration is measured around the client library's call. It includes whatever the library does
+  inside: see [V25](#v25-gitlab-counts-one-call-for-several-requests-when-its-client-retries).
+- Some requests are counted under a label that names another operation. Azure DevOps reads a pull
+  request's iterations as `PullRequest` `list` and posts a pull request status as `CommitStatus`
+  `create`. Bitbucket Cloud reads the merge commit after a merge as `PullRequest` `get`. The docs do
+  not say either way, so these are not listed as violations.
+- A gauge is what the last response said. `scm_calls_rate_limit_reset_remaining_seconds` is the time
+  to the reset as of that response, and does not count down between calls.
+- Series are never removed. See [X8](#x8-metric-series-are-never-removed).
+
 ## Security
 
 Who can do what to a promotion through objects or input they control. The others in a tenant's
@@ -379,6 +420,7 @@ none was tried against a real SCM or cluster.
 | X5 | The webhook receiver acts only on deliveries from the SCM, and a delivery cannot exhaust the controller's memory or goroutines. | **Suspected** | `postRoot`, the enqueue function in the ChangeTransferPolicy controller; [X5 below](#x5-the-webhook-receiver-accepts-any-delivery-of-any-size) |
 | X6 | A gate is decided only by refs that the SCM's branch protection can cover. | **Suspected** | `setCommitMetadata`, `getEffectiveHydratedDrySha`, `RestoreBlockState`; [X6 below](#x6-the-notes-refs-decide-gates-and-branch-protection-does-not-cover-them) |
 | X7 | Nothing a tenant or a pusher controls makes the controller's clones or its reads from git grow without bound. | **Suspected** | `CloneRepo`, `RemoveClone`, `fetchBlobs`; [X7 below](#x7-clones-and-objects-read-from-git-are-not-bounded). A remote that stops answering is [V22](#v22-a-git-command-outlives-its-context-and-nothing-gives-it-a-deadline). |
+| X8 | Nothing a tenant controls makes the controller's metric series grow without bound. | **Suspected** | `RecordSCMCall`, `RecordGitOperation`, `SetGitRepositoryLabels`; [X8 below](#x8-metric-series-are-never-removed) |
 
 A design point that is not a bug: with `authentication.scm` on a GitRepository that uses a
 ClusterScmProvider, any tenant who can create a WebRequestCommitStatus can send requests with any
@@ -498,12 +540,34 @@ Fix direction: remove the clones when the ChangeTransferPolicy is deleted, and r
 `hydrator.metadata` or a note above a size limit (`git cat-file --batch-check` gives the size before
 the content is read).
 
+### X8: metric series are never removed
+
+`scm_calls_total` has a series for each combination of GitRepository, ScmProvider, API, operation
+and response code that was ever recorded. `scm_calls_duration_seconds` has fourteen for each, and
+the two `git_operations_*` metrics are labelled the same way. Nothing removes a series when its
+GitRepository or ScmProvider is deleted. Only `SetGitRepositoryLabels` resets them, when the setting
+changes. `docs/monitoring/metrics.md` says the series count grows with the number of
+GitRepositories. It grows with the number that ever existed.
+
+A tenant who creates GitRepositories under new names and deletes them again, each used by one
+PullRequest or CommitStatus, adds series that stay until the controller restarts: in the
+controller's memory and in every scrape. The call does not have to succeed, because a failed call
+is recorded too. `spec.metrics.labels.gitRepository: None` blanks the repository labels, which ends
+this for GitRepositories. The ScmProvider labels remain, and a tenant can create ScmProviders too.
+
+The rate limit gauges of a deleted ScmProvider keep their last values as well. An alert on a low
+`scm_calls_rate_limit_remaining` keeps firing for a provider that is gone.
+
+Direction: delete the series of a GitRepository and of a ScmProvider when the object is deleted
+(`DeletePartialMatch`).
+
 ## Known violations
 
 Each one has a failing spec. The specs for V1, V2, V3, V4 and V6 are in
 `internal/controller/changetransferpolicy_gating_invariants_test.go`, and the spec for V5 is in
 `test/scmserver/invariants_test.go`. From V7 on, each entry names its file. V15 to V18 are about
-[shared active branches](#shared-active-branches), and V19 to V22 about [git access](#git-access).
+[shared active branches](#shared-active-branches), V19 to V22 about [git access](#git-access), and
+V23 to V31 about [SCM call metrics](#scm-call-metrics).
 
 ### V1: a merge request carries over to newer commits
 
@@ -989,3 +1053,179 @@ than 1 byte per second for 60 seconds. The operator can change that with `GIT_HT
 and `GIT_HTTP_LOW_SPEED_TIME`. No deadline is added for a whole reconcile, so a slow transfer that
 keeps moving still runs to completion. When it merges, remove the `known-violation` label from the
 spec, set F7 back to Holds with its deadline described as that stall limit, and delete this entry.
+
+### V23: GitHub does not count a check run call that fails
+
+M1, M5. `createCheckRun` and `updateCheckRun` return on an error before they reach
+`handleCheckRunResponse`, which is the only place that records the call. A check run request that
+GitHub answers with a 4xx or a 5xx is not counted, its duration is not observed, and the rate limit
+gauges are not updated from it. That includes the 403 that says the rate limit is used up, and the
+404 on an update that makes the controller create the check run again. GitHub's pull request calls
+record before they look at the error, so they are not affected.
+
+Every gate reports through a CommitStatus, and on GitHub each of those is a check run call. While
+GitHub rejects them, `scm_calls_total` shows no failed `CommitStatus` call. The successes just stop.
+
+Specs: "counts a GitHub check run call that fails" and "updates the rate limit gauges from a GitHub
+check run call that fails", in `test/scmserver/metrics_invariants_test.go`, as are the specs of
+every entry down to V30.
+
+Fix direction: record in both functions before the error check, when there is a response, as the
+pull request calls do.
+
+### V24: Azure DevOps and Bitbucket Cloud record a status code the SCM did not send
+
+M2. Neither client library hands back the HTTP response, so the providers work the code out.
+
+- Azure DevOps. `Create`, `Update`, `Close`, `Merge` and `FindOpen` record 201 or 200 when the call
+  returned no error and 500 when it returned any error. `Get` tells a 404 apart. Creating a commit
+  status records 201 or 500. The label calls and the pull request status calls read the code from
+  the error (`azureDevOpsHTTPStatusCode`), and record 200 or 201 for a success.
+- Bitbucket Cloud. `parseErrorStatusCode` reads the code from the start of the error text and knows
+  400, 401, 404 and 409. Everything else is 500. A success is recorded as the code the call expects.
+
+In the specs a 403, a 429 and a 503 are each recorded as 500 on both. So rate limiting, and a
+credential that lost its access, look like server errors. An alert on `response_code=~"5.."` fires
+for them, and one on 429 never does.
+
+Two successes differ too. Azure DevOps records 200 for a label removal that the test SCM server
+answered with 204, and 201 for a pull request status that it answered with 200. Whether Azure DevOps
+itself answers so was not checked. The recorded code is assumed either way.
+
+Specs: the Azure DevOps and Bitbucket Cloud entries of "records the status code the SCM answered a
+failed call with", and the two Azure DevOps entries of "records the status code the SCM answered a
+successful call with".
+
+Fix direction: for failures, read the code from the error in every Azure DevOps call, as the label
+calls do, and from any Bitbucket Cloud error that carries one. For successes, and for M1 to M4
+together, count in the HTTP transport of each client: a `RoundTripper` sees every request that is
+sent and the status code of its response. The operation label has to reach it, for example through
+the request context, which not every client library passes along.
+
+### V25: GitLab counts one call for several requests when its client retries
+
+M1. The GitLab client library sends a request again after a 429 or a 5xx, up to five more times,
+and waits between the attempts. The provider records once, when the library returns, with the last
+answer. A 429 or a 503 followed by a success is recorded as one call with `response_code="200"`.
+
+So GitLab's rate limiting and its server errors do not show in `scm_calls_total` until they outlast
+the retries. The count is low by the number of retries, and `scm_calls_duration_seconds` includes
+the waits. In a run that is not kept as a spec, every attempt was answered with 503: six requests
+and 11 seconds became one call with `response_code="503"` and a duration of 11 seconds. The
+reconcile worker waits for that long as well.
+
+Specs: the three entries of "counts a response the GitLab client retries".
+
+Fix direction: build the client with `gitlab.WithoutRetries()` and leave retrying to the reconcile's
+backoff, or count in the transport (V24).
+
+### V26: some requests are never counted
+
+M1. No code records these.
+
+| Provider | Request | When |
+|---|---|---|
+| Gitea, Forgejo | `GET /api/v1/version` | Each time a client is built: `NewClient` checks the server version. The PullRequest and CommitStatus controllers build a provider in every reconcile. `NewGiteaGitAuthenticationProvider` and its Forgejo twin build one too, which was read, not run. |
+| Gitea, Forgejo | List the repository's labels (`listAllRepoLabels`), every page | Adding and removing labels |
+| GitLab | List the project's labels (`ensureProjectLabels`) | Adding labels. The label creations that follow are counted. |
+| Bitbucket Data Center | Read the pull request (`getPR`) | Before every update, merge and close, for its version number |
+| Azure DevOps | `GET _apis/ResourceAreas`, and `OPTIONS _apis` | The client library looks up where the API lives: the first for each connection, and a connection is built in every reconcile. The second once for each organization while the process runs. |
+| GitHub | `POST app/installations/<id>/access_tokens` | The installation token, about once an hour for each installation. `ghinstallation` sends it from inside the transport. |
+
+On Gitea and Forgejo a reconcile that makes one counted call sends two requests. Whoever compares
+`scm_calls_total` with the SCM's own request log or rate limit finds more requests than calls. A
+failure of one of these requests is not counted either: in a run that is not kept as a spec,
+Bitbucket Data Center answered the read before an update with 403, the update failed, and nothing
+was recorded.
+
+Specs: the 12 labelled entries of "counts every request the SCM answered".
+
+Fix direction: record the label lists and Bitbucket Data Center's read where they are called. Give
+Gitea and Forgejo the server version (`SetGiteaVersion`) or keep their clients between reconciles.
+The requests a library sends on its own need the transport (V24).
+
+### V27: a call that gets no response is not counted, or is counted as a 500
+
+M3. When the connection fails there is no status code. What is recorded depends on the provider.
+
+| Provider | Recorded |
+|---|---|
+| GitHub pull request and check run calls, GitLab apart from `FindOpen`, Gitea, Forgejo | Nothing. The record is inside `if resp != nil`. |
+| GitLab `FindOpen` | One call with `response_code="-1"` |
+| Azure DevOps, Bitbucket Cloud, Bitbucket Data Center, GitHub's installation lookup | One call with `response_code="500"` |
+
+An SCM that cannot be reached is invisible in the metric on four providers, and on three it looks
+like the SCM answering with server errors. GitHub's installation lookup was read, not run.
+
+Specs: the seven entries of "counts a call that gets no response, and not as a status code". The
+spec "counts a GitLab pull request list that gets no response" passes: it is the one call that
+already does it.
+
+Fix direction: choose one value for "no response", record it in every provider, and name it in
+`docs/monitoring/metrics.md`. GitLab's `FindOpen` uses -1.
+
+### V28: a GitHub response without rate limit headers sets the rate limit gauges to zero
+
+M5. `getRateLimitMetrics` always returns a value, built from `response.Rate`. For a response that
+carried no `X-RateLimit-*` headers that is the zero value: a limit of 0, 0 remaining, and a reset
+time in the year 1, which comes out as −9.2e9 seconds. The gauges read "limit used up" until the
+next response that has the headers.
+
+- A response from something in front of GitHub, such as a 502 from a gateway. This is the first
+  spec.
+- A call that go-github holds back for a secondary rate limit
+  ([V29](#v29-github-counts-calls-that-were-not-sent-while-a-rate-limit-lasts)). The 403 it makes up
+  carries no rate, so every attempt writes the zeros again while the limit lasts. This is the second
+  spec.
+- GitHub Enterprise Server with rate limiting off, which is its default. If it then sends no such
+  headers, the gauges are zero all the time. This was not checked against one.
+
+An alert on a low `scm_calls_rate_limit_remaining` fires in each of these cases.
+
+Specs: "keeps the rate limit gauges when a GitHub response has no rate limit headers" and "keeps the
+rate limit gauges while GitHub's client holds calls back for a secondary rate limit".
+
+Fix direction: return nil from `getRateLimitMetrics` when the rate has no reset time.
+
+### V29: GitHub counts calls that were not sent while a rate limit lasts
+
+M4. go-github remembers the rate of the last response. When nothing remains and the reset is still
+ahead, it answers the next calls itself with a 403 ("not making remote request"). It does the same
+until the `Retry-After` of a secondary rate limit has passed. The pull request calls record whenever
+there is a response object, so each of these is counted as a call with `response_code="403"` and a
+duration near zero.
+
+While GitHub limits an installation, the count of 403s grows with every reconcile attempt. It shows
+how often the controller tried, not how many requests GitHub refused, and the near-zero durations
+pull the latency percentiles down. Check run calls are not counted in this state
+([V23](#v23-github-does-not-count-a-check-run-call-that-fails)). This is the least serious entry
+here: the attempts are worth seeing, but not as responses from GitHub.
+
+Spec: "does not count a call GitHub's client did not send".
+
+Fix direction: count in the transport (V24), which a call that is not sent never reaches, or record
+these under a value of their own.
+
+### V30: GitHub records commit status updates under an operation the docs do not list
+
+M7. `docs/monitoring/metrics.md` says of `operation`: "For CommitStatus, this is always create."
+GitHub's `updateCheckRun` records `update` when it changes an existing check run, which is every
+change of a status after its first report. A query for `api="CommitStatus", operation="create"`
+misses those calls. The other six providers always record `create`.
+
+Spec: the GitHub entry of "records commit status calls under the operation the docs name".
+
+Fix direction: change the sentence in the docs. The label says what the call did.
+
+### V31: `webhook_calls_total` is recorded but never exposed
+
+M8. `RecordWebhookCall` adds to `webhookCallsTotal` and observes
+`webhookProcessingDurationSeconds`. `init` in `internal/metrics` registers the histogram and not the
+counter, so `webhook_calls_total` is never served, and `docs/monitoring/metrics.md` does not list
+it. Nothing is lost: the histogram's `_count` series has the same labels and the same numbers. This
+is not an SCM call metric. It was found while reading the file.
+
+Spec: "exposes every metric a webhook delivery is recorded in", in
+`internal/metrics/registration_invariants_test.go`.
+
+Fix direction: delete the counter, or register it and list it.
