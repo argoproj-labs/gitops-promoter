@@ -19,6 +19,7 @@ package controller
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -398,6 +399,14 @@ var _ = Describe("ChangeTransferPolicy derived names and validation", func() {
 	It("gives two repositories two PullRequest names", Label(knownViolationLabel), func() {
 		first := utils.KubeSafeUniqueName(utils.GetPullRequestName("acme", "web-config", testBranchProductionNext, testBranchProduction))
 		second := utils.KubeSafeUniqueName(utils.GetPullRequestName("acme-web", "config", testBranchProductionNext, testBranchProduction))
+		Expect(first).NotTo(Equal(second))
+	})
+
+	// Two PromotionStrategies that share an active branch (spec.activePath) have proposed branches
+	// that differ only in the path, in one repository and usually one namespace.
+	It("gives two activePaths on one active branch two PullRequest names", Label(knownViolationLabel), func() {
+		first := utils.KubeSafeUniqueName(utils.GetPullRequestName("acme", "deploy", path.Join(testBranchProductionNext, "apps/payments-api"), testBranchProduction))
+		second := utils.KubeSafeUniqueName(utils.GetPullRequestName("acme", "deploy", path.Join(testBranchProductionNext, "apps/payments/api"), testBranchProduction))
 		Expect(first).NotTo(Equal(second))
 	})
 
