@@ -1765,11 +1765,11 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 	return RestoreResult{ActiveSha: restoreSha, BlockedDrySha: activeMeta.Sha}, nil
 }
 
-// restoreInForce returns the restore commit for activePath at activeTip (see restoreStateCommit) and
+// restoreInForce returns the restore commit for activePath at activeTip (see RestoreStateCommit) and
 // whether it carries the restore marker for targetSha. On a shared active branch, commits for other
 // paths can sit on top of an earlier restore, so the marker is not looked for on the tip alone.
 func (g *EnvironmentOperations) restoreInForce(ctx context.Context, activeTip, activePath, targetSha string) (string, bool, error) {
-	restoreSha, err := g.restoreStateCommit(ctx, activeTip, activePath)
+	restoreSha, err := g.RestoreStateCommit(ctx, activeTip, activePath)
 	if err != nil || restoreSha == "" {
 		return restoreSha, false, err
 	}
@@ -1908,7 +1908,7 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	if sha == "" {
 		return RestoreBlock{}, nil
 	}
-	restoreSha, err := g.restoreStateCommit(ctx, sha, activePath)
+	restoreSha, err := g.RestoreStateCommit(ctx, sha, activePath)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
@@ -1947,14 +1947,14 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	return gate, nil
 }
 
-// restoreStateCommit returns the commit whose restore marker decides the restore state at sha: sha
+// RestoreStateCommit returns the commit whose restore marker decides the restore state at sha: sha
 // itself without activePath, otherwise the most recent commit at or before sha that changed
 // activePath. Empty when no commit in sha's history changed activePath.
 //
 // The search uses git's default history simplification. A merge commit that kept activePath
 // unchanged from one of its parents is followed into that parent, so a restore stays found through
 // merges that brought in other paths, whichever parent the restore is on.
-func (g *EnvironmentOperations) restoreStateCommit(ctx context.Context, sha, activePath string) (string, error) {
+func (g *EnvironmentOperations) RestoreStateCommit(ctx context.Context, sha, activePath string) (string, error) {
 	if activePath == "" {
 		return sha, nil
 	}
@@ -1971,7 +1971,7 @@ func (g *EnvironmentOperations) restoreStateCommit(ctx context.Context, sha, act
 	return commit, nil
 }
 
-// pathCommitKey identifies one restoreStateCommit lookup: the repository, the commit searched from,
+// pathCommitKey identifies one RestoreStateCommit lookup: the repository, the commit searched from,
 // and the path.
 type pathCommitKey struct {
 	repoURL string
@@ -1979,11 +1979,11 @@ type pathCommitKey struct {
 	path    string
 }
 
-// maxCachedPathCommits bounds the process-wide restoreStateCommit cache. The cache is reset when
+// maxCachedPathCommits bounds the process-wide RestoreStateCommit cache. The cache is reset when
 // full: the ChangeTransferPolicy controller asks again for the current active tip only.
 const maxCachedPathCommits = 4096
 
-// pathCommitCache memoizes restoreStateCommit. A commit's history cannot change, so the answer for a
+// pathCommitCache memoizes RestoreStateCommit. A commit's history cannot change, so the answer for a
 // commit and a path stays valid. It is shared by every EnvironmentOperations in the process and is
 // concurrency-safe.
 type pathCommitCache struct {

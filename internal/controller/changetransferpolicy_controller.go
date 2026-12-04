@@ -1743,9 +1743,10 @@ func commitNotInClone(err error) bool {
 
 // deleteSupersededRestoreActiveCommits deletes RestoreActiveCommits for this policy whose recorded
 // restore commit is an ancestor of the active tip. The tip is the one calculateStatus just wrote.
-// With an activePath, a restore commit that is still the latest commit to change that path is kept:
+// With an activePath, a recorded commit that is still the latest commit to change that path is kept:
 // on an active branch shared by several PromotionStrategies, the others' commits land on top of it
-// and do not end it.
+// and do not end it. That includes an Unchanged object whose activeSha is a plain tip, matching the
+// empty-activePath case where such an object is kept until the tip moves.
 // Deletion does not stamp Promoter-restore-unblocked-at. The new tip's note blocks promotion until
 // its RestoreActiveCommit has spec.blockEnvironment set to false. A pending object (no activeSha), one whose restore is still the tip, and one
 // whose restore commit is not in the clone are left alone. A missing commit is not behind the tip;
@@ -1762,9 +1763,16 @@ func (r *ChangeTransferPolicyReconciler) deleteSupersededRestoreActiveCommits(ct
 	if err != nil {
 		return err
 	}
+	if len(reverts) == 0 {
+		return nil
+	}
 	logger := log.FromContext(ctx)
-	// inForce is the restore commit still in force for activePath, read once and only when needed.
-	inForce, inForceRead := "", ctp.Spec.ActivePath == ""
+	// The latest commit to change activePath (the tip itself without one). Commits for other paths
+	// on a shared active branch land on top of a restore without superseding it.
+	pathTip, err := gitOperations.RestoreStateCommit(ctx, tip, ctp.Spec.ActivePath)
+	if err != nil {
+		return fmt.Errorf("failed to find the latest commit that changed %q at active tip %q: %w", ctp.Spec.ActivePath, tip, err)
+	}
 	for i := range reverts {
 		rc := &reverts[i]
 		if rc.Status.ActiveSha == "" {
@@ -1779,17 +1787,7 @@ func (r *ChangeTransferPolicyReconciler) deleteSupersededRestoreActiveCommits(ct
 		if err != nil {
 			return fmt.Errorf("failed to check whether RestoreActiveCommit %q restore %q is behind active tip %q: %w", rc.Name, rc.Status.ActiveSha, tip, err)
 		}
-		if !restoreActiveCommitSuperseded(rc.Status.ActiveSha, tip, isAncestor) {
-			continue
-		}
-		if !inForceRead {
-			state, err := gitOperations.RestoreBlockState(ctx, tip, ctp.Spec.ActivePath)
-			if err != nil {
-				return fmt.Errorf("failed to read the restore in force for %q at active tip %q: %w", ctp.Spec.ActivePath, tip, err)
-			}
-			inForce, inForceRead = state.RestoreSha, true
-		}
-		if rc.Status.ActiveSha == inForce {
+		if rc.Status.ActiveSha == pathTip || !restoreActiveCommitSuperseded(rc.Status.ActiveSha, tip, isAncestor) {
 			continue
 		}
 		logger.Info("Deleting RestoreActiveCommit whose restore is behind the active tip",
