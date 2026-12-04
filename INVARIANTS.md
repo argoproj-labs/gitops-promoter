@@ -437,7 +437,11 @@ Spec: "finds the open pull request for a branch pair when more than a page of ne
 open", entries Gitea and Forgejo. It runs against `test/scmserver`, which models the page size and
 order. It has not been run against a real server.
 
-Fix direction: page through the list, as `listAllRepoLabels` does for labels.
+Fix: [#2485](https://github.com/argoproj-labs/gitops-promoter/pull/2485) pages through the open pull
+requests, following the Link header, and adds the same spec for every provider as
+`test/scmserver/findopen_test.go`. When it merges, delete this spec from
+`test/scmserver/invariants_test.go` (the new file covers it), set S1 back to Holds, and delete this
+entry.
 
 ### V6: a failed reconcile keeps the previous commit's gate phases
 
