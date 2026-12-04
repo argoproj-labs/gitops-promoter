@@ -43,6 +43,10 @@ Entries marked Holds rest on reading the code in the review listed here. The rev
 `internal/controller`, `internal/git`, `internal/metrics`, `internal/webrequest` and `test/scmserver`
 were run, and the only failing specs were the ones under [Known violations](#known-violations), each
 labelled `known-violation`. An invariant is listed under each controller whose code it depends on.
+On 2026-12-04 the branch was brought up to upstream main at `4917c2f`, which has the fixes for V5,
+V19 and V20, and the suites were run again. The reviews were not repeated for the other changes
+that came with it. The changes to the Azure DevOps, Gitea and Forgejo providers were read for the
+SCM call metrics.
 
 | Controller or package | Reviewed | At commit | Invariants |
 |---|---|---|---|
@@ -189,7 +193,7 @@ How the controller treats what `FindOpen` says:
 
 | ID | Invariant | Status | Where to look |
 |---|---|---|---|
-| S1 | `FindOpen` returns the open pull request for the branch pair however many other pull requests are open in the repository. | **Violated** on Gitea and Forgejo | [V5](#v5-gitea-and-forgejo-look-at-one-page-of-pull-requests) |
+| S1 | `FindOpen` returns the open pull request for the branch pair however many other pull requests are open in the repository. | Holds | `FindOpen` in each provider. Gitea and Forgejo page through the list since [#2485](https://github.com/argoproj-labs/gitops-promoter/pull/2485). Spec table "finds the open pull request for a branch pair when more than a page of newer pull requests are open" in `test/scmserver/invariants_test.go` |
 
 The merge head guard is G5.
 
@@ -309,8 +313,8 @@ for branch tips.
 | ID | Invariant | Status | Where to look |
 |---|---|---|---|
 | F1 | A clone is used by the reconciles of one object and by nothing else, so two git commands never run in one clone at the same time. | Holds | The clone key is the repository URL and an identity (`cloneKey`): `<namespace>/<name>` for a ChangeTransferPolicy and for its history, whose name ends in `-history`, and `<namespace>/<name>-revert` for a RestoreActiveCommit. One object is reconciled by one worker at a time. Specs "keeps each CTP's clone healthy under concurrent merges" and "does not produce mixed-version reads while the remote advances" |
-| F2 | A branch is read by its exact name. No other branch, tag or ref changes the answer or makes the read fail. | **Violated** | [V19](#v19-a-branch-name-that-ends-with-an-environment-branch-name-stops-the-argo-cd-gate), [V20](#v20-a-tag-named-originbranch-is-read-instead-of-the-branch) |
-| F3 | A branch tip that a reconcile acts on was read from the remote during that reconcile, and its commit is in the clone. A tip from status or from an earlier reconcile only decides whether to fetch. | Holds, apart from F2 | `SnapshotRemoteRefs`, `GetBranchSha`; specs "skips the fetch only when the clone's origin ref already matches the live remote tip" and "uses the SnapshotRemoteRefs snapshot instead of probing, and fetches when the snapshot shows a newer tip" |
+| F2 | A branch is read by its exact name. No other branch, tag or ref changes the answer or makes the read fail. | Holds | `LsRemote` asks for `refs/heads/<branch>` and keeps exact matches ([#2488](https://github.com/argoproj-labs/gitops-promoter/pull/2488)). Reads name the remote-tracking ref through `TrackingRef`, and fetches pass `--no-tags` ([#2489](https://github.com/argoproj-labs/gitops-promoter/pull/2489)). Specs "finds a branch when another branch's name ends with it" and "reads a branch, not a tag named origin/\<branch>" in `internal/git/access_invariants_test.go` |
+| F3 | A branch tip that a reconcile acts on was read from the remote during that reconcile, and its commit is in the clone. A tip from status or from an earlier reconcile only decides whether to fetch. | Holds | `SnapshotRemoteRefs`, `GetBranchSha`; specs "skips the fetch only when the clone's origin ref already matches the live remote tip" and "uses the SnapshotRemoteRefs snapshot instead of probing, and fetches when the snapshot shows a newer tip" |
 | F4 | A push never removes a commit or a note the controller did not read. Conflict resolution and note writes are plain pushes of a commit built on the fetched tip. A restore is leased on the tip it read (R8). Nothing is pushed with an unconditional force. | Holds | `MergeWithOursStrategy`, `MergeWithOursStrategyForPath`, `SetHistoryNote`, `pushCommitWithLease`; specs "leaves a proposed branch that moved after it was read", "leaves an active branch that was rewound after it was read" and "writes from a clone with a stale notes ref without losing the other clone's note" |
 | F5 | A read that fails is an error. A commit, a `hydrator.metadata` file or a note that could not be fetched is never reported as absent. | Holds | `GetShaMetadataFromFile`, `GetHistoryNote`, `GetHydratorNote`; specs "reports hydrator metadata it could not download as an error", "reports a promotion-history note it could not download as an error" and "GetShaMetadataFromFile returns an error for an unknown commit sha" |
 | F6 | A value from the API reaches git as one argument or one request line. It is never read as an option, as a second request, or as a revision other than the one named. | **Violated** for an `activePath` with a line break | Branches (the CRD refuses a leading `-`, `:` and `..`), commit SHAs (CRD pattern, and `fullObjectID` before a batch; spec "keeps an option-like revision out of the batch and still resolves the others") and the remote URL (spec "stores a remote URL without letting it change other config") hold. `activePath`: [V21](#v21-a-line-break-in-activepath-makes-a-metadata-read-answer-for-another-object) |
@@ -416,8 +420,8 @@ Limits.
   Azure DevOps reports it as usage nears the limit. The gauges read neither, as documented.
 - Whether git over HTTPS with the installation token lowers GitHub's REST API limit was not
   checked.
-- Only the first page of a list was run. GitHub and Bitbucket Data Center record each page of a
-  pull request list, which was read. Whether Bitbucket Cloud's client library fetches further pages
+- Only the first page of a list was run. GitHub, Bitbucket Data Center, Gitea and Forgejo record
+  each page of a pull request list, which was read. Whether Bitbucket Cloud's client library fetches further pages
   on its own was not checked.
 - The duration is measured around the client library's call. It includes whatever the library does
   inside: see [V25](#v25-gitlab-counts-one-call-for-several-requests-when-its-client-retries).
@@ -588,10 +592,10 @@ Direction: delete the series of a GitRepository and of a ScmProvider when the ob
 ## Known violations
 
 Each one has a failing spec. The specs for V1, V2, V3, V4 and V6 are in
-`internal/controller/changetransferpolicy_gating_invariants_test.go`, and the spec for V5 is in
-`test/scmserver/invariants_test.go`. From V7 on, each entry names its file. V15 to V18 are about
-[shared active branches](#shared-active-branches), V19 to V22 about [git access](#git-access), and
-V23 to V32 about [SCM call metrics](#scm-call-metrics).
+`internal/controller/changetransferpolicy_gating_invariants_test.go`. From V7 on, each entry names
+its file. V15 to V18 are about [shared active branches](#shared-active-branches), V21 and V22 about
+[git access](#git-access), and V23 to V32 about [SCM call metrics](#scm-call-metrics). V5, V19 and
+V20 are fixed and their entries are gone. Their IDs are not reused.
 
 ### V1: a merge request carries over to newer commits
 
@@ -669,31 +673,6 @@ sets keys, so this is hardening.
 Spec: "rejects a commit status key that is not a plain label-style key".
 
 Fix direction: anchor the pattern.
-
-### V5: Gitea and Forgejo look at one page of pull requests
-
-Breaks S1.
-
-`FindOpen` in `internal/scms/gitea` and `internal/scms/forgejo` lists the repository's open pull
-requests once, without paging, and looks for the branch pair in that list. Both servers return 30 pull
-requests a page by default, newest first. Once 30 newer pull requests are open in the repository, the
-promoter's own is no longer found.
-
-The PullRequest controller reads the miss as merged or closed outside the controller and deletes the
-resource. The SCM still reports the pull request open, so the controller holds the resource with an
-error (P6), and that environment's promotion waits until someone closes the pull request on the SCM.
-A repository that holds many applications or environments can get there with its own promotion pull
-requests.
-
-Spec: "finds the open pull request for a branch pair when more than a page of newer pull requests are
-open", entries Gitea and Forgejo. It runs against `test/scmserver`, which models the page size and
-order. It has not been run against a real server.
-
-Fix: [#2485](https://github.com/argoproj-labs/gitops-promoter/pull/2485) pages through the open pull
-requests, following the Link header, and adds the same spec for every provider as
-`test/scmserver/findopen_test.go`. When it merges, delete this spec from
-`test/scmserver/invariants_test.go` (the new file covers it), set S1 back to Holds, and delete this
-entry.
 
 ### V6: a failed reconcile keeps the previous commit's gate phases
 
@@ -965,64 +944,6 @@ Fix direction: the same as [V12](#v12-the-timed-gate-counts-from-the-commit-date
 PromotionStrategy and not for the branch: record when this PromotionStrategy's active dry SHA last
 changed and count from that.
 
-### V19: a branch name that ends with an environment branch name stops the Argo CD gate
-
-F2. `LsRemote` passes the branch names to `git ls-remote --heads <url>` as patterns, and git matches a
-pattern against the end of each ref name. `environment/development` therefore also selects
-`refs/heads/team/environment/development`. `LsRemote` expects one line per branch it asked for. With
-an extra line it fails with `missing branches: []`, for every branch in the call.
-
-The Argo CD gate resolves all the environment branches of an ArgoCDCommitStatus in one call
-(`getHeadShasForBranches`). While such a branch exists, the gate's reconcile fails before it writes
-any CommitStatus, for every environment. Phases it reported earlier stay
-([V9](#v9-a-gate-that-cannot-evaluate-keeps-its-earlier-success)). A new active commit gets no
-report, so every promotion that waits on the gate waits until the branch is deleted. Anyone who can
-push a branch of any name can cause this, and so can an ordinary name: with an environment branch
-`production`, a branch `hotfix/production` is enough. The gate's side was read, not run. The spec
-calls `LsRemote`.
-
-`GetBranchSha` uses `LsRemote` only to decide whether to fetch, and fetches when it fails.
-`SnapshotRemoteRefs` asks for full ref names and keeps exact matches, so it is not affected.
-
-Spec: "finds a branch when another branch's name ends with it", in
-`internal/git/access_invariants_test.go`.
-
-Fix: [#2488](https://github.com/argoproj-labs/gitops-promoter/pull/2488) asks for
-`refs/heads/<branch>` through `lsRemoteRefs` and keeps the exact matches only. A branch that exists
-only as the end of a longer name is then reported missing. When it merges, remove the
-`known-violation` label from the spec and delete this entry. F2 holds again once V20 is fixed too.
-
-### V20: a tag named `origin/<branch>` is read instead of the branch
-
-F2. `FetchBranch` fetches a branch into `refs/remotes/origin/<branch>` without `--no-tags`, so git
-also fetches every tag that points into that branch's history. The code then names the branch
-`origin/<branch>`, and git reads that name as the tag `refs/tags/origin/<branch>` before it reads the
-fetched branch.
-
-In the spec, a tag `origin/environment/development` points at the branch's first commit. After the
-branch moves, `GetBranchSha` returns the tag's commit as the tip. The other reads by that name were
-read, not run:
-
-- The ChangeTransferPolicy reports the tag's commit as its active or proposed commit in each
-  reconcile that fetches. The next reconcile skips the fetch and returns the real tip (F3).
-- History is listed from the tag's commit every time (`calculateHistory` walks `origin/<active>`).
-- A restore reads the tag's commit as the active tip. It refuses a target newer than the tag as not
-  in the branch's history. For an older target its lease names a commit the branch is not at. No
-  restore succeeds while the tag exists.
-- With such a tag for the proposed branch, conflict resolution builds on the tag's commit, and the
-  push is rejected.
-
-Anyone who can push a tag can cause it. Tags are protected separately from branches.
-
-Spec: "reads a branch, not a tag named origin/\<branch>", in `internal/git/access_invariants_test.go`.
-It uses a lightweight tag.
-
-Fix: [#2489](https://github.com/argoproj-labs/gitops-promoter/pull/2489) fetches with `--no-tags`
-and reads every branch as `refs/remotes/origin/<branch>`, through the now exported `TrackingRef`:
-`GetBranchSha`, `HasConflict`, both conflict resolutions, the restore and `calculateHistory`. When it
-merges, remove the `known-violation` label from the spec and delete this entry. F2 holds again once
-V19 is fixed too.
-
 ### V21: a line break in activePath makes a metadata read answer for another object
 
 F6. `spec.activePath` only has to be non-empty. `LoadCommitAndMetadataBlobs` writes one request per
@@ -1103,7 +1024,8 @@ pull request calls do.
 M2. Neither client library hands back the HTTP response, so the providers work the code out.
 
 - Azure DevOps. `Create`, `Update`, `Close`, `Merge` and `FindOpen` record 201 or 200 when the call
-  returned no error and 500 when it returned any error. `Get` tells a 404 apart. Creating a commit
+  returned no error and 500 when it returned any error. So do the reads `Merge` makes while it waits
+  for the pull request to complete (`waitForCompletion`, since #2478). `Get` tells a 404 apart. Creating a commit
   status records 201 or 500. The label calls and the pull request status calls read the code from
   the error (`azureDevOpsHTTPStatusCode`), and record 200 or 201 for a success.
 - Bitbucket Cloud. `parseErrorStatusCode` reads the code from the start of the error text and knows

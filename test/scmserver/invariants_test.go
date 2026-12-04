@@ -48,8 +48,8 @@ var _ = Describe("provider invariants", func() {
 		Entry("GitLab", scmserver.GitLab),
 		Entry("Azure DevOps", scmserver.AzureDevOps),
 		Entry("Bitbucket Cloud", scmserver.BitbucketCloud),
-		Entry("Gitea", Label(knownViolationLabel), scmserver.Gitea),
-		Entry("Forgejo", Label(knownViolationLabel), scmserver.Forgejo),
+		Entry("Gitea", scmserver.Gitea),
+		Entry("Forgejo", scmserver.Forgejo),
 		Entry("Bitbucket Data Center", scmserver.BitbucketDataCenter),
 	)
 })

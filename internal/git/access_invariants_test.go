@@ -109,7 +109,7 @@ var _ = Describe("Git access invariants", func() {
 	// INVARIANTS.md F2. The Argo CD gate resolves its environment branches with LsRemote. git ls-remote
 	// matches a name against the end of every ref, so "environment/development" also selects
 	// "team/environment/development", and LsRemote then fails for all the branches it was asked for.
-	It("finds a branch when another branch's name ends with it", Label(knownViolationLabel), func(ctx SpecContext) {
+	It("finds a branch when another branch's name ends with it", func(ctx SpecContext) {
 		tip := commit("hydrate", map[string]string{"hydrator.metadata": metadata(dryOne)})
 		push(activeBranch)
 		push("team/" + activeBranch)
@@ -122,7 +122,7 @@ var _ = Describe("Git access invariants", func() {
 
 	// INVARIANTS.md F2. A fetch of a branch also brings every tag that points into it, and git reads
 	// "origin/<branch>" as a tag of that name before it reads the fetched branch.
-	It("reads a branch, not a tag named origin/<branch>", Label(knownViolationLabel), func(ctx SpecContext) {
+	It("reads a branch, not a tag named origin/<branch>", func(ctx SpecContext) {
 		first := commit("first version", map[string]string{"hydrator.metadata": metadata(dryOne)})
 		push(activeBranch)
 		mustGit(workDir, "tag", "origin/"+activeBranch, first)
