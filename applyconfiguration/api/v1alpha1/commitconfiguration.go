@@ -17,10 +17,6 @@ limitations under the License.
 
 package v1alpha1
 
-import (
-	apiv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
-)
-
 // CommitConfigurationApplyConfiguration represents a declarative configuration of the CommitConfiguration type for use
 // with apply.
 //
@@ -28,8 +24,6 @@ import (
 type CommitConfigurationApplyConfiguration struct {
 	// Message is the commit message that will be written for the commit that's made when merging the PR.
 	Message *string `json:"message,omitempty"`
-	// MergeMethod is the method used to merge the pull request. Empty means "merge" (a merge commit).
-	MergeMethod *apiv1alpha1.PullRequestMergeMethod `json:"mergeMethod,omitempty"`
 }
 
 // CommitConfigurationApplyConfiguration constructs a declarative configuration of the CommitConfiguration type for use with
@@ -43,13 +37,5 @@ func CommitConfiguration() *CommitConfigurationApplyConfiguration {
 // If called multiple times, the Message field is set to the value of the last call.
 func (b *CommitConfigurationApplyConfiguration) WithMessage(value string) *CommitConfigurationApplyConfiguration {
 	b.Message = &value
-	return b
-}
-
-// WithMergeMethod sets the MergeMethod field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the MergeMethod field is set to the value of the last call.
-func (b *CommitConfigurationApplyConfiguration) WithMergeMethod(value apiv1alpha1.PullRequestMergeMethod) *CommitConfigurationApplyConfiguration {
-	b.MergeMethod = &value
 	return b
 }

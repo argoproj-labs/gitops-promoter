@@ -168,7 +168,7 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	}
 
 	mergeMethod := "merge"
-	if pullRequest.Spec.Commit.IsSquash() {
+	if pullRequest.Spec.Merge.IsSquash() {
 		mergeMethod = "squash"
 	}
 

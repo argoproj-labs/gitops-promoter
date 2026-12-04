@@ -195,13 +195,13 @@ func (pr *PullRequest) Merge(ctx context.Context, prObj v1alpha1.PullRequest) (s
 	options := &gitlab.AcceptMergeRequestOptions{
 		AutoMerge:                new(false),
 		ShouldRemoveSourceBranch: new(false),
-		Squash:                   new(prObj.Spec.Commit.IsSquash()),
+		Squash:                   new(prObj.Spec.Merge.IsSquash()),
 		SHA:                      new(prObj.Spec.MergeSha),
 	}
 	// Gitlab throws a 422 if you send it an empty commit message. So leave it as nil unless we have a message.
 	if prObj.Spec.Commit.Message != "" {
 		options.MergeCommitMessage = new(prObj.Spec.Commit.Message)
-		if prObj.Spec.Commit.IsSquash() {
+		if prObj.Spec.Merge.IsSquash() {
 			options.SquashCommitMessage = new(prObj.Spec.Commit.Message)
 		}
 	}

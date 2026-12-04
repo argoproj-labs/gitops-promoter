@@ -27,8 +27,9 @@ import (
 // PullRequestMergeSpec configures how promotion pull requests are merged.
 type PullRequestMergeSpecApplyConfiguration struct {
 	// Method is the merge method used when the promoter merges a promotion pull request.
-	// "merge" creates a merge commit (the default). "squash" squashes the pull request into a single commit;
-	// the SCM repository must allow squash merges.
+	// "merge" (the default) merges without squashing. It creates a merge commit, except on SCMs whose repository
+	// settings decide between a merge commit and a fast-forward (GitLab). "squash" squashes the pull request into a
+	// single commit; the SCM repository must allow squash merges.
 	Method *apiv1alpha1.PullRequestMergeMethod `json:"method,omitempty"`
 }
 

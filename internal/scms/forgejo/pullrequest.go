@@ -177,7 +177,7 @@ func (pr *PullRequest) Merge(ctx context.Context, prObj promoterv1alpha1.PullReq
 	}
 
 	style := forgejo.MergeStyleMerge
-	if prObj.Spec.Commit.IsSquash() {
+	if prObj.Spec.Merge.IsSquash() {
 		style = forgejo.MergeStyleSquash
 	}
 

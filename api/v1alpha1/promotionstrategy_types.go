@@ -184,7 +184,7 @@ type PullRequestPolicySpec struct {
 type PullRequestMergeMethod string
 
 const (
-	// PullRequestMergeMethodMerge merges the pull request with a merge commit. This is the default.
+	// PullRequestMergeMethodMerge merges the pull request without squashing it. This is the default.
 	PullRequestMergeMethodMerge PullRequestMergeMethod = "merge"
 	// PullRequestMergeMethodSquash squashes the pull request's commits into a single commit on the target branch.
 	PullRequestMergeMethodSquash PullRequestMergeMethod = "squash"
@@ -193,11 +193,23 @@ const (
 // PullRequestMergeSpec configures how promotion pull requests are merged.
 type PullRequestMergeSpec struct {
 	// Method is the merge method used when the promoter merges a promotion pull request.
-	// "merge" creates a merge commit (the default). "squash" squashes the pull request into a single commit;
-	// the SCM repository must allow squash merges.
+	// "merge" (the default) merges without squashing. It creates a merge commit, except on SCMs whose repository
+	// settings decide between a merge commit and a fast-forward (GitLab). "squash" squashes the pull request into a
+	// single commit; the SCM repository must allow squash merges.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default:=merge
 	Method PullRequestMergeMethod `json:"method,omitempty"`
+}
+
+// IsSquash reports whether the pull request should be squash merged. A nil spec is not a squash.
+func (m *PullRequestMergeSpec) IsSquash() bool {
+	return m != nil && m.Method == PullRequestMergeMethodSquash
+}
+
+// IsMerge reports whether the "merge" method was explicitly requested, as opposed to left unset. Providers whose
+// merge API otherwise falls back to the repository's default strategy use this to ask for a merge commit.
+func (m *PullRequestMergeSpec) IsMerge() bool {
+	return m != nil && m.Method == PullRequestMergeMethodMerge
 }
 
 // PromotionStrategyStatus defines the observed state of PromotionStrategy

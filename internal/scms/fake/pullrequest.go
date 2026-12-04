@@ -278,7 +278,7 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	}
 	beforeSha = strings.TrimSpace(beforeSha)
 
-	if pullRequest.Spec.Commit.IsSquash() {
+	if pullRequest.Spec.Merge.IsSquash() {
 		// Squash merge: stage the source branch's changes and commit them as a single, single-parent commit.
 		_, err = pr.runGitCmd(ctx, gitPath, "merge", "--squash", "origin/"+pullRequest.Spec.SourceBranch)
 		if err != nil {

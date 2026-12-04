@@ -2471,6 +2471,11 @@ func (in *PullRequestSpec) DeepCopyInto(out *PullRequestSpec) {
 	*out = *in
 	out.RepositoryReference = in.RepositoryReference
 	out.Commit = in.Commit
+	if in.Merge != nil {
+		in, out := &in.Merge, &out.Merge
+		*out = new(PullRequestMergeSpec)
+		**out = **in
+	}
 	if in.Labels != nil {
 		in, out := &in.Labels, &out.Labels
 		*out = make([]string, len(*in))

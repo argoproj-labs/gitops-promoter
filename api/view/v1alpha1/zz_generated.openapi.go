@@ -1992,13 +1992,6 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_CommitConfiguration(ref c
 							Format:      "",
 						},
 					},
-					"mergeMethod": {
-						SchemaProps: spec.SchemaProps{
-							Description: "MergeMethod is the method used to merge the pull request. Empty means \"merge\" (a merge commit).",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 				},
 				Required: []string{"message"},
 			},
@@ -5233,7 +5226,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestMergeSpec(ref 
 				Properties: map[string]spec.Schema{
 					"method": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Method is the merge method used when the promoter merges a promotion pull request. \"merge\" creates a merge commit (the default). \"squash\" squashes the pull request into a single commit; the SCM repository must allow squash merges.",
+							Description: "Method is the merge method used when the promoter merges a promotion pull request. \"merge\" (the default) merges without squashing. It creates a merge commit, except on SCMs whose repository settings decide between a merge commit and a fast-forward (GitLab). \"squash\" squashes the pull request into a single commit; the SCM repository must allow squash merges.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -5323,6 +5316,12 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestSpec(ref commo
 							Ref:         ref(apiv1alpha1.CommitConfiguration{}.OpenAPIModelName()),
 						},
 					},
+					"merge": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Merge configures how the pull request is merged. When unset, the pull request is merged without squashing.",
+							Ref:         ref(apiv1alpha1.PullRequestMergeSpec{}.OpenAPIModelName()),
+						},
+					},
 					"mergeSha": {
 						SchemaProps: spec.SchemaProps{
 							Description: "MergeSha is the commit SHA that the head branch must match before the PR can be merged. This prevents a race condition where a PR is merged with a different commit than intended. Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats.",
@@ -5363,7 +5362,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestSpec(ref commo
 			},
 		},
 		Dependencies: []string{
-			apiv1alpha1.CommitConfiguration{}.OpenAPIModelName(), apiv1alpha1.ObjectReference{}.OpenAPIModelName()},
+			apiv1alpha1.CommitConfiguration{}.OpenAPIModelName(), apiv1alpha1.ObjectReference{}.OpenAPIModelName(), apiv1alpha1.PullRequestMergeSpec{}.OpenAPIModelName()},
 	}
 }
 

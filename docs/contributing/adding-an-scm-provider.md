@@ -9,10 +9,11 @@ You also wire the provider into the controller layer (constructor selection from
 
 ## Honor the pull request merge method
 
-`Merge` must merge with the method in `PullRequest.spec.commit.mergeMethod` (see
-[Pull Request Merge Method](../advanced-usage/pull-request-merge-method.md)). Use `pullRequest.Spec.Commit.IsSquash()`
-to pick the provider's squash option, and otherwise create a merge commit. Either way, the merged target SHA is returned
-in `scms.MergeResult.CommitSHA` (or recovered later by `Get`).
+`Merge` must merge with the method in `PullRequest.spec.merge` (see
+[Pull Request Merge Method](../advanced-usage/pull-request-merge-method.md)). Use `pullRequest.Spec.Merge.IsSquash()`
+to pick the provider's squash option, and otherwise create a merge commit. If the provider's merge API falls back to the
+repository's default strategy, request a merge commit when `pullRequest.Spec.Merge.IsMerge()` is true. Either way,
+return the merged target SHA in `scms.MergeResult.CommitSHA`, or leave it for `Get` to recover.
 
 ## Record every SCM API call with `metrics.RecordSCMCall`
 

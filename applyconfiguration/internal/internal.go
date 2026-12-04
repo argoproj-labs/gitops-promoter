@@ -479,9 +479,6 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.CommitConfiguration
   map:
     fields:
-    - name: mergeMethod
-      type:
-        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestMergeMethod
     - name: message
       type:
         scalar: string
@@ -1533,6 +1530,9 @@ var schemaYAML = typed.YAMLObject(`types:
           elementType:
             scalar: string
           elementRelationship: associative
+    - name: merge
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestMergeSpec
     - name: mergeSha
       type:
         scalar: string

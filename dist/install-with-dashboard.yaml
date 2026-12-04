@@ -516,8 +516,9 @@ spec:
                         default: merge
                         description: |-
                           Method is the merge method used when the promoter merges a promotion pull request.
-                          "merge" creates a merge commit (the default). "squash" squashes the pull request into a single commit;
-                          the SCM repository must allow squash merges.
+                          "merge" (the default) merges without squashing. It creates a merge commit, except on SCMs whose repository
+                          settings decide between a merge commit and a fast-forward (GitLab). "squash" squashes the pull request into a
+                          single commit; the SCM repository must allow squash merges.
                         enum:
                         - merge
                         - squash
@@ -6711,8 +6712,9 @@ spec:
                         default: merge
                         description: |-
                           Method is the merge method used when the promoter merges a promotion pull request.
-                          "merge" creates a merge commit (the default). "squash" squashes the pull request into a single commit;
-                          the SCM repository must allow squash merges.
+                          "merge" (the default) merges without squashing. It creates a merge commit, except on SCMs whose repository
+                          settings decide between a merge commit and a fast-forward (GitLab). "squash" squashes the pull request into a
+                          single commit; the SCM repository must allow squash merges.
                         enum:
                         - merge
                         - squash
@@ -7584,13 +7586,6 @@ spec:
                 description: Commit contains configuration for how we will merge/squash/etc
                   the pull request.
                 properties:
-                  mergeMethod:
-                    description: MergeMethod is the method used to merge the pull
-                      request. Empty means "merge" (a merge commit).
-                    enum:
-                    - merge
-                    - squash
-                    type: string
                   message:
                     description: Message is the commit message that will be written
                       for the commit that's made when merging the PR.
@@ -7627,6 +7622,22 @@ spec:
                 maxItems: 10
                 type: array
                 x-kubernetes-list-type: set
+              merge:
+                description: Merge configures how the pull request is merged. When
+                  unset, the pull request is merged without squashing.
+                properties:
+                  method:
+                    default: merge
+                    description: |-
+                      Method is the merge method used when the promoter merges a promotion pull request.
+                      "merge" (the default) merges without squashing. It creates a merge commit, except on SCMs whose repository
+                      settings decide between a merge commit and a fast-forward (GitLab). "squash" squashes the pull request into a
+                      single commit; the SCM repository must allow squash merges.
+                    enum:
+                    - merge
+                    - squash
+                    type: string
+                type: object
               mergeSha:
                 description: |-
                   MergeSha is the commit SHA that the head branch must match before the PR can be merged.

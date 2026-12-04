@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -121,16 +120,19 @@ var _ = Describe("PromotionStrategy squash merge", func() {
 				}
 			}, constants.EventuallyTimeout).Should(Succeed())
 
-			By("checking that each environment branch tip is a single-parent squash commit " + label)
+			// A squash leaves the merged proposed commit out of the environment branch's history, whereas a merge commit
+			// makes it an ancestor. This holds whether the provider lands the squash commit directly or, like GitLab with
+			// merge commits enabled, wraps it in a merge commit whose second parent is the squash commit.
+			By("checking that each environment branch does not contain the merged proposed commit " + label)
 			_, err = runGitCmd(ctx, gitPath, "fetch", "origin")
 			Expect(err).NotTo(HaveOccurred())
 			for _, env := range promotionStrategy.Spec.Environments {
 				var ctp promoterv1alpha1.ChangeTransferPolicy
 				Expect(k8sClient.Get(ctx, ctpKey(env.Branch), &ctp)).To(Succeed())
-				parents, err := runGitCmd(ctx, gitPath, "rev-list", "--parents", "-n", "1", ctp.Status.Active.Hydrated.Sha)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(strings.Fields(parents)).To(HaveLen(2),
-					"environment %s tip %s should have exactly one parent, got %q", env.Branch, ctp.Status.Active.Hydrated.Sha, parents)
+				_, err := runGitCmd(ctx, gitPath, "merge-base", "--is-ancestor", ctp.Status.Proposed.Hydrated.Sha, ctp.Status.Active.Hydrated.Sha)
+				Expect(err).To(HaveOccurred(),
+					"environment %s: proposed commit %s should not be an ancestor of the squashed tip %s",
+					env.Branch, ctp.Status.Proposed.Hydrated.Sha, ctp.Status.Active.Hydrated.Sha)
 			}
 		}
 	})

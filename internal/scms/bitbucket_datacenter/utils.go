@@ -151,7 +151,7 @@ type pullRequestPayload struct {
 const mergeStrategyNoFastForward = "no-ff"
 
 // mergeStrategySquash is the Bitbucket DataCenter/Server ID of the "Squash" strategy, used when a pull request's
-// spec.commit.mergeMethod is "squash". The repository must have the strategy enabled.
+// spec.merge.method is "squash". The repository must have the strategy enabled.
 const mergeStrategySquash = "squash"
 
 // mergeRequest is the request body for merging a pull request.

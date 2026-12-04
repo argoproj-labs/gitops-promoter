@@ -279,7 +279,7 @@ func (pr *PullRequest) Merge(ctx context.Context, prObj v1alpha1.PullRequest) (s
 	path := fmt.Sprintf("%s/%d/merge?version=%d", prPath(projectKey, repoSlug), prID, current.Version)
 
 	strategyID := mergeStrategyNoFastForward
-	if prObj.Spec.Commit.IsSquash() {
+	if prObj.Spec.Merge.IsSquash() {
 		strategyID = mergeStrategySquash
 	}
 
