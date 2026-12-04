@@ -204,8 +204,15 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 				Recorder:    events.NewFakeRecorder(100),
 				SettingsMgr: settingsMgr,
 			}
-			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name + "-simple", Namespace: "default"}})
-			Expect(err).NotTo(HaveOccurred())
+			// managerClient goes through the fault-injecting transport (K8S_FAULT_PROBABILITY), and this direct
+			// call has no workqueue to retry it, so retry like a reconcile would. Only the error is retried;
+			// RequeueAfter is asserted once afterwards so a wrong duration fails immediately.
+			var result ctrl.Result
+			Eventually(func(g Gomega) {
+				var err error
+				result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name + "-simple", Namespace: "default"}})
+				g.Expect(err).NotTo(HaveOccurred())
+			}, constants.EventuallyTimeout).Should(Succeed())
 			Expect(result.RequeueAfter).To(Equal(want))
 		})
 	})
