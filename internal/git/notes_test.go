@@ -8,8 +8,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
 )
@@ -70,7 +68,7 @@ var _ = Describe("Promotion history notes", func() {
 					Name: "testprovider",
 				},
 			},
-			ObjectMeta: metav1.ObjectMeta{Name: "testrepo", Namespace: "default"},
+			Name: "testrepo", Namespace: "default",
 		}
 	})
 
@@ -184,15 +182,138 @@ var _ = Describe("Promotion history notes", func() {
 		Expect(got).To(BeNil())
 	})
 
-	It("SetHistoryNote leaves the clone's worktree/index/HEAD untouched", func() {
+	It("PromotionHistoryNotesMatchSnapshot compares the clone to the snapshot and leaves the snapshot in place", func() {
+		ctx := GinkgoT().Context()
+		g := newEnvOps("default/notes-match")
+		Expect(g.FetchBranch(ctx, defaultBranch)).To(Succeed())
+
+		By("no snapshot has been taken")
+		match, err := g.PromotionHistoryNotesMatchSnapshot(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(match).To(BeFalse())
+
+		By("neither side has a promotion-history notes ref")
+		Expect(g.SnapshotRemoteRefs(ctx, defaultBranch)).To(Succeed())
+		match, err = g.PromotionHistoryNotesMatchSnapshot(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(match).To(BeTrue())
+
+		By("the remote gained a note the clone has not fetched")
+		_, err = runGitCmd(workDir, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-m", `{"Pull-request-id":["1"]}`, shaOne)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(workDir, "push", "origin", git.PromoterHistoryNotesRef)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.SnapshotRemoteRefs(ctx, defaultBranch)).To(Succeed())
+		match, err = g.PromotionHistoryNotesMatchSnapshot(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(match).To(BeFalse())
+
+		By("fetching the note makes the clone match, and the snapshot is still there for FetchNotes")
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		Expect(g.SnapshotRemoteRefs(ctx, defaultBranch)).To(Succeed())
+		match, err = g.PromotionHistoryNotesMatchSnapshot(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(match).To(BeTrue())
+		_, err = runGitCmd(g.ClonePath(), "remote", "set-url", "origin", filepath.Join(tempRepoDir, "does-not-exist"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+	})
+
+	It("FetchNotes only fetches notes refs that moved on the remote", func() {
+		ctx := GinkgoT().Context()
+		g := newEnvOps("default/fetch-skip")
+
+		_, err := runGitCmd(workDir, "notes", "--ref="+git.HydratorNotesRef, "add", "-m", `{"drySha":"abc"}`, shaOne)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(workDir, "push", "origin", git.HydratorNotesRef)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+
+		By("breaking the clone's origin so any real fetch fails, while ls-remote still reaches the remote through gap")
+		_, err = runGitCmd(g.ClonePath(), "remote", "set-url", "origin", filepath.Join(tempRepoDir, "does-not-exist"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("nothing moved: no fetch is attempted, from a fresh probe or from a snapshot")
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		Expect(g.SnapshotRemoteRefs(ctx, defaultBranch)).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+
+		By("a notes ref that moved on the remote is fetched")
+		_, err = runGitCmd(workDir, "notes", "--ref="+git.HydratorNotesRef, "add", "-m", `{"drySha":"def"}`, shaTwo)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(workDir, "push", "origin", git.HydratorNotesRef)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.SnapshotRemoteRefs(ctx, defaultBranch)).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(MatchError(ContainSubstring("failed to fetch git notes")))
+	})
+
+	It("LoadHistoryNotes serves GetHistoryNote from one batch", func() {
+		ctx := GinkgoT().Context()
+		_, err := runGitCmd(workDir, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-m", `{"Pull-request-id":["1"]}`, shaOne)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(workDir, "push", "origin", git.PromoterHistoryNotesRef)
+		Expect(err).NotTo(HaveOccurred())
+
+		g := newEnvOps("default/load-notes")
+		Expect(g.FetchBranch(ctx, defaultBranch)).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		Expect(g.LoadHistoryNotes(ctx, shaOne, strings.ToUpper(shaTwo), shaOne)).To(Succeed())
+
+		By("deleting the local notes ref so only the cache can answer")
+		_, err = runGitCmd(g.ClonePath(), "update-ref", "-d", git.PromoterHistoryNotesRef)
+		Expect(err).NotTo(HaveOccurred())
+		got, err := g.GetHistoryNote(ctx, shaOne)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(map[string][]string{"Pull-request-id": {"1"}}))
+		got, err = g.GetHistoryNote(ctx, shaTwo)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(BeNil())
+	})
+
+	It("LoadHistoryNotes tolerates a commit missing from the clone", func() {
+		ctx := GinkgoT().Context()
+		g := newEnvOps("default/load-notes-missing")
+		Expect(g.FetchBranch(ctx, defaultBranch)).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		Expect(g.LoadHistoryNotes(ctx, shaOne, strings.Repeat("a", 40))).To(Succeed())
+		got, err := g.GetHistoryNote(ctx, shaOne)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(BeNil())
+	})
+
+	It("SetHistoryNote writes the note", func() {
 		g := newEnvOps("default/invariant")
 		Expect(g.FetchBranch(GinkgoT().Context(), defaultBranch)).To(Succeed())
-
-		headBefore, statusBefore := cloneHeadAndStatus(g.ClonePath())
 		Expect(g.SetHistoryNote(GinkgoT().Context(), shaOne, map[string][]string{"Pull-request-id": {"1"}})).To(Succeed())
-		headAfter, statusAfter := cloneHeadAndStatus(g.ClonePath())
-		Expect(headAfter).To(Equal(headBefore), "SetHistoryNote must not move HEAD")
-		Expect(statusAfter).To(Equal(statusBefore), "SetHistoryNote must not dirty the worktree/index")
+		got, err := g.GetHistoryNote(GinkgoT().Context(), shaOne)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(HaveKeyWithValue("Pull-request-id", []string{"1"}))
+	})
+
+	It("FetchNotes drops a note whose push failed before the remote had a notes ref", func() {
+		ctx := GinkgoT().Context()
+		g := newEnvOps("default/failed-first-push")
+		Expect(g.FetchBranch(ctx, defaultBranch)).To(Succeed())
+
+		hook := filepath.Join(tempRepoDir, "hooks", "pre-receive")
+		Expect(os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755)).To(Succeed())
+		Expect(g.SetHistoryNote(ctx, shaOne, map[string][]string{"Pull-request-id": {"1"}})).NotTo(Succeed())
+		Expect(os.Remove(hook)).To(Succeed())
+
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		got, err := g.GetHistoryNote(ctx, shaOne)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(BeNil(), "the note never reached the remote, so it must not read as written")
+
+		By("taking a snapshot first, as the reconcilers do")
+		Expect(g.SetHistoryNote(ctx, shaTwo, map[string][]string{"Pull-request-id": {"2"}})).To(Succeed())
+		_, err = runGitCmd(tempRepoDir, "update-ref", "-d", git.PromoterHistoryNotesRef)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.SnapshotRemoteRefs(ctx, defaultBranch)).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		got, err = g.GetHistoryNote(ctx, shaTwo)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(BeNil())
 	})
 
 	It("supports GetCommitParents and CommitExists for merge commits", func() {

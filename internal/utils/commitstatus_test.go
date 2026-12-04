@@ -2,8 +2,10 @@ package utils_test
 
 import (
 	"context"
+	"encoding/json"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	acv1alpha1 "github.com/argoproj-labs/gitops-promoter/applyconfiguration/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	. "github.com/onsi/ginkgo/v2"
@@ -14,6 +16,35 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+var _ = Describe("publishTo JSON", func() {
+	It("omits a nil pointer and encodes an empty list", func() {
+		nilList, err := json.Marshal(promoterv1alpha1.CommitStatusSpec{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(nilList)).NotTo(ContainSubstring(`"publishTo"`))
+
+		empty := []promoterv1alpha1.CommitStatusPublishTo{}
+		encoded, err := json.Marshal(promoterv1alpha1.CommitStatusSpec{PublishTo: &empty})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(encoded)).To(ContainSubstring(`"publishTo":[]`))
+
+		gate, err := json.Marshal(promoterv1alpha1.WebRequestCommitStatusSpec{PublishTo: &empty})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(gate)).To(ContainSubstring(`"publishTo":[]`))
+	})
+})
+
+var _ = Describe("generated publishTo JSON", func() {
+	It("encodes an explicit empty list and omits an unset field", func() {
+		raw, err := json.Marshal(acv1alpha1.CommitStatusSpec().WithPublishTo([]promoterv1alpha1.CommitStatusPublishTo{}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(raw)).To(ContainSubstring(`"publishTo":[]`))
+
+		omitted, err := json.Marshal(acv1alpha1.CommitStatusSpec())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(omitted)).NotTo(ContainSubstring(`"publishTo"`))
+	})
+})
 
 var _ = Describe("CommitStatusGateLabelKeyForParent", func() {
 	DescribeTable("derives parent gate label keys from parent Kind",
@@ -40,9 +71,7 @@ var _ = Describe("CommitStatusStandardLabels", func() {
 
 	It("returns parent gate, environment, and commit-status key labels", func() {
 		parent := &promoterv1alpha1.TimedCommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "my-timed",
-			},
+			Name: "my-timed",
 		}
 		labels := utils.CommitStatusStandardLabels(parent, "environment/development", "timer")
 		Expect(labels).To(Equal(map[string]string{
@@ -55,10 +84,8 @@ var _ = Describe("CommitStatusStandardLabels", func() {
 	It("stamps instance-id from settings.ControllerInstanceID when configured", func() {
 		settings.SetControllerInstanceIDForTest(new("wave-0"))
 		parent := &promoterv1alpha1.WebRequestCommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "wrcs",
-				Namespace: "ns",
-			},
+			Name:      "wrcs",
+			Namespace: "ns",
 		}
 		labels := utils.CommitStatusStandardLabels(parent, "env/dev", "key")
 		Expect(labels[promoterv1alpha1.InstanceIDLabel]).To(Equal("wave-0"))
@@ -97,11 +124,9 @@ var _ = Describe("CleanupOrphanedCommitStatuses", func() {
 		Expect(promoterv1alpha1.AddToScheme(scheme)).To(Succeed())
 
 		owner = &promoterv1alpha1.TimedCommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-timed",
-				Namespace: "default",
-				UID:       "owner-uid",
-			},
+			Name:      "my-timed",
+			Namespace: "default",
+			UID:       "owner-uid",
 		}
 		// Buffer must fit Eventf calls in this test; the fake recorder drops events when full.
 		recorder = events.NewFakeRecorder(100)
@@ -110,47 +135,51 @@ var _ = Describe("CleanupOrphanedCommitStatuses", func() {
 	It("deletes owned CommitStatuses not in the valid set", func() {
 		gateLabel := utils.CommitStatusGateLabelKeyForParent(owner)
 		valid := &promoterv1alpha1.CommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "valid-cs",
-				Namespace: "default",
-				Labels: map[string]string{
-					gateLabel: utils.KubeSafeLabel(owner.Name),
-				},
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: promoterv1alpha1.GroupVersion.String(),
-					Kind:       "TimedCommitStatus",
-					Name:       owner.Name,
-					UID:        owner.UID,
-					Controller: new(true),
-				}},
+			Name:      "valid-cs",
+			Namespace: "default",
+			Labels: map[string]string{
+				gateLabel: utils.KubeSafeLabel(owner.Name),
 			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: promoterv1alpha1.GroupVersion.String(),
+				Kind:       "TimedCommitStatus",
+				Name:       owner.Name,
+				UID:        owner.UID,
+				Controller: new(true),
+			}},
 		}
 		orphan := &promoterv1alpha1.CommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            "orphan-cs",
-				Namespace:       "default",
-				Labels:          map[string]string{gateLabel: utils.KubeSafeLabel(owner.Name)},
-				OwnerReferences: valid.OwnerReferences,
-			},
+			Name:            "orphan-cs",
+			Namespace:       "default",
+			Labels:          map[string]string{gateLabel: utils.KubeSafeLabel(owner.Name)},
+			OwnerReferences: valid.OwnerReferences,
 		}
 		otherOwner := &promoterv1alpha1.CommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "other-owner-cs",
-				Namespace: "default",
-				Labels: map[string]string{
-					gateLabel: utils.KubeSafeLabel(owner.Name),
-				},
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: promoterv1alpha1.GroupVersion.String(),
-					Kind:       "TimedCommitStatus",
-					Name:       "other",
-					UID:        "other-uid",
-					Controller: new(true),
-				}},
+			Name:      "other-owner-cs",
+			Namespace: "default",
+			Labels: map[string]string{
+				gateLabel: utils.KubeSafeLabel(owner.Name),
 			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: promoterv1alpha1.GroupVersion.String(),
+				Kind:       "TimedCommitStatus",
+				Name:       "other",
+				UID:        "other-uid",
+				Controller: new(true),
+			}},
 		}
 
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(valid, orphan, otherOwner).Build()
+		// Controlled by owner but missing the gate label: still matched by the owner index, but the
+		// label selector keeps it, as before the index was used.
+		unlabeled := &promoterv1alpha1.CommitStatus{
+			Name:            "unlabeled-cs",
+			Namespace:       "default",
+			OwnerReferences: valid.OwnerReferences,
+		}
+
+		cl := fake.NewClientBuilder().WithScheme(scheme).
+			WithIndex(&promoterv1alpha1.CommitStatus{}, utils.ControllerOwnerUIDField, utils.ControllerOwnerUIDIndexValues).
+			WithObjects(valid, orphan, otherOwner, unlabeled).Build()
 		err := utils.CleanupOrphanedCommitStatuses(ctx, cl, recorder, owner, []*promoterv1alpha1.CommitStatus{valid})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -160,6 +189,6 @@ var _ = Describe("CleanupOrphanedCommitStatuses", func() {
 		for i := range remaining.Items {
 			names[i] = remaining.Items[i].Name
 		}
-		Expect(names).To(ConsistOf("valid-cs", "other-owner-cs"))
+		Expect(names).To(ConsistOf("valid-cs", "other-owner-cs", "unlabeled-cs"))
 	})
 })

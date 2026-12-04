@@ -24,11 +24,11 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -53,7 +53,7 @@ type ClusterScmProviderReconciler struct {
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=clusterscmproviders/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=clusterscmproviders/finalizers,verbs=update
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=gitrepositories,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -75,20 +75,27 @@ func (r *ClusterScmProviderReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, fmt.Errorf("failed to get ClusterScmProvider: %w", err)
 	}
 
-	// Remove any existing Ready condition. We want to start fresh.
-	previousReady = utils.RemoveReadyCondition(&clusterScmProvider)
-
 	if err := ensureControllerInstanceIDStable(ctx, r.SettingsMgr); err != nil {
 		return ctrl.Result{}, err
 	}
 
+	// Finalizer handling runs before RemoveReadyCondition, matching ChangeTransferPolicy and
+	// RestoreActiveCommit: anything that mutates clusterScmProvider ahead of the fresh-status reset
+	// below should run first so it can't reintroduce a condition RemoveReadyCondition already cleared.
 	if deleted, err := r.handleFinalizer(ctx, &clusterScmProvider); err != nil || deleted {
 		return ctrl.Result{}, err
 	}
 
+	// Remove any existing Ready condition. We want to start fresh.
+	previousReady = utils.RemoveReadyCondition(&clusterScmProvider)
+
 	// Add finalizer to referenced Secret if it exists
 	if err := r.ensureSecretFinalizer(ctx, &clusterScmProvider); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to ensure Secret finalizer: %w", err)
+	}
+
+	if err := r.removeStaleSecretFinalizers(ctx); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to remove stale Secret finalizers: %w", err)
 	}
 
 	return ctrl.Result{}, nil
@@ -136,7 +143,23 @@ func (r *ClusterScmProviderReconciler) handleFinalizer(ctx context.Context, clus
 		return dependentRepos, nil
 	}
 
-	deleted, err := handleResourceFinalizerWithDependencies(
+	// Remove the Secret finalizer before releasing the ClusterScmProvider's own finalizer. Once
+	// the ClusterScmProvider's finalizer list is empty the apiserver deletes it immediately,
+	// leaving nothing to retry from; if the Secret update failed by that point its finalizer
+	// would be stuck forever. Removing the Secret finalizer first means a failure here simply
+	// returns an error, the ClusterScmProvider (and its finalizer) is untouched, and the next
+	// reconcile retries both steps.
+	if !clusterScmProvider.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(clusterScmProvider, promoterv1alpha1.ClusterScmProviderFinalizer) {
+		if dependents, err := checkDependencies(); err != nil {
+			return false, fmt.Errorf("failed to check for dependent resources: %w", err)
+		} else if len(dependents) == 0 {
+			if err := r.removeSecretFinalizer(ctx, clusterScmProvider); err != nil {
+				return false, fmt.Errorf("failed to remove Secret finalizer: %w", err)
+			}
+		}
+	}
+
+	return handleResourceFinalizerWithDependencies(
 		ctx,
 		r.Client,
 		r.Recorder,
@@ -145,15 +168,6 @@ func (r *ClusterScmProviderReconciler) handleFinalizer(ctx context.Context, clus
 		"ClusterScmProvider",
 		checkDependencies,
 	)
-
-	// If we're being deleted and finalizer was removed, also remove Secret finalizer
-	if deleted && err == nil {
-		if err := r.removeSecretFinalizer(ctx, clusterScmProvider); err != nil {
-			return false, fmt.Errorf("failed to remove Secret finalizer: %w", err)
-		}
-	}
-
-	return deleted, err
 }
 
 func (r *ClusterScmProviderReconciler) ensureSecretFinalizer(ctx context.Context, clusterScmProvider *promoterv1alpha1.ClusterScmProvider) error {
@@ -204,6 +218,28 @@ func (r *ClusterScmProviderReconciler) removeSecretFinalizer(ctx context.Context
 	)
 }
 
+func (r *ClusterScmProviderReconciler) removeStaleSecretFinalizers(ctx context.Context) error {
+	var clusterScmProviders promoterv1alpha1.ClusterScmProviderList
+	if err := r.List(ctx, &clusterScmProviders); err != nil {
+		return fmt.Errorf("failed to list ClusterScmProviders: %w", err)
+	}
+
+	referenced := make(map[string]bool, len(clusterScmProviders.Items))
+	for _, csp := range clusterScmProviders.Items {
+		if csp.Spec.SecretRef != nil {
+			referenced[csp.Spec.SecretRef.Name] = true
+		}
+	}
+
+	return removeUnreferencedSecretFinalizers(
+		ctx,
+		r.Client,
+		r.SettingsMgr.GetControllerNamespace(),
+		promoterv1alpha1.ClusterScmProviderSecretFinalizer,
+		referenced,
+	)
+}
+
 func (r *ClusterScmProviderReconciler) enqueueClusterScmProviderForGitRepository(_ context.Context, obj client.Object) []reconcile.Request {
 	gitRepo, ok := obj.(*promoterv1alpha1.GitRepository)
 	if !ok || gitRepo.Spec.ScmProviderRef.Name == "" {
@@ -213,6 +249,6 @@ func (r *ClusterScmProviderReconciler) enqueueClusterScmProviderForGitRepository
 		return nil
 	}
 	return []reconcile.Request{{
-		NamespacedName: types.NamespacedName{Name: gitRepo.Spec.ScmProviderRef.Name},
+		Name: gitRepo.Spec.ScmProviderRef.Name,
 	}}
 }

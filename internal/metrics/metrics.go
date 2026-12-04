@@ -1,9 +1,11 @@
 //nolint:goconst // Prometheus label names are inlined next to metric definitions; extracting constants hurts readability.
-package metrics
+package metrics //nolint:revive // max-public-structs: counts every exported type, and these label and result types are the metric vocabulary that belongs next to the metric definitions.
 
 import (
 	"context"
+	"maps"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -59,6 +61,10 @@ const (
 	SCMAPICommitStatus SCMAPI = "CommitStatus"
 	// SCMAPIPullRequest is used for operations related to pull requests.
 	SCMAPIPullRequest SCMAPI = "PullRequest"
+	// SCMAPIProvider is for provider-specific calls other than the Promoter APIs
+	// (pull requests, commit statuses, and similar). Listing GitHub App
+	// installations is one example.
+	SCMAPIProvider SCMAPI = "Provider"
 )
 
 // SCMOperation represents the type of operation being performed on the SCM API.
@@ -81,8 +87,24 @@ const (
 	SCMOperationAddLabels SCMOperation = "add-labels"
 	// SCMOperationCreateLabel is used when creating repository or project labels before applying them to pull requests.
 	SCMOperationCreateLabel SCMOperation = "create-label"
+	// SCMOperationListLabels is used when listing repository labels. Each page is one call.
+	SCMOperationListLabels SCMOperation = "list-labels"
 	// SCMOperationRemoveLabels is used when removing labels from pull requests.
 	SCMOperationRemoveLabels SCMOperation = "remove-labels"
+)
+
+// GitHubSCMProviderOperation is a GitHub-specific operation outside the shared
+// SCMOperation values. The Prometheus operation label is still this string;
+// scm_provider identifies which provider resource made the call.
+type GitHubSCMProviderOperation string
+
+const (
+	// GitHubSCMProviderOperationGetOrgInstallation gets a GitHub App's installation
+	// on an organization to resolve its installation ID.
+	GitHubSCMProviderOperationGetOrgInstallation GitHubSCMProviderOperation = "get-org-installation"
+	// GitHubSCMProviderOperationGetUserInstallation gets a GitHub App's installation
+	// on a user account, when the repository owner is not an organization.
+	GitHubSCMProviderOperationGetUserInstallation GitHubSCMProviderOperation = "get-user-installation"
 )
 
 // RateLimit represents the rate limit information for SCM API calls.
@@ -96,14 +118,19 @@ type RateLimit struct {
 }
 
 var (
-	// Labels for git_operations metrics
-	gitOperationLabels = []string{"git_repository", "scm_provider", "scm_provider_kind", "operation", "result"}
+	// Labels for git_operations metrics.
+	// Namespace labels sit next to the resource name so same-named resources in different namespaces stay separate.
+	// scm_provider_namespace is empty for ClusterScmProvider.
+	gitOperationLabels = []string{"git_repository", "git_repository_namespace", "scm_provider", "scm_provider_namespace", "scm_provider_kind", "operation", "result"}
 
-	// Labels for scm_calls metrics
-	scmCallLabels = []string{"git_repository", "scm_provider", "scm_provider_kind", "api", "operation", "response_code"}
+	// Labels for scm_calls metrics.
+	scmCallLabels = []string{"git_repository", "git_repository_namespace", "scm_provider", "scm_provider_namespace", "scm_provider_kind", "api", "operation", "response_code"}
 
-	// Labels for scm_calls_rate_limit metrics
-	scmCallRateLimitLabels = []string{"scm_provider", "scm_provider_kind"}
+	// Labels for scm_calls_rate_limit metrics.
+	// scm_provider_namespace is empty for ClusterScmProvider.
+	// scm_account separates buckets when one provider credential is shared across accounts
+	// (GitHub App installations). Empty means the credential is the whole bucket.
+	scmCallRateLimitLabels = []string{"scm_provider", "scm_provider_namespace", "scm_provider_kind", "scm_account"}
 
 	// Labels for WebRequestCommitStatus outbound HTTP metrics
 	webRequestCommitStatusHTTPLabels = []string{"namespace", "name", "response_code"}
@@ -249,51 +276,105 @@ func init() {
 	)
 }
 
-// scmProviderKindLabel returns spec.scmProviderRef.kind, defaulting to ScmProvider when unset (matches the CRD default).
-func scmProviderKindLabel(gitRepo *v1alpha1.GitRepository) string {
-	if gitRepo == nil {
-		return "ScmProvider"
+var (
+	// gitRepositoryLabelsMu is held for reading while recording, so SetGitRepositoryLabels cannot reset the
+	// metrics between a recorder reading the mode and writing a series under the old mode.
+	gitRepositoryLabelsMu  sync.RWMutex
+	gitRepositoryLabelMode = v1alpha1.MetricLabelModeAll
+)
+
+// SetGitRepositoryLabels sets which git_operations_* and scm_calls_* metrics carry the git_repository
+// and git_repository_namespace labels (ControllerConfiguration spec.metrics.labels.gitRepository).
+// When the value changes, metrics whose labels change are reset so series recorded under the old
+// value don't linger.
+func SetGitRepositoryLabels(mode v1alpha1.MetricLabelMode) {
+	gitRepositoryLabelsMu.Lock()
+	defer gitRepositoryLabelsMu.Unlock()
+
+	previous := gitRepositoryLabelMode
+	gitRepositoryLabelMode = mode
+	if countersKeepRepository(previous) != countersKeepRepository(mode) {
+		gitOperationsTotal.Reset()
+		scmCallsTotal.Reset()
 	}
-	if gitRepo.Spec.ScmProviderRef.Kind == "" {
-		return "ScmProvider"
+	if histogramsKeepRepository(previous) != histogramsKeepRepository(mode) {
+		gitOperationsDurationSeconds.Reset()
+		scmCallsDurationSeconds.Reset()
 	}
-	return gitRepo.Spec.ScmProviderRef.Kind
+}
+
+func countersKeepRepository(mode v1alpha1.MetricLabelMode) bool {
+	return mode != v1alpha1.MetricLabelModeNone
+}
+
+func histogramsKeepRepository(mode v1alpha1.MetricLabelMode) bool {
+	return mode != v1alpha1.MetricLabelModeCounters && mode != v1alpha1.MetricLabelModeNone
+}
+
+// withRepositoryLabels returns labels unchanged when keep is true, otherwise a copy with the
+// repository labels blanked. The label names stay so the series match the registered label set.
+func withRepositoryLabels(labels prometheus.Labels, keep bool) prometheus.Labels {
+	if keep {
+		return labels
+	}
+	blanked := make(prometheus.Labels, len(labels))
+	maps.Copy(blanked, labels)
+	blanked["git_repository"] = ""
+	blanked["git_repository_namespace"] = ""
+	return blanked
 }
 
 // RecordGitOperation records both the increment and observation for git operations.
 func RecordGitOperation(gitRepo *v1alpha1.GitRepository, operation GitOperation, result GitOperationResult, duration time.Duration) {
-	kind := scmProviderKindLabel(gitRepo)
 	labels := prometheus.Labels{
-		"git_repository":    gitRepo.Name,
-		"scm_provider":      gitRepo.Spec.ScmProviderRef.Name,
-		"scm_provider_kind": kind,
-		"operation":         string(operation),
-		"result":            string(result),
+		"git_repository":           gitRepo.Name,
+		"git_repository_namespace": gitRepo.Namespace,
+		"scm_provider":             gitRepo.SCMCallSCMProvider(),
+		"scm_provider_namespace":   gitRepo.SCMCallSCMProviderNamespace(),
+		"scm_provider_kind":        gitRepo.SCMCallSCMProviderKind(),
+		"operation":                string(operation),
+		"result":                   string(result),
 	}
-	gitOperationsTotal.With(labels).Inc()
-	gitOperationsDurationSeconds.With(labels).Observe(duration.Seconds())
+	gitRepositoryLabelsMu.RLock()
+	defer gitRepositoryLabelsMu.RUnlock()
+	gitOperationsTotal.With(withRepositoryLabels(labels, countersKeepRepository(gitRepositoryLabelMode))).Inc()
+	gitOperationsDurationSeconds.With(withRepositoryLabels(labels, histogramsKeepRepository(gitRepositoryLabelMode))).Observe(duration.Seconds())
 }
 
 // RecordSCMCall records both the increment and observation for SCM API calls, and optionally observes rate limit metrics.
 // It emits a structured debug log (verbosity V(1); enable with e.g. --zap-log-level=1) for each call, matching metric labels.
-func RecordSCMCall(ctx context.Context, gitRepo *v1alpha1.GitRepository, api SCMAPI, operation SCMOperation, responseCode int, duration time.Duration, rateLimit *RateLimit) {
-	kind := scmProviderKindLabel(gitRepo)
+// scope is typically a *GitRepository or GenericScmProvider (provider-only calls use empty git_repository labels).
+// operation is an SCMOperation, or a provider-specific type such as GitHubSCMProviderOperation. Both are recorded on the operation label.
+func RecordSCMCall[O ~string](ctx context.Context, scope v1alpha1.SCMCallScope, api SCMAPI, operation O, responseCode int, duration time.Duration, rateLimit *RateLimit) {
+	scmProvider := scope.SCMCallSCMProvider()
+	scmProviderKind := scope.SCMCallSCMProviderKind()
+	gitRepository := scope.SCMCallGitRepository()
+	gitRepositoryNamespace := scope.SCMCallGitRepositoryNamespace()
+	scmProviderNamespace := scope.SCMCallSCMProviderNamespace()
+	scmAccount := scope.SCMCallAccount()
+
 	labels := prometheus.Labels{
-		"git_repository":    gitRepo.Name,
-		"scm_provider":      gitRepo.Spec.ScmProviderRef.Name,
-		"scm_provider_kind": kind,
-		"api":               string(api),
-		"operation":         string(operation),
-		"response_code":     strconv.Itoa(responseCode),
+		"git_repository":           gitRepository,
+		"git_repository_namespace": gitRepositoryNamespace,
+		"scm_provider":             scmProvider,
+		"scm_provider_namespace":   scmProviderNamespace,
+		"scm_provider_kind":        scmProviderKind,
+		"api":                      string(api),
+		"operation":                string(operation),
+		"response_code":            strconv.Itoa(responseCode),
 	}
-	scmCallsTotal.With(labels).Inc()
-	scmCallsDurationSeconds.With(labels).Observe(duration.Seconds())
+	gitRepositoryLabelsMu.RLock()
+	scmCallsTotal.With(withRepositoryLabels(labels, countersKeepRepository(gitRepositoryLabelMode))).Inc()
+	scmCallsDurationSeconds.With(withRepositoryLabels(labels, histogramsKeepRepository(gitRepositoryLabelMode))).Observe(duration.Seconds())
+	gitRepositoryLabelsMu.RUnlock()
 
 	log.FromContext(ctx).V(1).Info("SCM API call",
-		"git_repository", gitRepo.Name,
-		"git_repository_namespace", gitRepo.Namespace,
-		"scm_provider", gitRepo.Spec.ScmProviderRef.Name,
-		"scm_provider_kind", kind,
+		"git_repository", gitRepository,
+		"git_repository_namespace", gitRepositoryNamespace,
+		"scm_provider", scmProvider,
+		"scm_provider_namespace", scmProviderNamespace,
+		"scm_provider_kind", scmProviderKind,
+		"scm_account", scmAccount,
 		"api", string(api),
 		"operation", string(operation),
 		"response_code", responseCode,
@@ -302,8 +383,10 @@ func RecordSCMCall(ctx context.Context, gitRepo *v1alpha1.GitRepository, api SCM
 
 	if rateLimit != nil {
 		rateLimitLabels := prometheus.Labels{
-			"scm_provider":      gitRepo.Spec.ScmProviderRef.Name,
-			"scm_provider_kind": kind,
+			"scm_provider":           scmProvider,
+			"scm_provider_namespace": scmProviderNamespace,
+			"scm_provider_kind":      scmProviderKind,
+			"scm_account":            scmAccount,
 		}
 
 		scmCallsRateLimitLimit.With(rateLimitLabels).Set(float64(rateLimit.Limit))

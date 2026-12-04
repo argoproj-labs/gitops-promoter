@@ -61,13 +61,16 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create a PromotionStrategy resource FIRST (dependency)
 			promotionStrategy := &promoterv1alpha1.PromotionStrategy{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "example-promotion-strategy",
-				},
+				Namespace: "default",
+				Name:      "example-promotion-strategy",
 				Spec: promoterv1alpha1.PromotionStrategySpec{
 					RepositoryReference: promoterv1alpha1.ObjectReference{
 						Name: "example-repo",
+					},
+					OrderCommitStatusRef: promoterv1alpha1.OrderCommitStatusRef{
+						Group: promoterv1alpha1.SchemeGroupVersion.Group,
+						Kind:  "DependentsSuccessfulCommitStatus",
+						Name:  "example-promotion-strategy-dscs",
 					},
 					Environments: []promoterv1alpha1.Environment{
 						{
@@ -77,14 +80,19 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+			Expect(k8sClient.Create(ctx, &promoterv1alpha1.DependentsSuccessfulCommitStatus{
+				Name: "example-promotion-strategy-dscs", Namespace: "default",
+				Spec: promoterv1alpha1.DependentsSuccessfulCommitStatusSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "example-promotion-strategy"},
+					Key:                  promoterv1alpha1.DependentsSuccessfulCommitStatusKey,
+				},
+			})).To(Succeed())
 
 			// Create ArgoCDCommitStatus SECOND (before Application!)
 			// This ensures the controller's secondary watch on Applications will find this resource
 			commitStatus := &promoterv1alpha1.ArgoCDCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "test-status",
-				},
+				Namespace: "default",
+				Name:      "test-status",
 				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "example-promotion-strategy"},
 					ApplicationSelector: &metav1.LabelSelector{
@@ -96,12 +104,10 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create Application LAST (with empty TargetBranch to trigger validation error)
 			app := &argocd.Application{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "test-app",
-					Labels: map[string]string{
-						"app": "demo",
-					},
+				Namespace: "default",
+				Name:      "test-app",
+				Labels: map[string]string{
+					"app": "demo",
 				},
 				Spec: argocd.ApplicationSpec{
 					SourceHydrator: &argocd.SourceHydrator{
@@ -180,16 +186,12 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create Application WITHOUT SourceHydrator, using spec.source instead
 			app := &argocd.Application{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "Application",
-					APIVersion: "argoproj.io/v1alpha1",
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "test-app-non-hydrator",
-					Labels: map[string]string{
-						"test": "non-hydrator",
-					},
+				Kind:       "Application",
+				APIVersion: "argoproj.io/v1alpha1",
+				Namespace:  "default",
+				Name:       "test-app-non-hydrator",
+				Labels: map[string]string{
+					"test": "non-hydrator",
 				},
 				Spec: argocd.ApplicationSpec{
 					Source: &argocd.Source{
@@ -212,10 +214,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create ArgoCDCommitStatus
 			commitStatus := &promoterv1alpha1.ArgoCDCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      name,
-				},
+				Namespace: "default",
+				Name:      name,
 				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					ApplicationSelector: &metav1.LabelSelector{
@@ -258,7 +258,7 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			Eventually(func(g Gomega) {
 				var eventList v1.EventList
 				g.Expect(k8sClient.List(ctx, &eventList, ctrlclient.InNamespace("default"))).To(Succeed())
-				g.Expect(hasEventWithReasonAndMessage(eventList, name, constants.CommitStatusPhaseChangedReason, "to success")).To(BeTrue())
+				expectEventEmitted(g, hasEventWithReasonAndMessage(eventList, name, constants.CommitStatusPhaseChangedReason, "to success"))
 			}, constants.EventuallyTimeout).Should(Succeed())
 
 			// Clean up
@@ -307,16 +307,12 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			appLabelKey := "acdcs-ps-after-test"
 			appLabelVal := psName
 			app := &argocd.Application{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "Application",
-					APIVersion: "argoproj.io/v1alpha1",
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "test-app-acdcs-ps-after",
-					Labels: map[string]string{
-						appLabelKey: appLabelVal,
-					},
+				Kind:       "Application",
+				APIVersion: "argoproj.io/v1alpha1",
+				Namespace:  "default",
+				Name:       "test-app-acdcs-ps-after",
+				Labels: map[string]string{
+					appLabelKey: appLabelVal,
 				},
 				Spec: argocd.ApplicationSpec{
 					Source: &argocd.Source{
@@ -338,10 +334,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
 
 			commitStatus := &promoterv1alpha1.ArgoCDCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      psName,
-				},
+				Namespace: "default",
+				Name:      psName,
 				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: psName},
 					ApplicationSelector: &metav1.LabelSelector{
@@ -417,16 +411,12 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				appLabelKey := "acdcs-key-default-test"
 				appLabelVal := psName
 				app := &argocd.Application{
-					TypeMeta: metav1.TypeMeta{
-						Kind:       "Application",
-						APIVersion: "argoproj.io/v1alpha1",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-						Name:      "test-app-acdcs-key-default",
-						Labels: map[string]string{
-							appLabelKey: appLabelVal,
-						},
+					Kind:       "Application",
+					APIVersion: "argoproj.io/v1alpha1",
+					Namespace:  "default",
+					Name:       "test-app-acdcs-key-default",
+					Labels: map[string]string{
+						appLabelKey: appLabelVal,
 					},
 					Spec: argocd.ApplicationSpec{
 						Source: &argocd.Source{
@@ -448,10 +438,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				Expect(k8sClient.Create(ctx, app)).To(Succeed())
 
 				acs := &promoterv1alpha1.ArgoCDCommitStatus{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-						Name:      psName,
-					},
+					Namespace: "default",
+					Name:      psName,
 					Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 						PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: psName},
 						ApplicationSelector: &metav1.LabelSelector{
@@ -516,16 +504,12 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				appLabelKey := "acdcs-key-custom-test"
 				appLabelVal := psName
 				app := &argocd.Application{
-					TypeMeta: metav1.TypeMeta{
-						Kind:       "Application",
-						APIVersion: "argoproj.io/v1alpha1",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-						Name:      "test-app-acdcs-key-custom",
-						Labels: map[string]string{
-							appLabelKey: appLabelVal,
-						},
+					Kind:       "Application",
+					APIVersion: "argoproj.io/v1alpha1",
+					Namespace:  "default",
+					Name:       "test-app-acdcs-key-custom",
+					Labels: map[string]string{
+						appLabelKey: appLabelVal,
 					},
 					Spec: argocd.ApplicationSpec{
 						Source: &argocd.Source{
@@ -547,10 +531,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				Expect(k8sClient.Create(ctx, app)).To(Succeed())
 
 				acs := &promoterv1alpha1.ArgoCDCommitStatus{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-						Name:      psName,
-					},
+					Namespace: "default",
+					Name:      psName,
 					Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 						Key:                  customKey,
 						PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: psName},
@@ -581,6 +563,100 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				Expect(k8sClient.Delete(ctx, scmProvider)).To(Succeed())
 				Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
 			})
+		})
+
+		It("should set publishTo on the child CommitStatus", func() {
+			ctx := context.TODO()
+			const key = "argocd-skip-scm"
+
+			psName, scmSecret, scmProvider, gitRepo, _, _, promotionStrategy := promotionStrategyResource(ctx, "acdcs-skip-scm", "default")
+			promotionStrategy.Spec.Environments = []promoterv1alpha1.Environment{
+				{Branch: testBranchStaging},
+			}
+			promotionStrategy.Spec.ActiveCommitStatuses = []promoterv1alpha1.CommitStatusSelector{
+				{Key: key},
+			}
+
+			setupInitialTestGitRepoOnServer(ctx, gitRepo)
+
+			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+
+			workTreePath, err := os.MkdirTemp("", "*")
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = os.RemoveAll(workTreePath) }()
+
+			_, err = runGitCmd(ctx, workTreePath, "clone", testGitRepoCloneURL(gitRepo), ".")
+			Expect(err).ToNot(HaveOccurred())
+			_, err = runGitCmd(ctx, workTreePath, "checkout", testBranchStaging)
+			Expect(err).ToNot(HaveOccurred())
+			sha, err := runGitCmd(ctx, workTreePath, "rev-parse", "HEAD")
+			Expect(err).ToNot(HaveOccurred())
+			sha = strings.TrimSpace(sha)
+
+			appLabelKey := "acdcs-skip-scm-test"
+			appLabelVal := psName
+			app := &argocd.Application{
+				Kind:       "Application",
+				APIVersion: "argoproj.io/v1alpha1",
+				Namespace:  "default",
+				Name:       "test-app-acdcs-skip-scm",
+				Labels: map[string]string{
+					appLabelKey: appLabelVal,
+				},
+				Spec: argocd.ApplicationSpec{
+					Source: &argocd.Source{
+						RepoURL:        testGitRepoCloneURL(gitRepo),
+						TargetRevision: testBranchStaging,
+					},
+				},
+				Status: argocd.ApplicationStatus{
+					Health: argocd.HealthStatus{
+						Status:             argocd.HealthStatusHealthy,
+						LastTransitionTime: nil,
+					},
+					Sync: argocd.SyncStatus{
+						Status:   argocd.SyncStatusCodeSynced,
+						Revision: sha,
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+
+			acs := &promoterv1alpha1.ArgoCDCommitStatus{
+				Namespace: "default",
+				Name:      psName,
+				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
+					Key:                  key,
+					PublishTo:            &[]promoterv1alpha1.CommitStatusPublishTo{},
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: psName},
+					ApplicationSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{appLabelKey: appLabelVal},
+					},
+				},
+			}
+			resourceName := utils.CommitStatusResourceName(ctx, acs, testBranchStaging)
+			Expect(k8sClient.Create(ctx, acs)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				var updated promoterv1alpha1.ArgoCDCommitStatus
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: psName, Namespace: "default"}, &updated)).To(Succeed())
+				g.Expect(updated.Status.ApplicationsSelected).To(HaveLen(1))
+
+				var cs promoterv1alpha1.CommitStatus
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName, Namespace: "default"}, &cs)).To(Succeed())
+				g.Expect(cs.Spec.PublishTo).To(HaveValue(BeEmpty()))
+				g.Expect(cs.Status.Phase).To(Equal(cs.Spec.Phase))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, acs)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, promotionStrategy)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, gitRepo)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, scmProvider)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
 		})
 
 		It("should cleanup orphaned CommitStatus when a branch is no longer selected", func() {
@@ -619,12 +695,10 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				Expect(err).ToNot(HaveOccurred())
 				sha = strings.TrimSpace(sha)
 				return &argocd.Application{
-					TypeMeta: metav1.TypeMeta{Kind: "Application", APIVersion: "argoproj.io/v1alpha1"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-						Name:      appName,
-						Labels:    map[string]string{appLabelKey: appLabelVal},
-					},
+					Kind: "Application", APIVersion: "argoproj.io/v1alpha1",
+					Namespace: "default",
+					Name:      appName,
+					Labels:    map[string]string{appLabelKey: appLabelVal},
 					Spec: argocd.ApplicationSpec{
 						Source: &argocd.Source{
 							RepoURL:        testGitRepoCloneURL(gitRepo),
@@ -644,7 +718,7 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			Expect(k8sClient.Create(ctx, appStaging)).To(Succeed())
 
 			acs := &promoterv1alpha1.ArgoCDCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: psName},
+				Namespace: "default", Name: psName,
 				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: psName},
 					ApplicationSelector: &metav1.LabelSelector{
@@ -710,12 +784,10 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			appLabelKey := "acdcs-legacy-cleanup-test"
 			appLabelVal := psName
 			app := &argocd.Application{
-				TypeMeta: metav1.TypeMeta{Kind: "Application", APIVersion: "argoproj.io/v1alpha1"},
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "test-app-acdcs-legacy-cleanup",
-					Labels:    map[string]string{appLabelKey: appLabelVal},
-				},
+				Kind: "Application", APIVersion: "argoproj.io/v1alpha1",
+				Namespace: "default",
+				Name:      "test-app-acdcs-legacy-cleanup",
+				Labels:    map[string]string{appLabelKey: appLabelVal},
 				Spec: argocd.ApplicationSpec{
 					Source: &argocd.Source{
 						RepoURL:        testGitRepoCloneURL(gitRepo),
@@ -730,7 +802,7 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
 
 			acs := &promoterv1alpha1.ArgoCDCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: psName},
+				Namespace: "default", Name: psName,
 				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: psName},
 					ApplicationSelector: &metav1.LabelSelector{
@@ -758,12 +830,10 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			Expect(legacyResourceName).NotTo(Equal(currentResourceName))
 
 			legacyCS := &promoterv1alpha1.CommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      legacyResourceName,
-					Namespace: "default",
-					Labels: map[string]string{
-						promoterv1alpha1.CommitStatusLabel: promoterv1alpha1.ArgoCDCommitStatusDefaultKey,
-					},
+				Name:      legacyResourceName,
+				Namespace: "default",
+				Labels: map[string]string{
+					promoterv1alpha1.CommitStatusLabel: promoterv1alpha1.ArgoCDCommitStatusDefaultKey,
 				},
 				Spec: promoterv1alpha1.CommitStatusSpec{
 					RepositoryReference: currentCS.Spec.RepositoryReference,
@@ -848,16 +918,12 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			// - Revision: current HEAD sha
 			// - LastTransitionTime: nil (no health transitions)
 			app := &argocd.Application{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "Application",
-					APIVersion: "argoproj.io/v1alpha1",
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "test-app-sync-bug",
-					Labels: map[string]string{
-						"test": "sync-status-bug",
-					},
+				Kind:       "Application",
+				APIVersion: "argoproj.io/v1alpha1",
+				Namespace:  "default",
+				Name:       "test-app-sync-bug",
+				Labels: map[string]string{
+					"test": "sync-status-bug",
 				},
 				Spec: argocd.ApplicationSpec{
 					SourceHydrator: &argocd.SourceHydrator{
@@ -892,10 +958,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create ArgoCDCommitStatus
 			commitStatus := &promoterv1alpha1.ArgoCDCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      name,
-				},
+				Namespace: "default",
+				Name:      name,
 				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					ApplicationSelector: &metav1.LabelSelector{
@@ -1022,10 +1086,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create a secret for the SCM provider
 			scmSecret := &v1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "fake-scm-secret",
-					Namespace: "default",
-				},
+				Name:      "fake-scm-secret",
+				Namespace: "default",
 				Data: map[string][]byte{
 					"token": []byte("fake-token"),
 				},
@@ -1034,10 +1096,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create a fake SCM provider
 			scmProvider := &promoterv1alpha1.ScmProvider{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "fake-scm-provider",
-					Namespace: "default",
-				},
+				Name:      "fake-scm-provider",
+				Namespace: "default",
 				Spec: promoterv1alpha1.ScmProviderSpec{
 					Fake: &promoterv1alpha1.Fake{},
 					SecretRef: &v1.LocalObjectReference{
@@ -1049,10 +1109,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create a GitRepository with an INVALID URL to trigger ls-remote error
 			gitRepo := &promoterv1alpha1.GitRepository{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "invalid-repo",
-					Namespace: "default",
-				},
+				Name:      "invalid-repo",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitRepositorySpec{
 					Fake: &promoterv1alpha1.FakeRepo{
 						Owner: "nonexistent",
@@ -1068,13 +1126,16 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			// Create a PromotionStrategy
 			promotionStrategy := &promoterv1alpha1.PromotionStrategy{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "default",
-					Name:      "sorting-test-strategy",
-				},
+				Namespace: "default",
+				Name:      "sorting-test-strategy",
 				Spec: promoterv1alpha1.PromotionStrategySpec{
 					RepositoryReference: promoterv1alpha1.ObjectReference{
 						Name: "invalid-repo",
+					},
+					OrderCommitStatusRef: promoterv1alpha1.OrderCommitStatusRef{
+						Group: promoterv1alpha1.SchemeGroupVersion.Group,
+						Kind:  "DependentsSuccessfulCommitStatus",
+						Name:  "sorting-test-strategy-dscs",
 					},
 					Environments: []promoterv1alpha1.Environment{
 						{
@@ -1090,6 +1151,13 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+			Expect(k8sClient.Create(ctx, &promoterv1alpha1.DependentsSuccessfulCommitStatus{
+				Name: "sorting-test-strategy-dscs", Namespace: "default",
+				Spec: promoterv1alpha1.DependentsSuccessfulCommitStatusSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "sorting-test-strategy"},
+					Key:                  promoterv1alpha1.DependentsSuccessfulCommitStatusKey,
+				},
+			})).To(Succeed())
 
 			// Create Argo CD Applications with the correct branches BEFORE creating ArgoCDCommitStatus
 			// This ensures all applications are available when the first reconciliation happens
@@ -1101,12 +1169,10 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 
 			for _, branch := range branches {
 				app := &argocd.Application{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-						Name:      "app-" + strings.ReplaceAll(branch, "/", "-"),
-						Labels: map[string]string{
-							"argocd.com/argocd-commitstatus-selector": "sorting-test",
-						},
+					Namespace: "default",
+					Name:      "app-" + strings.ReplaceAll(branch, "/", "-"),
+					Labels: map[string]string{
+						"argocd.com/argocd-commitstatus-selector": "sorting-test",
 					},
 					Spec: argocd.ApplicationSpec{
 						SourceHydrator: &argocd.SourceHydrator{
@@ -1135,10 +1201,8 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			// Create the ArgoCDCommitStatus AFTER all applications are created
 			// This ensures all applications are available when the first reconciliation happens
 			cr := &promoterv1alpha1.ArgoCDCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "sorting-test",
-					Namespace: "default",
-				},
+				Name:      "sorting-test",
+				Namespace: "default",
 				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: "sorting-test-strategy",
@@ -1215,13 +1279,101 @@ var _ = Describe("ArgoCDCommitStatus Controller", func() {
 			Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
 			for _, branch := range branches {
 				app := &argocd.Application{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-						Name:      "app-" + strings.ReplaceAll(branch, "/", "-"),
-					},
+					Namespace: "default",
+					Name:      "app-" + strings.ReplaceAll(branch, "/", "-"),
 				}
 				Expect(k8sClient.Delete(ctx, app)).To(Succeed())
 			}
 		})
+	})
+})
+
+var _ = Describe("Application watch handler", func() {
+	It("enqueues every ArgoCDCommitStatus that selects an Application", func() {
+		ctx := context.TODO()
+		name, scmSecret, scmProvider, gitRepo, _, _, promotionStrategy := promotionStrategyResource(ctx, "two-gates", "default")
+		setupInitialTestGitRepoOnServer(ctx, gitRepo)
+		promotionStrategy.Spec.Environments = []promoterv1alpha1.Environment{{Branch: testBranchStaging}}
+		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+
+		workTreePath, err := os.MkdirTemp("", "*")
+		Expect(err).ToNot(HaveOccurred())
+		defer func() { _ = os.RemoveAll(workTreePath) }()
+		_, err = runGitCmd(ctx, workTreePath, "clone", testGitRepoCloneURL(gitRepo), ".")
+		Expect(err).ToNot(HaveOccurred())
+		sha, err := runGitCmd(ctx, workTreePath, "rev-parse", "origin/"+testBranchStaging)
+		Expect(err).ToNot(HaveOccurred())
+		sha = strings.TrimSpace(sha)
+
+		// Two gates select the same Application through different labels. Create them first so the
+		// Application's create event is what enqueues them.
+		gates := make([]*promoterv1alpha1.ArgoCDCommitStatus, 0, 2)
+		for _, g := range []struct{ suffix, key, label string }{
+			{"-by-app", "argocd-health-by-app", "app"},
+			{"-by-team", "argocd-health-by-team", "team"},
+		} {
+			gate := &promoterv1alpha1.ArgoCDCommitStatus{
+				Namespace: "default", Name: name + g.suffix,
+				Spec: promoterv1alpha1.ArgoCDCommitStatusSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
+					ApplicationSelector:  &metav1.LabelSelector{MatchLabels: map[string]string{g.label: "two-gates"}},
+					Key:                  g.key,
+				},
+			}
+			Expect(k8sClient.Create(ctx, gate)).To(Succeed())
+			gates = append(gates, gate)
+		}
+
+		makeApp := func(appName string) *argocd.Application {
+			return &argocd.Application{
+				Kind: "Application", APIVersion: "argoproj.io/v1alpha1",
+				Namespace: "default", Name: appName,
+				Labels: map[string]string{"app": "two-gates", "team": "two-gates"},
+				Spec: argocd.ApplicationSpec{SourceHydrator: &argocd.SourceHydrator{
+					DrySource:  argocd.DrySource{RepoURL: testGitRepoCloneURL(gitRepo)},
+					SyncSource: argocd.SyncSource{TargetBranch: testBranchStaging},
+				}},
+				Status: argocd.ApplicationStatus{
+					Health: argocd.HealthStatus{Status: argocd.HealthStatusHealthy},
+					Sync:   argocd.SyncStatus{Status: argocd.SyncStatusCodeSynced, Revision: sha},
+				},
+			}
+		}
+
+		// First Application: lets both gates settle (their error-retry backoff finds it regardless of
+		// what the watch handler enqueues), so nothing but the handler can trigger the next reconcile.
+		app := makeApp(name + "-first")
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		for _, gate := range gates {
+			Eventually(func(g Gomega) {
+				updated := &promoterv1alpha1.ArgoCDCommitStatus{}
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(gate), updated)).To(Succeed())
+				g.Expect(updated.Status.ApplicationsSelected).To(HaveLen(1))
+			}, constants.EventuallyTimeout).Should(Succeed(), "gate %s did not settle", gate.Name)
+		}
+
+		// Second Application: its create event must enqueue BOTH gates.
+		app2 := makeApp(name + "-second")
+		Expect(k8sClient.Create(ctx, app2)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, app2) })
+		for _, gate := range gates {
+			Eventually(func(g Gomega) {
+				updated := &promoterv1alpha1.ArgoCDCommitStatus{}
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(gate), updated)).To(Succeed())
+				g.Expect(updated.Status.ApplicationsSelected).To(HaveLen(2))
+			}, constants.EventuallyTimeout).Should(Succeed(), "gate %s was not reconciled for the second Application", gate.Name)
+		}
+
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		for _, gate := range gates {
+			Expect(k8sClient.Delete(ctx, gate)).To(Succeed())
+		}
+		Expect(k8sClient.Delete(ctx, promotionStrategy)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, gitRepo)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, scmProvider)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
 	})
 })

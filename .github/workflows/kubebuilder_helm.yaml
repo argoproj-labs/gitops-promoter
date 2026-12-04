@@ -2,16 +2,16 @@ name: Kubebuilder Helm Chart Validation
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'release-*' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'release-*' ]
 
 permissions:
   contents: read
 
 # this version will need to match the one in https://github.com/argoproj-labs/gitops-promoter-helm/
 env:
-  KUBEBUILDER_VERSION: v4.15.0
+  KUBEBUILDER_VERSION: v4.16.0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,9 +25,9 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26.6"
+          go-version: "1.27.2"
 
       - name: Install kubebuilder
         run: |
@@ -36,17 +36,21 @@ jobs:
           kubebuilder version
 
       - name: Set up Helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v4.2.4
+          version: v4.3.2
 
       - name: Generate Helm chart with Kubebuilder
         run: |
-          kubebuilder edit --plugins=helm/v2-alpha --output-dir=./tmp_chart --manifests=./dist/install-without-ui.yaml
+          kubebuilder edit --plugins=helm/v2-alpha --output-dir=./tmp_chart --manifests=./dist/install-with-dashboard.yaml
 
       - name: Update example blocks from generated CRDs
         run: |
-          sed -i 's/{{- if eq \(.Environment\)/{{ `{{- if eq .Environment` }}/g; s/{{- else if eq \(.Environment\)/{{ `{{- else if eq .Environment` }}/g; s/{{- end -}}/{{ `{{- end -}}` }}/g; s/{{- range \$key, \$value := \.ArgoCDCommitStatus/{{ `{{- range $key, $value := .ArgoCDCommitStatus` }}/g' tmp_chart/chart/templates/crd/argocdcommitstatuses.promoter.argoproj.io.yaml
+          # URLConfig godoc examples contain Go text/templates with {{ }}. Helm would
+          # otherwise execute them while linting CRDs that embed URLConfig (ArgoCD, DAG).
+          for crd in argocdcommitstatuses dependentssuccessfulcommitstatuses; do
+            sed -i 's/{{- if eq \(.Environment\)/{{ `{{- if eq .Environment` }}/g; s/{{- else if eq \(.Environment\)/{{ `{{- else if eq .Environment` }}/g; s/{{- end -}}/{{ `{{- end -}}` }}/g; s/{{- range \$key, \$value := \.ArgoCDCommitStatus/{{ `{{- range $key, $value := .ArgoCDCommitStatus` }}/g' "tmp_chart/chart/templates/crd/${crd}.promoter.argoproj.io.yaml"
+          done
           # Kubebuilder leaves {{ range }}/{{ if }} in urlTemplate example as real Helm actions; wrap as a raw string (same pattern as ArgoCD CRD above).
           sed -i 's|{{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch \$\.Branch }}{{ "{{ .Proposed.Hydrated.Sha }}" }}{{ end }}{{ end }}|{{ `{{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha }}{{ end }}{{ end }}` }}|g' tmp_chart/chart/templates/crd/webrequestcommitstatuses.promoter.argoproj.io.yaml
 
@@ -56,7 +60,7 @@ jobs:
           helm lint --debug ./tmp_chart/chart  --set crd.enable=true --set webhook.enable=true
 
       - name: Upload Helm chart artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: helm-chart

@@ -20,7 +20,7 @@ For each applicable environment (after resolving context):
    - `active`: Validates the currently deployed commit
 2. The controller evaluates whether to make an HTTP request (polling mode always makes requests, trigger mode evaluates a trigger expression first). In `promotionstrategy` context this decision applies to the **single** shared request for that reconcile.
 3. If triggered, the controller makes an HTTP request to the configured endpoint using templated URL, headers, and body (in `promotionstrategy` context there is only one request per fire, not one per environment).
-4. The controller evaluates `success.when.expression` **every reconcile** to determine the commit status phase. When an HTTP request was made, `Response` is populated; when no request was made, `Response` is `nil`. The expression also has access to `Branch`, `Phase`, `PromotionStrategy`, `WebRequestCommitStatus`, and output variables (`TriggerOutput`, `ResponseOutput`, `SuccessOutput`) — see [Success expression variables](#success-expression-variables) below.
+4. The controller evaluates `success.when.expression` **every reconcile** to determine the commit status phase. When an HTTP request was made, `Response` is populated; when no request was made, `Response` is `nil`. The expression also has access to `Branch`, `Phase`, `PromotionStrategy`, `WebRequestCommitStatus`, `NamespaceMetadata`, and output variables (`TriggerOutput`, `ResponseOutput`, `SuccessOutput`) — see [Success expression variables](#success-expression-variables) below.
 5. The controller creates/updates a **CommitStatus per environment**, each with that environment’s SHA and its own phase when using per-branch results.
 6. The PromotionStrategy checks the CommitStatus before allowing promotion
 
@@ -62,13 +62,17 @@ Uses expressions to dynamically control when HTTP requests are made. Powerful fo
 - Can store and access custom state from success evaluation via `SuccessOutput` (via `success.when.output.expression`)
 - Always reconciles at `requeueDuration` interval (default: 1 minute)
 
+### Keep the status out of the SCM (`publishTo`)
+
+Set **`spec.publishTo: []`** to keep the generated CommitStatus in Kubernetes only. The default, `[scm]`, posts it to the SCM. Omitting the field uses the default. See [Where a status is published](../../index.md#where-a-status-is-published-publishto).
+
 ### Shared trigger and success expr (`when.variables`)
 
 Optional **`when.variables`** (same shape as `when.output`: an `expression` string) runs **once per evaluation** of that `when` block, **before** `when.expression` and optional `when.output.expression`. It must return a **JSON object** (expr map). The result is injected as top-level binding **`Variables`** for those two expressions only.
 
 **Order:** `when.variables` (if set) → `when.expression` (boolean) → `when.output` (if set, map persisted to `triggerOutput` or `successOutput`).
 
-**Base environment** for `when.variables` is the same as for `when.expression`: `Branch`, `Phase`, `PromotionStrategy`, `WebRequestCommitStatus`, `TriggerOutput`, `ResponseOutput`, `SuccessOutput` (and `Response` for **`success.when`** only). There is **no** `Variables` binding inside the variables program itself.
+**Base environment** for `when.variables` is the same as for `when.expression`: `Branch`, `Phase`, `PromotionStrategy`, `WebRequestCommitStatus`, `NamespaceMetadata`, `TriggerOutput`, `ResponseOutput`, `SuccessOutput` (and `Response` for **`success.when`** only). There is **no** `Variables` binding inside the variables program itself.
 
 **Downstream:** use `Variables.<key>` in `when.expression` and `when.output.expression`, for example `Variables.fingerprint == (TriggerOutput.lastFingerprint ?? "")`.
 
@@ -84,6 +88,50 @@ Both are `map[string]any`. They are `nil` when the corresponding `when.variables
 **Not in scope:** `Variables` is **not** passed to `response.output.expression` (that program only receives `Response`).
 
 The same field exists on **`spec.success.when`**: variables run before the success boolean (and optional `success.when.output`), with `Response` included when an HTTP response exists for that reconcile.
+
+### HTTP request variables (`httpRequestVariables`)
+
+**`spec.httpRequest.httpRequestVariables`** holds an optional expr expression that runs **once per HTTP request, before any template is rendered**. It must return a map/object; every key is then available in `urlTemplate`, `methodTemplate`, `headerTemplates`, and `bodyTemplate` as `{{ index .HTTPRequestVariables "key" }}`.
+
+Use it to centralise branching logic that would otherwise be duplicated across multiple templates, or to build URL-encoded query strings without hand-writing `%xx` sequences.
+
+**Available variables:** the same set as `httpRequest` Go templates.
+
+**Built-in helper — `urlValuesEncode(map)`:** encodes a string→any map as a percent-encoded `key=value&key2=value2` query string (`url.Values.Encode` — keys sorted alphabetically, values percent-encoded). Pass it to build clean query strings; append the result with `?{{ index .HTTPRequestVariables "qs" }}`.
+
+```yaml
+httpRequest:
+  httpRequestVariables:
+    expression: |
+      {
+        "qs": urlValuesEncode({
+          "query":  "Namespace:petclinic-" + Branch + "+Violation State:ACTIVE",
+          "limit":  "50"
+        })
+      }
+  urlTemplate: >-
+    https://api.example.com/alerts
+    {{- $qs := index .HTTPRequestVariables "qs" -}}
+    {{- if $qs }}?{{ $qs }}{{ end -}}
+  methodTemplate: GET
+```
+
+When combined with trigger mode, `TriggerVariables` lets the expression branch on values already computed by `trigger.when.variables`:
+
+```yaml
+httpRequest:
+  httpRequestVariables:
+    expression: |
+      let close = TriggerVariables["inCloseMode"] ?? false;
+      {
+        "pathSuffix": close ? "/change/close/" + (TriggerVariables["changeId"] ?? "") : "/changes/search",
+        "method":     close ? "POST" : "GET"
+      }
+  urlTemplate: 'https://api.example.com{{ index .HTTPRequestVariables "pathSuffix" }}'
+  methodTemplate: '{{ index .HTTPRequestVariables "method" }}'
+```
+
+Expr owns all branching; templates contain no conditionals.
 
 ## Request scope: environments vs promotionstrategy
 
@@ -122,6 +170,7 @@ The `success.when.expression` is evaluated **every reconcile**, regardless of wh
 | `Phase` | string | Phase from the previous reconcile (`"success"`, `"pending"`, or `"failure"`). Per-environment in `environments` context; aggregate of all branches in `promotionstrategy` context. |
 | `PromotionStrategy` | PromotionStrategy | The full PromotionStrategy spec and status. Use `find(PromotionStrategy.Status.Environments, {.Branch == Branch})` to access per-environment data (e.g. `.Proposed.Hydrated.Sha`). |
 | `WebRequestCommitStatus` | WebRequestCommitStatus | The full WebRequestCommitStatus spec and status (snapshot from the previous reconcile). Access per-branch status via `Status.Environments` or `Status.PromotionStrategyContext`. |
+| `NamespaceMetadata` | object | Labels and annotations of the WebRequestCommitStatus's namespace: `NamespaceMetadata.Labels` and `NamespaceMetadata.Annotations` (`map[string]string`). Same binding as Go templates. Empty when `ControllerConfiguration.spec.webRequestCommitStatus.namespaceMetadata` is `Disabled`. |
 | `TriggerOutput` | map[string]any | Custom data from the previous `when.output.expression` evaluation (trigger mode only). |
 | `ResponseOutput` | map[string]any | Response data from the previous HTTP request's `response.output.expression` (trigger mode only). |
 | `SuccessOutput` | map[string]any | Custom data from the previous `success.when.output.expression` evaluation. |
@@ -174,9 +223,39 @@ Notable fields:
 
 - **`phasePerBranch`** — list of `{ branch, phase }` entries (Kubernetes list type **map**, merge key **`branch`**) with resolved phase (`success`, `pending`, or `failure`) for every applicable environment. This is always fully populated after reconciliation, regardless of whether the success expression returned a boolean or the object form.
 - **`lastSuccessfulShas`** — list of `{ branch, lastSuccessfulSha }` entries (list type **map**, merge key **`branch`**) recording the last SHA that reached **success** for each branch (used for optimizations below)
-- **`lastRequestTime`**, **`lastResponseStatusCode`**, **`triggerOutput`**, **`responseOutput`**, **`successOutput`** — same roles as per-environment status in the default context, but stored once for the shared request
+- **`lastRequest`** — same role as per-environment `lastRequest` in the default context, but stored once for the shared request (see [Last Request](#last-request-lastrequest) below)
+- **`triggerOutput`**, **`responseOutput`**, **`successOutput`** — same roles as per-environment status in the default context, but stored once for the shared request
 
 In trigger mode, **`triggerOutput`**, **`responseOutput`**, and **`successOutput`** are read from / written to **`promotionStrategyContext`**, not to `status.environments[]`.
+
+### Last Request (`lastRequest`)
+
+After each HTTP request the controller writes a `lastRequest` sub-object to the status. It groups metadata about the most recent outbound call and is set only when a request is actually sent — headers and body are intentionally omitted because they often contain secret values.
+
+| Field | Type | Description |
+|---|---|---|
+| `time` | RFC 3339 timestamp | When the request was made |
+| `method` | string | HTTP method used (e.g. `GET`, `POST`) |
+| `url` | string | Fully-rendered `spec.httpRequest.urlTemplate`, including any `HTTPRequestVariables` substitutions |
+| `responseStatusCode` | integer | HTTP status code returned by the server |
+
+**Location in status:**
+
+- **`environments` context** — `status.environments[].lastRequest`, one entry per environment.
+- **`promotionstrategy` context** — `status.promotionStrategyContext.lastRequest`, shared across all environments.
+
+All fields are empty until the first HTTP request fires. The entire sub-object carries forward unchanged on reconciles that skip the HTTP call (polling interval not elapsed, trigger returned false, or polling fast-path), so `time` and `responseStatusCode` always reflect the most recent actual request, not the current reconcile. Use `url` to verify that Go template logic and `HTTPRequestVariables` expressions resolve to the expected endpoint.
+
+```yaml
+status:
+  environments:
+    - branch: env/dev
+      lastRequest:
+        time: "2026-10-24T09:12:03Z"
+        method: GET
+        url: https://api.example.com/alerts?branch=env%2Fdev
+        responseStatusCode: 200
+```
 
 ### Polling optimization (`reportOn: proposed` only)
 
@@ -184,17 +263,17 @@ When **`mode.polling`** is set, **`reportOn` is `proposed`**, and context is **`
 
 ### Delivery semantics: at-least-once, not exactly-once
 
-The controller dedupes HTTP requests by comparing fresh state (e.g. each branch's current `Proposed.Hydrated.Sha`) against state it persisted in the `WebRequestCommitStatus.status` on the **previous** reconcile (e.g. `environments[].triggerOutput.trackedSha`, `environments[].lastRequestTime`, `promotionStrategyContext.lastSuccessfulShas`). The persisted state is written via a Server-Side Apply at the **end** of a reconcile and read from the controller's informer cache at the **start** of the next reconcile. There is a small but unavoidable window between those two events:
+The controller dedupes HTTP requests by comparing fresh state (e.g. each branch's current `Proposed.Hydrated.Sha`) against state it persisted in the `WebRequestCommitStatus.status` on the **previous** reconcile (e.g. `environments[].triggerOutput.trackedSha`, `environments[].lastRequest.time`, `promotionStrategyContext.lastSuccessfulShas`). The persisted state is written via a Server-Side Apply at the **end** of a reconcile and read from the controller's informer cache at the **start** of the next reconcile. There is a small but unavoidable window between those two events:
 
 1. Reconcile A writes status to the API server.
 2. The API server publishes the change to watchers; the controller's informer cache observes it.
 3. Reconcile B starts and reads from the cache.
 
-If reconcile B starts before its cache has observed A's status update — which can happen under cache-propagation lag, controller restarts, status-write retries (transient API errors, conflict retries, OpenAPI/CEL validation rejections that the controller retries with conditions-only fallback), or a brief WRCS object recreate — B will evaluate `trigger.when.expression` as if A's `triggerOutput`, `responseOutput`, and `lastRequestTime` had never been written, and may re-fire the HTTP request.
+If reconcile B starts before its cache has observed A's status update — which can happen under cache-propagation lag, controller restarts, status-write retries (transient API errors, conflict retries, OpenAPI/CEL validation rejections that the controller retries with conditions-only fallback), or a brief WRCS object recreate — B will evaluate `trigger.when.expression` as if A's `triggerOutput`, `responseOutput`, and `lastRequest.time` had never been written, and may re-fire the HTTP request.
 
 The same caveat applies to:
 
-- **Polling mode's `lastRequestTime` short-circuit.** If a reconcile starts before the previous reconcile's `lastRequestTime` is visible in cache, the within-interval skip cannot fire and the HTTP request is repeated.
+- **Polling mode's `lastRequest.time` short-circuit.** If a reconcile starts before the previous reconcile's `lastRequest.time` is visible in cache, the within-interval skip cannot fire and the HTTP request is repeated.
 - **`promotionstrategy`-context polling fast-path** (skip when every branch already succeeded for its current SHA). Same cache-propagation window — the fast path may not fire on a reconcile that hasn't yet seen the prior `lastSuccessfulShas` write.
 - **`success.when` carry-forward.** The success expression sees `Response == nil` plus the prior `Phase` / `ResponseOutput` / `SuccessOutput`. Stale cache means stale carry-forward inputs.
 
@@ -290,7 +369,7 @@ spec:
 How it works:
 
 - `success.when.variables` is the single source of truth: it computes `tag`, `runId`, and `ok` once per reconcile.
-- On **fire** reconciles (HTTP response present), it reads from `Response.Body`. On **carry-forward** reconciles (`Response == nil`), it returns last reconcile's `SuccessOutput` verbatim — so the description/URL stay stable and `ok` is preserved without a separate `Phase == "success"` check.
+- On **fire** reconciles (HTTP response present), it reads from `Response.Body`. On **carry-forward** reconciles (`Response == nil`), it returns last reconcile's `SuccessOutput` verbatim — so the description/URL stay stable and `ok` is preserved without a separate `Phase == "success"` check. In polling mode with `reportOn: proposed`, a reconcile for a SHA that already succeeded skips the request and is also a carry-forward reconcile.
 - The boolean `expression: 'Variables.ok'` reuses the same value — no duplicate `Response != nil ? ... : ...` ladder.
 - `output: 'Variables'` persists the whole map to `SuccessOutput`, which is what the next carry-forward reconcile reads back as `prev`.
 - `descriptionTemplate` / `urlTemplate` reference the same map via `.SuccessVariables.tag` and `.SuccessVariables.runId`.
@@ -446,6 +525,8 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: api-token-secret
+  labels:
+    promoter.argoproj.io/webrequestcommitstatus-access: allowed
 type: Opaque
 stringData:
   token: "your-bearer-token-here"
@@ -636,6 +717,8 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: compliance-api-creds
+  labels:
+    promoter.argoproj.io/webrequestcommitstatus-access: allowed
 type: Opaque
 stringData:
   username: "service-account"
@@ -676,6 +759,8 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: oauth-credentials
+  labels:
+    promoter.argoproj.io/webrequestcommitstatus-access: allowed
 type: Opaque
 stringData:
   clientID: "your-client-id"
@@ -714,12 +799,51 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: mtls-client-cert
+  labels:
+    promoter.argoproj.io/webrequestcommitstatus-access: allowed
 type: kubernetes.io/tls
 data:
   tls.crt: <base64-encoded-certificate>
   tls.key: <base64-encoded-private-key>
   ca.crt: <base64-encoded-ca-cert>  # Optional, for custom CA
 ```
+
+### Opting Secrets in with a label
+
+The controller sends the credentials from a `basic`, `bearer`, `oauth2`, or `tls` `secretRef` to the request URL
+you template (for `oauth2`, also to `tokenURL`). Because a WebRequestCommitStatus author chooses that URL, the
+controller only reads a referenced Secret that carries the label `promoter.argoproj.io/webrequestcommitstatus-access: allowed`.
+Without it the reconcile fails with a `Ready=False` condition naming the label, and no request is made.
+
+The label is the only check. The controller does not check whether the WebRequestCommitStatus author can read the
+Secret. Adding the label is an explicit grant by someone who can write the Secret: any user who can create a
+WebRequestCommitStatus in the Secret's namespace can then reference it and have its credentials sent to a URL they
+choose. Only label a Secret if everyone with WebRequestCommitStatus create access in that namespace may use its
+credentials.
+
+A WebRequestCommitStatus can only reference Secrets in its own namespace. To limit who can use a labeled Secret,
+restrict WebRequestCommitStatus create permissions in that namespace, or keep the Secret in a namespace where only
+trusted users can create WebRequestCommitStatuses.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: deployments-api-token
+  labels:
+    promoter.argoproj.io/webrequestcommitstatus-access: allowed
+type: Opaque
+stringData:
+  token: your-api-token
+```
+
+Label an existing Secret in place:
+
+```bash
+kubectl label secret deployments-api-token promoter.argoproj.io/webrequestcommitstatus-access=allowed
+```
+
+`authentication.scm` does not use this label: it uses the ScmProvider's Secret and is limited to the provider's host.
 
 ### SCM Provider Credentials
 
@@ -730,6 +854,8 @@ Instead of creating separate secrets, you can reuse the SCM provider credentials
 - You want to avoid duplicating secrets
 
 Set `authentication.scm: {}` and the controller will use the credentials from the ScmProvider referenced by the PromotionStrategy's repository. The authentication method is applied automatically based on the SCM provider type (GitHub App, GitLab token, Azure DevOps PAT, etc.).
+
+Because the SCM credentials travel with the request, the rendered URL must point at the SCM provider's host (the provider's `domain`, or the vendor's API host when none is set), and the controller only follows a redirect whose target stays on that host. A redirect to any other host, or from `https` to plain `http`, fails the request with a `Ready=False` condition instead of forwarding the credentials.
 
 
 **Example — Gate on GitHub branch protection rules being satisfied:**
@@ -910,6 +1036,51 @@ spec:
 
 After each `response.output` evaluation, `ResponseOutput.changeId` is either populated from a search hit (next reconcile sends `POST`) or carried forward (continued action), so the next reconcile naturally renders the matching method, URL, and body.
 
+### HTTP request variables — clean query strings with `urlValuesEncode`
+
+`httpRequestVariables.expression` computes a map before any template is rendered. The `urlValuesEncode` helper builds percent-encoded query strings without hand-writing `%xx` sequences.
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: WebRequestCommitStatus
+metadata:
+  name: rhacs-alert-gate
+spec:
+  promotionStrategyRef:
+    name: my-app
+  key: rhacs-alert-gate
+  reportOn: proposed
+  descriptionTemplate: "RHACS alert gate ({{ .Phase }}) — {{ .Branch }}"
+  httpRequest:
+    httpRequestVariables:
+      expression: |
+        {
+          "qs": urlValuesEncode({
+            "query":            "Namespace:petclinic-" + Branch + "+Platform Component:false+Entity Type:DEPLOYMENT+Violation State:ACTIVE",
+            "pagination.limit":  "50",
+            "pagination.offset": "0"
+          })
+        }
+    urlTemplate: >-
+      https://central-rhacs.example.com/v1/alerts
+      {{- $qs := index .HTTPRequestVariables "qs" -}}
+      {{- if $qs }}?{{ $qs }}{{ end -}}
+    methodTemplate: GET
+    authentication:
+      bearer:
+        secretRef:
+          name: rhacs-api-token
+  success:
+    when:
+      expression: |
+        Response != nil
+          ? Response.StatusCode == 200 && len(Response.Body.alerts) == 0
+          : Phase == "success"
+  mode:
+    polling:
+      interval: 2m
+```
+
 ### Integrating with PromotionStrategy
 
 Configure your PromotionStrategy to use the web request validation as a gate:
@@ -922,6 +1093,10 @@ metadata:
 spec:
   gitRepositoryRef:
     name: my-app-repo
+  orderCommitStatusRef:
+    group: promoter.argoproj.io
+    kind: DependentsSuccessfulCommitStatus
+    name: my-app
   proposedCommitStatuses:
     - key: external-approval  # Must match WebRequestCommitStatus.spec.key
   environments:

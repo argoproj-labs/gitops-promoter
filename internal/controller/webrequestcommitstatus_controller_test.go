@@ -34,17 +34,21 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/events"
-	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/argoproj-labs/gitops-promoter/internal/settings"
+	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
+	"github.com/argoproj-labs/gitops-promoter/internal/webrequest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
-	"github.com/argoproj-labs/gitops-promoter/internal/settings"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 //go:embed testdata/WebRequestCommitStatus.yaml
@@ -170,7 +174,9 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -205,10 +211,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus resource with polling mode")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-polling-success",
-					Namespace: "default",
-				},
+				Name:      name + "-polling-success",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -270,9 +274,9 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 				// Validate status fields are populated
 				g.Expect(devEnvStatus.ReportedSha).ToNot(BeEmpty(), "ReportedSha should be populated")
-				g.Expect(devEnvStatus.LastRequestTime).ToNot(BeNil(), "LastRequestTime should be populated")
-				g.Expect(devEnvStatus.LastResponseStatusCode).ToNot(BeNil(), "LastResponseStatusCode should be populated")
-				g.Expect(*devEnvStatus.LastResponseStatusCode).To(Equal(200))
+				g.Expect(devEnvStatus.LastRequest.Time).ToNot(BeNil(), "LastRequestTime should be populated")
+				g.Expect(devEnvStatus.LastRequest.ResponseStatusCode).ToNot(BeNil(), "LastResponseStatusCode should be populated")
+				g.Expect(*devEnvStatus.LastRequest.ResponseStatusCode).To(Equal(200))
 
 				// Verify CommitStatus was created for dev environment with success phase
 				commitStatusName := utils.CommitStatusResourceName(ctx, &wrcs, testBranchDevelopment)
@@ -289,7 +293,70 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 			Eventually(func(g Gomega) {
 				var eventList corev1.EventList
 				g.Expect(k8sClient.List(ctx, &eventList, ctrlclient.InNamespace("default"))).To(Succeed())
-				g.Expect(hasEventWithReasonAndMessage(eventList, name+"-polling-success", constants.CommitStatusPhaseChangedReason, "to success")).To(BeTrue())
+				expectEventEmitted(g, hasEventWithReasonAndMessage(eventList, name+"-polling-success", constants.CommitStatusPhaseChangedReason, "to success"))
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+	})
+
+	Describe("publishTo: empty", func() {
+		var webRequestCommitStatus *promoterv1alpha1.WebRequestCommitStatus
+
+		BeforeEach(func() {
+			By("Creating a test HTTP server that returns success")
+			testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			By("Creating a WebRequestCommitStatus resource with an empty publishTo")
+			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
+				Name:      name + "-skip-scm",
+				Namespace: "default",
+				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
+						Name: name,
+					},
+					Key:       "external-approval",
+					ReportOn:  constants.CommitRefProposed,
+					PublishTo: &[]promoterv1alpha1.CommitStatusPublishTo{},
+					HTTPRequest: promoterv1alpha1.HTTPRequestSpec{
+						URLTemplate:    testServer.URL + "/validate",
+						MethodTemplate: "GET",
+						Timeout:        metav1.Duration{Duration: 10 * time.Second},
+					},
+					Success: promoterv1alpha1.SuccessSpec{
+						When: promoterv1alpha1.WhenWithOutputSpec{
+							Expression: `Response != nil ? Response.StatusCode == 200 : Phase == "success"`,
+						},
+					},
+					Mode: promoterv1alpha1.ModeSpec{
+						Polling: &promoterv1alpha1.PollingModeSpec{
+							Interval: metav1.Duration{Duration: 30 * time.Second},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, webRequestCommitStatus)).To(Succeed())
+		})
+
+		AfterEach(func() {
+			By("Cleaning up WebRequestCommitStatus")
+			if testServer != nil {
+				testServer.Close()
+			}
+			_ = k8sClient.Delete(ctx, webRequestCommitStatus)
+		})
+
+		It("should set publishTo on the child CommitStatus", func() {
+			Eventually(func(g Gomega) {
+				commitStatusName := utils.CommitStatusResourceName(ctx, webRequestCommitStatus, testBranchDevelopment)
+				var cs promoterv1alpha1.CommitStatus
+				err := k8sClient.Get(ctx, types.NamespacedName{
+					Name:      commitStatusName,
+					Namespace: "default",
+				}, &cs)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(cs.Spec.PublishTo).To(HaveValue(BeEmpty()))
+				g.Expect(cs.Status.Phase).To(Equal(promoterv1alpha1.CommitPhaseSuccess))
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 	})
@@ -308,10 +375,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus resource pointing at the unreachable URL")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-unreachable-url",
-					Namespace: "default",
-				},
+				Name:      name + "-unreachable-url",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -345,9 +410,16 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 		It("should emit a WebRequestFailed event when the HTTP request cannot be made", func() {
 			Eventually(func(g Gomega) {
+				var fetched promoterv1alpha1.WebRequestCommitStatus
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(webRequestCommitStatus), &fetched)).To(Succeed())
+				ready := meta.FindStatusCondition(fetched.Status.Conditions, string(promoterConditions.Ready))
+				g.Expect(ready).NotTo(BeNil())
+				g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(ready.Message).To(ContainSubstring("failed to make HTTP request"))
+
 				var eventList corev1.EventList
 				g.Expect(k8sClient.List(ctx, &eventList, ctrlclient.InNamespace("default"))).To(Succeed())
-				g.Expect(hasEventWithReason(eventList, name+"-unreachable-url", constants.WebRequestFailedReason)).To(BeTrue())
+				expectEventEmitted(g, hasEventWithReason(eventList, name+"-unreachable-url", constants.WebRequestFailedReason))
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 	})
@@ -368,10 +440,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus resource with polling mode")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-polling-failure",
-					Namespace: "default",
-				},
+				Name:      name + "-polling-failure",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -465,10 +535,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating WebRequestCommitStatus in polling mode")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-polling-lastsuccessfulsha",
-					Namespace: "default",
-				},
+				Name:      name + "-polling-lastsuccessfulsha",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: promotionStrategy.Name,
@@ -555,10 +623,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus whose success expression returns a { phase } object")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-polling-phase-failure",
-					Namespace: "default",
-				},
+				Name:      name + "-polling-phase-failure",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -615,8 +681,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 				g.Expect(devEnvStatus).ToNot(BeNil(), "Dev environment status should exist")
 				g.Expect(devEnvStatus.Phase).To(Equal(promoterv1alpha1.CommitPhaseFailure))
 				g.Expect(devEnvStatus.LastSuccessfulSha).To(BeEmpty(), "a failed environment must not record a successful SHA")
-				g.Expect(devEnvStatus.LastResponseStatusCode).ToNot(BeNil())
-				g.Expect(*devEnvStatus.LastResponseStatusCode).To(Equal(503))
+				g.Expect(devEnvStatus.LastRequest.ResponseStatusCode).ToNot(BeNil())
+				g.Expect(*devEnvStatus.LastRequest.ResponseStatusCode).To(Equal(503))
 
 				By("Verifying the CommitStatus carries the failure phase")
 				commitStatusName := utils.CommitStatusResourceName(ctx, &wrcs, testBranchDevelopment)
@@ -655,10 +721,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus in polling mode with long interval")
 			shortCircuitWRCS = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-polling-interval-shortcircuit",
-					Namespace: "default",
-				},
+				Name:      name + "-polling-interval-shortcircuit",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -704,7 +768,7 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(wrcs.Status.Environments).To(HaveLen(3), "all three environments must be processed before snapshotting the request count")
 				for i := range wrcs.Status.Environments {
-					g.Expect(wrcs.Status.Environments[i].LastRequestTime).ToNot(BeNil(), "LastRequestTime should be set after first request")
+					g.Expect(wrcs.Status.Environments[i].LastRequest.Time).ToNot(BeNil(), "LastRequestTime should be set after first request")
 					g.Expect(wrcs.Status.Environments[i].Phase).To(Equal(promoterv1alpha1.CommitPhasePending), "validation fails (approved: false) so phase stays Pending")
 				}
 				scRequestMu.Lock()
@@ -762,10 +826,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus resource with trigger mode")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-trigger-mode",
-					Namespace: "default",
-				},
+				Name:      name + "-trigger-mode",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -863,10 +925,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 			}))
 
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-trigger-when-variables",
-					Namespace: "default",
-				},
+				Name:      name + "-trigger-when-variables",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
@@ -1028,10 +1088,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus resource with templates")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-template-test",
-					Namespace: "default",
-				},
+				Name:      name + "-template-test",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1136,17 +1194,15 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 			DeferCleanup(triggerVarServer.Close)
 
 			wrcs := &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-trigger-vars-http-test",
-					Namespace: "default",
-				},
+				Name:      name + "-trigger-vars-http-test",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
 					ReportOn:             constants.CommitRefProposed,
 					HTTPRequest: promoterv1alpha1.HTTPRequestSpec{
-						URLTemplate: triggerVarServer.URL + `/validate/{{ index .TriggerVariables "env" }}`,
-						Method:      "POST",
+						URLTemplate:    triggerVarServer.URL + `/validate/{{ index .TriggerVariables "env" }}`,
+						MethodTemplate: "POST",
 						HeaderTemplates: map[string]string{
 							"X-Env": `{{ index .TriggerVariables "env" }}`,
 						},
@@ -1193,10 +1249,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 		It("should expose success.when.variables result as .SuccessVariables in description template", func() {
 			By("Creating a WRCS with success.when.variables and a description template referencing .SuccessVariables")
 			wrcsVars := &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-success-vars-test",
-					Namespace: "default",
-				},
+				Name:      name + "-success-vars-test",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
@@ -1236,10 +1290,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 		It("should expose trigger.when.variables result as .TriggerVariables in description template", func() {
 			By("Creating a WRCS in trigger mode with trigger.when.variables and a description template referencing .TriggerVariables")
 			wrcsTriggerVars := &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-trigger-vars-test",
-					Namespace: "default",
-				},
+				Name:      name + "-trigger-vars-test",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
@@ -1309,10 +1361,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-cleanup-test",
-					Namespace: "default",
-				},
+				Name:      name + "-cleanup-test",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1425,10 +1475,8 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 
 			By("Creating a WebRequestCommitStatus resource")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-http-error",
-					Namespace: "default",
-				},
+				Name:      name + "-http-error",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1487,7 +1535,7 @@ var _ = Describe("WebRequestCommitStatus Controller", Ordered, func() {
 				g.Expect(devEnvStatus).ToNot(BeNil(), "Dev environment status should exist")
 				// Expression evaluates to false because StatusCode != 200
 				g.Expect(devEnvStatus.Phase).To(Equal(promoterv1alpha1.CommitPhasePending))
-				g.Expect(*devEnvStatus.LastResponseStatusCode).To(Equal(500))
+				g.Expect(*devEnvStatus.LastRequest.ResponseStatusCode).To(Equal(500))
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 	})
@@ -1530,7 +1578,9 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -1577,10 +1627,8 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 
 			By("Creating a WebRequestCommitStatus in trigger mode WITHOUT response.output.expression")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: "default",
-				},
+				Name:      name,
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1629,8 +1677,8 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 				g.Expect(devEnv.ResponseOutput).To(BeNil(), "response output should be nil without response.output.expression")
 
 				// But lastResponseStatusCode should still be populated
-				g.Expect(devEnv.LastResponseStatusCode).NotTo(BeNil())
-				g.Expect(*devEnv.LastResponseStatusCode).To(Equal(200))
+				g.Expect(devEnv.LastRequest.ResponseStatusCode).NotTo(BeNil())
+				g.Expect(*devEnv.LastRequest.ResponseStatusCode).To(Equal(200))
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 
@@ -1652,10 +1700,8 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 
 			By("Creating WebRequestCommitStatus that only triggers once")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: "default",
-				},
+				Name:      name,
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1696,6 +1742,7 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 
 			By("Waiting for first request and response data")
 			var firstResponseData []byte
+			var requestsBeforePersist int
 			Eventually(func(g Gomega) {
 				var wrcs promoterv1alpha1.WebRequestCommitStatus
 				err := k8sClient.Get(ctx, types.NamespacedName{
@@ -1706,7 +1753,20 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 				g.Expect(wrcs.Status.Environments).ToNot(BeEmpty())
 				g.Expect(wrcs.Status.Environments[0].ResponseOutput).NotTo(BeNil())
 				firstResponseData = wrcs.Status.Environments[0].ResponseOutput.Raw
+				// Snapshot after the status read: the request that produced this status has already
+				// been counted, and no later reconcile fires once triggerOutput is persisted.
+				mu.Lock()
+				requestsBeforePersist = requestCount
+				mu.Unlock()
 			}, constants.EventuallyTimeout).Should(Succeed())
+
+			// WebRequestCommitStatus delivery is at-least-once (see the web-request-commit-status docs):
+			// if the status apply after a request fails, triggerOutput is not persisted and the next
+			// reconcile re-sends. Injected Kubernetes write faults do exactly that, so only assert a
+			// single request when faults are off.
+			if !faultsInjected {
+				Expect(requestsBeforePersist).To(Equal(1), "Should only make one request")
+			}
 
 			By("Verifying response data is preserved on subsequent reconciles")
 			Consistently(func(g Gomega) {
@@ -1724,7 +1784,7 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 				mu.Lock()
 				c := requestCount
 				mu.Unlock()
-				g.Expect(c).To(Equal(1), "Should only make one request")
+				g.Expect(c).To(Equal(requestsBeforePersist), "Should make no further requests once triggerOutput is persisted")
 			}, 15*time.Second, 3*time.Second).Should(Succeed())
 		})
 
@@ -1753,10 +1813,8 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 
 			By("Creating WebRequestCommitStatus that uses ResponseOutput in trigger")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: "default",
-				},
+				Name:      name,
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1826,7 +1884,7 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 			testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Rate-Limit-Remaining", "42")
-				w.Header().Set("X-Request-Id", "abc-123")
+				w.Header().Set("X-Request-ID", "abc-123")
 				w.WriteHeader(http.StatusOK)
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"approved": true,
@@ -1844,10 +1902,8 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 
 			By("Creating WebRequestCommitStatus with response.output.expression")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: "default",
-				},
+				Name:      name,
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1943,10 +1999,8 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 
 			By("Creating a WebRequestCommitStatus in polling mode")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: "default",
-				},
+				Name:      name,
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -1989,13 +2043,13 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 				g.Expect(wrcs.Status.Environments[0].ResponseOutput).To(BeNil(), "response output should be nil in polling mode")
 
 				// But lastResponseStatusCode should still be populated
-				g.Expect(wrcs.Status.Environments[0].LastResponseStatusCode).NotTo(BeNil())
-				g.Expect(*wrcs.Status.Environments[0].LastResponseStatusCode).To(Equal(200))
+				g.Expect(wrcs.Status.Environments[0].LastRequest.ResponseStatusCode).NotTo(BeNil())
+				g.Expect(*wrcs.Status.Environments[0].LastRequest.ResponseStatusCode).To(Equal(200))
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 	})
 
-	Describe("Scm - use PromotionStrategy SCM credentials", func() {
+	Describe("Scm - use PromotionStrategy SCM credentials", Label(fakeSCMOnlyLabel), func() {
 		var (
 			scmAuthCtx               context.Context
 			scmAuthName              string
@@ -2042,14 +2096,14 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 			Expect(k8sClient.Create(scmAuthCtx, scmAuthScmSecret)).To(Succeed())
 			Expect(k8sClient.Create(scmAuthCtx, scmAuthScmProvider)).To(Succeed())
 			Expect(k8sClient.Create(scmAuthCtx, scmAuthGitRepo)).To(Succeed())
+			declareDependentsSuccessfulGate(scmAuthPromotionStrategy)
 			Expect(k8sClient.Create(scmAuthCtx, scmAuthPromotionStrategy)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(scmAuthCtx, scmAuthPromotionStrategy)
 
 			By("Creating a WebRequestCommitStatus with authentication.scm (Fake provider = no auth applied)")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      scmAuthName + "-scmauth",
-					Namespace: "default",
-				},
+				Name:      scmAuthName + "-scmauth",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: scmAuthName,
@@ -2125,8 +2179,8 @@ var _ = Describe("WebRequestCommitStatus Controller - ResponseOutput", Ordered, 
 				}
 				g.Expect(devEnv).ToNot(BeNil())
 				g.Expect(devEnv.Phase).To(Equal(promoterv1alpha1.CommitPhaseSuccess))
-				g.Expect(devEnv.LastResponseStatusCode).ToNot(BeNil())
-				g.Expect(*devEnv.LastResponseStatusCode).To(Equal(200))
+				g.Expect(devEnv.LastRequest.ResponseStatusCode).ToNot(BeNil())
+				g.Expect(*devEnv.LastRequest.ResponseStatusCode).To(Equal(200))
 			}, constants.EventuallyTimeout).Should(Succeed())
 
 			By("Verifying Fake SCM provider applied no auth headers to the request")
@@ -2152,10 +2206,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Missing PromotionStrategy"
 		BeforeEach(func() {
 			By("Creating only a WebRequestCommitStatus resource without PromotionStrategy")
 			webRequestCommitStatus = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      resourceName,
-					Namespace: "default",
-				},
+				Name:      resourceName,
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: "non-existent",
@@ -2218,7 +2270,7 @@ var _ = Describe("WebRequestCommitStatus Controller - SCM Host Validation", func
 		wrcs              *promoterv1alpha1.WebRequestCommitStatus
 	)
 
-	Context("when the URL host matches the SCM provider domain", func() {
+	Context("when the URL host matches the SCM provider domain", Label(fakeSCMOnlyLabel), func() {
 		BeforeEach(func() {
 			ctx = context.Background()
 			testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2245,7 +2297,9 @@ var _ = Describe("WebRequestCommitStatus Controller - SCM Host Validation", func
 			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+			declareDependentsSuccessfulGate(promotionStrategy)
 			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 		})
 
 		AfterEach(func() {
@@ -2278,10 +2332,8 @@ var _ = Describe("WebRequestCommitStatus Controller - SCM Host Validation", func
 		It("should make the HTTP request when the URL host matches the SCM provider domain", func() {
 			By("Creating a WebRequestCommitStatus with Scm")
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-host-match",
-					Namespace: "default",
-				},
+				Name:      name + "-host-match",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "scm-host-check",
@@ -2330,7 +2382,7 @@ var _ = Describe("WebRequestCommitStatus Controller - SCM Host Validation", func
 		})
 	})
 
-	Context("when the URL host does not match the SCM provider domain", func() {
+	Context("when the URL host does not match the SCM provider domain", Label(fakeSCMOnlyLabel), func() {
 		BeforeEach(func() {
 			ctx = context.Background()
 			By("Creating unique SCM resources with Fake domain that does not match the test server")
@@ -2346,7 +2398,9 @@ var _ = Describe("WebRequestCommitStatus Controller - SCM Host Validation", func
 			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+			declareDependentsSuccessfulGate(promotionStrategy)
 			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 
 			testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
@@ -2383,10 +2437,8 @@ var _ = Describe("WebRequestCommitStatus Controller - SCM Host Validation", func
 		It("should set Ready=False when the URL host does not match the SCM provider domain", func() {
 			By("Creating a WebRequestCommitStatus with Scm pointing at the test server")
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-host-mismatch",
-					Namespace: "default",
-				},
+				Name:      name + "-host-mismatch",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "scm-host-check",
@@ -2437,6 +2489,130 @@ var _ = Describe("WebRequestCommitStatus Controller - SCM Host Validation", func
 	})
 })
 
+// Secret opt-in tests: a Secret named by httpRequest.authentication must carry
+// promoter.argoproj.io/webrequestcommitstatus-access=allowed before the controller reads it. Each test uses unique resources (via promotionStrategyResource).
+var _ = Describe("WebRequestCommitStatus Controller - Secret opt-in", func() {
+	var (
+		ctx               context.Context
+		name              string
+		scmSecret         *corev1.Secret
+		scmProvider       *promoterv1alpha1.ScmProvider
+		gitRepo           *promoterv1alpha1.GitRepository
+		promotionStrategy *promoterv1alpha1.PromotionStrategy
+		testServer        *httptest.Server
+		wrcs              *promoterv1alpha1.WebRequestCommitStatus
+		authSecret        *corev1.Secret
+	)
+
+	Context("when the referenced Secret lacks the opt-in label", Label(fakeSCMOnlyLabel), func() {
+		BeforeEach(func() {
+			ctx = context.Background()
+			testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{"approved": true})
+			}))
+
+			name, scmSecret, scmProvider, gitRepo, _, _, promotionStrategy = promotionStrategyResource(ctx, "wrcs-secret-opt-in", "default")
+			promotionStrategy.Spec.Environments = []promoterv1alpha1.Environment{{Branch: testBranchDevelopment}}
+			promotionStrategy.Spec.ProposedCommitStatuses = []promoterv1alpha1.CommitStatusSelector{{Key: "secret-opt-in"}}
+			setupInitialTestGitRepoOnServer(ctx, gitRepo)
+			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+			declareDependentsSuccessfulGate(promotionStrategy)
+			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
+
+			authSecret = &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-bearer", Namespace: "default"},
+				StringData: map[string]string{"token": "bearer-token"},
+			}
+			Expect(k8sClient.Create(ctx, authSecret)).To(Succeed())
+
+			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
+				Name:      name + "-opt-in",
+				Namespace: "default",
+				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
+					Key:                  "secret-opt-in",
+					ReportOn:             constants.CommitRefProposed,
+					HTTPRequest: promoterv1alpha1.HTTPRequestSpec{
+						URLTemplate:    testServer.URL + "/validate",
+						MethodTemplate: "GET",
+						Timeout:        metav1.Duration{Duration: 10 * time.Second},
+						Authentication: &promoterv1alpha1.HTTPAuthentication{
+							Bearer: &promoterv1alpha1.BearerAuth{SecretRef: &corev1.LocalObjectReference{Name: authSecret.Name}},
+						},
+					},
+					Success: promoterv1alpha1.SuccessSpec{
+						When: promoterv1alpha1.WhenWithOutputSpec{
+							Expression: `Response != nil ? (Response.StatusCode == 200 && Response.Body.approved == true) : Phase == "success"`,
+						},
+					},
+					Mode: promoterv1alpha1.ModeSpec{
+						Polling: &promoterv1alpha1.PollingModeSpec{Interval: metav1.Duration{Duration: 5 * time.Second}},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, wrcs)).To(Succeed())
+		})
+
+		AfterEach(func() {
+			if testServer != nil {
+				testServer.Close()
+				testServer = nil
+			}
+			for _, obj := range []ctrlclient.Object{wrcs, promotionStrategy, gitRepo, scmProvider, scmSecret, authSecret} {
+				if obj != nil {
+					_ = ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, obj))
+				}
+			}
+			wrcs, promotionStrategy, gitRepo, scmProvider, scmSecret, authSecret = nil, nil, nil, nil, nil, nil
+		})
+
+		It("refuses an unlabeled Secret and proceeds once the Secret is labeled", func() {
+			By("Expecting the WRCS to report Ready=False naming the opt-in label")
+			Eventually(func(g Gomega) {
+				var fetched promoterv1alpha1.WebRequestCommitStatus
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wrcs), &fetched)).To(Succeed())
+				ready := meta.FindStatusCondition(fetched.Status.Conditions, string(promoterConditions.Ready))
+				g.Expect(ready).NotTo(BeNil())
+				g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(ready.Message).To(ContainSubstring(promoterv1alpha1.WebRequestCommitStatusAccessLabel))
+				g.Expect(fetched.Status.Environments).To(BeEmpty())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Labeling the Secret")
+			Eventually(func(g Gomega) {
+				var s corev1.Secret
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(authSecret), &s)).To(Succeed())
+				if s.Labels == nil {
+					s.Labels = map[string]string{}
+				}
+				s.Labels[promoterv1alpha1.WebRequestCommitStatusAccessLabel] = string(promoterv1alpha1.AccessAllowed)
+				g.Expect(k8sClient.Update(ctx, &s)).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Bumping the WRCS spec so it reconciles now instead of after the failure backoff")
+			Eventually(func(g Gomega) {
+				var fetched promoterv1alpha1.WebRequestCommitStatus
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wrcs), &fetched)).To(Succeed())
+				fetched.Spec.HTTPRequest.Timeout = metav1.Duration{Duration: 11 * time.Second}
+				g.Expect(k8sClient.Update(ctx, &fetched)).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Expecting the WRCS to make the request and reach success")
+			Eventually(func(g Gomega) {
+				var fetched promoterv1alpha1.WebRequestCommitStatus
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wrcs), &fetched)).To(Succeed())
+				g.Expect(fetched.Status.Environments).To(HaveLen(1))
+				g.Expect(fetched.Status.Environments[0].Phase).To(Equal(promoterv1alpha1.CommitPhaseSuccess))
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+	})
+})
+
 var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy", Ordered, func() {
 	var (
 		ctx               context.Context
@@ -2463,7 +2639,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -2496,10 +2674,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-bool-success",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-bool-success",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "ps-context-check",
@@ -2542,9 +2718,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 				g.Expect(err).NotTo(HaveOccurred())
 
 				g.Expect(fetched.Status.PromotionStrategyContext).NotTo(BeNil(), "PromotionStrategyContext should be populated")
-				g.Expect(fetched.Status.PromotionStrategyContext.LastResponseStatusCode).NotTo(BeNil())
-				g.Expect(*fetched.Status.PromotionStrategyContext.LastResponseStatusCode).To(Equal(200))
-				g.Expect(fetched.Status.PromotionStrategyContext.LastRequestTime).NotTo(BeNil())
+				g.Expect(fetched.Status.PromotionStrategyContext.LastRequest.ResponseStatusCode).NotTo(BeNil())
+				g.Expect(*fetched.Status.PromotionStrategyContext.LastRequest.ResponseStatusCode).To(Equal(200))
+				g.Expect(fetched.Status.PromotionStrategyContext.LastRequest.Time).NotTo(BeNil())
 
 				// Per-environment status slice should be empty in promotionstrategy context
 				g.Expect(fetched.Status.Environments).To(BeEmpty(), "Environments should be empty in promotionstrategy context")
@@ -2580,10 +2756,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-bool-pending",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-bool-pending",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "ps-context-check",
@@ -2662,10 +2836,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-perbranch",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-perbranch",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "ps-context-check",
@@ -2756,10 +2928,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-trigger",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-trigger",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "ps-context-check",
@@ -2846,10 +3016,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-response-output",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-response-output",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "ps-context-check",
@@ -2938,10 +3106,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-skip-opt",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-skip-opt",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "ps-context-check",
@@ -3020,10 +3186,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-http-error",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-http-error",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "ps-context-check",
@@ -3070,8 +3234,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy"
 					g.Expect(wrcsPhaseForBranch(fetched.Status.PromotionStrategyContext.PhasePerBranch, branch)).To(
 						Equal(promoterv1alpha1.CommitPhasePending), "PhasePerBranch for %s should be pending", branch)
 				}
-				g.Expect(fetched.Status.PromotionStrategyContext.LastResponseStatusCode).NotTo(BeNil())
-				g.Expect(*fetched.Status.PromotionStrategyContext.LastResponseStatusCode).To(Equal(500))
+				g.Expect(fetched.Status.PromotionStrategyContext.LastRequest.ResponseStatusCode).NotTo(BeNil())
+				g.Expect(*fetched.Status.PromotionStrategyContext.LastRequest.ResponseStatusCode).To(Equal(500))
 
 				for _, branch := range []string{testBranchDevelopment, testBranchStaging, testBranchProduction} {
 					csName := utils.CommitStatusResourceName(ctx, wrcs, branch)
@@ -3114,7 +3278,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy 
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 
 		httpRequestCount = 0
 		testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3148,10 +3314,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy 
 
 	It("should clear promotionstrategy context and skip HTTP when no environments match the WRCS key", func() {
 		wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name + "-zero-app-env",
-				Namespace: "default",
-			},
+			Name:      name + "-zero-app-env",
+			Namespace: "default",
 			Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 				Key:                  "webrequest-key-not-on-promotionstrategy",
@@ -3220,7 +3384,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy 
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 
 		testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -3272,10 +3438,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context PromotionStrategy 
 		}, constants.EventuallyTimeout).Should(Succeed())
 
 		webRequestCS = &promoterv1alpha1.WebRequestCommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name + "-ctx-ps-active",
-				Namespace: "default",
-			},
+			Name:      name + "-ctx-ps-active",
+			Namespace: "default",
 			Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 				Key:                  "ps-active-ctx-check",
@@ -3343,7 +3507,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Context Switching", Ordere
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 
 		By("Creating a test HTTP server that returns approved=true")
 		testServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3379,10 +3545,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Context Switching", Ordere
 	It("should cleanly transition status when switching between environments and promotionstrategy contexts", func() {
 		By("Creating a WRCS with default (environments) context")
 		wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name + "-ctx-switch",
-				Namespace: "default",
-			},
+			Name:      name + "-ctx-switch",
+			Namespace: "default",
 			Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 				Key:                  "ctx-switch-check",
@@ -3513,7 +3677,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Success.when Every Reconci
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -3550,10 +3716,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Success.when Every Reconci
 
 			By("Creating a WRCS that uses PromotionStrategy in success.when (no Response dependency)")
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-sw-enriched",
-					Namespace: "default",
-				},
+				Name:      name + "-sw-enriched",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
@@ -3605,7 +3769,7 @@ var _ = Describe("WebRequestCommitStatus Controller - Success.when Every Reconci
 						g.Expect(env.Phase).To(Equal(promoterv1alpha1.CommitPhaseSuccess),
 							"Phase should be success from PromotionStrategy context, no HTTP request needed")
 						// LastRequestTime should be nil since no HTTP request was made
-						g.Expect(env.LastRequestTime).To(BeNil(),
+						g.Expect(env.LastRequest.Time).To(BeNil(),
 							"LastRequestTime should be nil since trigger never fired")
 					}
 				}
@@ -3642,10 +3806,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Success.when Every Reconci
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-sw-enriched-ps",
-					Namespace: "default",
-				},
+				Name:      name + "-sw-enriched-ps",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
@@ -3691,7 +3853,7 @@ var _ = Describe("WebRequestCommitStatus Controller - Success.when Every Reconci
 
 				g.Expect(fetched.Status.PromotionStrategyContext).NotTo(BeNil(),
 					"PromotionStrategyContext should be populated")
-				g.Expect(fetched.Status.PromotionStrategyContext.LastRequestTime).To(BeNil(),
+				g.Expect(fetched.Status.PromotionStrategyContext.LastRequest.Time).To(BeNil(),
 					"LastRequestTime should be nil since trigger never fired")
 
 				for _, branch := range []string{testBranchDevelopment, testBranchStaging, testBranchProduction} {
@@ -3725,10 +3887,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Success.when Every Reconci
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-sw-guard",
-					Namespace: "default",
-				},
+				Name:      name + "-sw-guard",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
@@ -3826,10 +3986,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Success.when Every Reconci
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-sw-expiry",
-					Namespace: "default",
-				},
+				Name:      name + "-sw-expiry",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "external-approval",
@@ -3964,7 +4122,9 @@ var _ = Describe("WebRequestCommitStatus Controller - SuccessOutput", Ordered, f
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -3996,10 +4156,8 @@ var _ = Describe("WebRequestCommitStatus Controller - SuccessOutput", Ordered, f
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-env-success-out",
-					Namespace: "default",
-				},
+				Name:      name + "-env-success-out",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "success-output-test",
@@ -4071,10 +4229,8 @@ var _ = Describe("WebRequestCommitStatus Controller - SuccessOutput", Ordered, f
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-env-no-success-out",
-					Namespace: "default",
-				},
+				Name:      name + "-env-no-success-out",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "success-output-test",
@@ -4140,10 +4296,8 @@ var _ = Describe("WebRequestCommitStatus Controller - SuccessOutput", Ordered, f
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-ctx-ps-success-out",
-					Namespace: "default",
-				},
+				Name:      name + "-ctx-ps-success-out",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "success-output-test",
@@ -4217,10 +4371,8 @@ var _ = Describe("WebRequestCommitStatus Controller - SuccessOutput", Ordered, f
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-success-out-in-trigger",
-					Namespace: "default",
-				},
+				Name:      name + "-success-out-in-trigger",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "success-output-test",
@@ -4318,7 +4470,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Dry SHA Guard", Ordered, f
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -4357,10 +4511,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Dry SHA Guard", Ordered, f
 			}))
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-dry-sha-guard",
-					Namespace: "default",
-				},
+				Name:      name + "-dry-sha-guard",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "dry-sha-guard",
@@ -4487,7 +4639,9 @@ var _ = Describe("WebRequestCommitStatus Controller - Dry SHA Guard (PromotionSt
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -4556,10 +4710,8 @@ var _ = Describe("WebRequestCommitStatus Controller - Dry SHA Guard (PromotionSt
 				`})`
 
 			wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-drysha-ps-guard",
-					Namespace: "default",
-				},
+				Name:      name + "-drysha-ps-guard",
+				Namespace: "default",
 				Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: name},
 					Key:                  "dry-sha-ps-guard",
@@ -4658,169 +4810,115 @@ func wrcsPhaseForBranch(items []promoterv1alpha1.WebRequestCommitStatusPhasePerB
 	return ""
 }
 
-// This suite exercises the stale-cache requeue path against a real envtest API
-// server. The unit-level semantics of ResourceVersionTracker are covered by
-// internal/utils/resourceversion_test.go; this suite proves the wiring inside
-// WebRequestCommitStatusReconciler.Reconcile actually short-circuits the
-// reconcile (without writing status) when the tracker reports the cached object
-// is older than our last write. We seed the tracker with an artificially-future
-// RV instead of trying to reproduce real informer-cache lag, which is
-// non-deterministic in envtest.
-var _ = Describe("WebRequestCommitStatus Controller - Stale Cache Guard", Ordered, func() {
-	var (
-		ctx  context.Context
-		wrcs *promoterv1alpha1.WebRequestCommitStatus
-	)
+var _ = Describe("WebRequestCommitStatus namespace metadata", func() {
+	const controllerNamespace = "promoter-system"
 
-	BeforeAll(func() {
-		ctx = context.Background()
-
-		// Minimal WRCS spec: the stale-cache guard fires immediately after the
-		// initial Get(), before PromotionStrategy/namespace lookups, so a
-		// fully-wired strategy isn't needed. We still satisfy the CRD's required
-		// fields so Create() succeeds.
-		wrcs = &promoterv1alpha1.WebRequestCommitStatus{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "wrcs-stale-cache-guard",
-				Namespace: "default",
-			},
-			Spec: promoterv1alpha1.WebRequestCommitStatusSpec{
-				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "does-not-exist"},
-				Key:                  "stale-cache-guard",
-				ReportOn:             constants.CommitRefProposed,
-				HTTPRequest: promoterv1alpha1.HTTPRequestSpec{
-					URLTemplate:    "http://127.0.0.1:1/never-called",
-					MethodTemplate: "GET",
-					Timeout:        metav1.Duration{Duration: 5 * time.Second},
+	newReconciler := func(mode promoterv1alpha1.FeatureMode, namespaceGets *int) *WebRequestCommitStatusReconciler {
+		cc := &promoterv1alpha1.ControllerConfiguration{
+			ObjectMeta: metav1.ObjectMeta{Name: settings.ControllerConfigurationName, Namespace: controllerNamespace},
+		}
+		cc.Spec.WebRequestCommitStatus.NamespaceMetadata = mode
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:        "team-a",
+			Labels:      map[string]string{"team": "payments"},
+			Annotations: map[string]string{"cost-center": "42"},
+		}}
+		c := fake.NewClientBuilder().WithScheme(utils.GetScheme()).WithObjects(cc, ns).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+					if _, ok := obj.(*corev1.Namespace); ok {
+						*namespaceGets++
+					}
+					return c.Get(ctx, key, obj, opts...)
 				},
-				Success: promoterv1alpha1.SuccessSpec{
-					When: promoterv1alpha1.WhenWithOutputSpec{
-						Expression: `Response != nil ? Response.StatusCode == 200 : Phase == "success"`,
-					},
-				},
-				Mode: promoterv1alpha1.ModeSpec{
-					Polling: &promoterv1alpha1.PollingModeSpec{
-						Interval: metav1.Duration{Duration: 1 * time.Hour},
-					},
-				},
-			},
+			}).Build()
+		return &WebRequestCommitStatusReconciler{
+			Client:      c,
+			SettingsMgr: settings.NewManager(c, c, settings.ManagerConfig{ControllerNamespace: controllerNamespace}),
 		}
-		Expect(k8sClient.Create(ctx, wrcs)).To(Succeed())
+	}
+
+	It("reads the Namespace when namespace metadata is enabled", func() {
+		gets := 0
+		r := newReconciler(promoterv1alpha1.FeatureModeEnabled, &gets)
+
+		meta, err := r.getNamespaceMetadata(context.Background(), "team-a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(meta.Labels).To(HaveKeyWithValue("team", "payments"))
+		Expect(meta.Annotations).To(HaveKeyWithValue("cost-center", "42"))
+		Expect(gets).To(Equal(1))
 	})
 
-	AfterAll(func() {
-		if wrcs != nil {
-			_ = k8sClient.Delete(ctx, wrcs)
-		}
+	It("returns empty metadata without reading the Namespace when namespace metadata is disabled", func() {
+		gets := 0
+		r := newReconciler(promoterv1alpha1.FeatureModeDisabled, &gets)
+
+		meta, err := r.getNamespaceMetadata(context.Background(), "team-a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(meta).To(Equal(webrequest.NamespaceMetadata{}))
+		Expect(gets).To(Equal(0))
 	})
+})
 
-	It("requeues with the short backoff when the tracker reports the cache is stale", func() {
-		// Build a standalone reconciler so we can pre-seed its tracker. The
-		// stale-cache requeue path exits BEFORE PromotionStrategy/namespace/
-		// SettingsMgr/HTTP lookups, so we only need Client + Recorder + rvTracker.
-		// (The Scheme/SettingsMgr fields are unused on this path; we set Scheme
-		// to k8sClient.Scheme() for safety in case any helper reaches for it.)
-		r := &WebRequestCommitStatusReconciler{
-			Client:    k8sClient,
-			Scheme:    k8sClient.Scheme(),
-			Recorder:  events.NewFakeRecorder(10),
-			rvTracker: utils.NewResourceVersionTracker(),
-		}
+var _ = Describe("webRequestCommitStatusPromotionStrategyPredicate", func() {
+	pred := webRequestCommitStatusPromotionStrategyPredicate()
+	base := func() *promoterv1alpha1.PromotionStrategy {
+		ps := &promoterv1alpha1.PromotionStrategy{}
+		ps.Generation = 1
+		ps.Status.Environments = []promoterv1alpha1.EnvironmentStatus{{
+			Branch:   "environment/development",
+			Active:   promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-a"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-a"}},
+			Proposed: promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-p"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-p"}},
+		}}
+		return ps
+	}
+	update := func(mutate func(ps *promoterv1alpha1.PromotionStrategy)) event.UpdateEvent {
+		oldPS, newPS := base(), base()
+		mutate(newPS)
+		return event.UpdateEvent{ObjectOld: oldPS, ObjectNew: newPS}
+	}
+	mutations := map[string]func(ps *promoterv1alpha1.PromotionStrategy){
+		"active hydrated":   func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Hydrated.Sha = "x" },
+		"proposed hydrated": func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Proposed.Hydrated.Sha = "x" },
+		"active dry":        func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Dry.Sha = "x" },
+		"pull request": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments[0].PullRequest = &promoterv1alpha1.PullRequestCommonStatus{ID: "7"}
+		},
+		"conditions": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
+		},
+	}
 
-		// Seed the tracker with an RV that the API server's current value
-		// definitely won't exceed. CompareResourceVersion uses big-integer
-		// semantics (longer-length string is greater), so 30 nines is reliably
-		// larger than any real RV. This makes IsCacheStale return true for the
-		// Get-from-cache the reconciler is about to do, simulating the race
-		// where the informer hasn't observed the previous reconcile's write.
-		key := types.NamespacedName{Name: wrcs.Name, Namespace: wrcs.Namespace}
-		r.rvTracker.Record(key, "999999999999999999999999999999")
-
-		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
-
-		// Load-bearing assertion: a requeue of EXACTLY 100ms with nil error is
-		// the unique signature of the stale-cache guard. Any other path returns
-		// a longer RequeueAfter (the spec's polling interval / trigger requeue
-		// duration) or an error. We can't reliably check "no status write
-		// happened" via observed ResourceVersion because the running
-		// manager-managed reconciler in this suite is concurrently reconciling
-		// the same WRCS and bumps RV out from under us. The return-value check
-		// is the deterministic signal that our isolated reconcile took the
-		// short-circuit branch.
-		Expect(err).NotTo(HaveOccurred(),
-			"stale-cache requeue path must return nil error (it's a deferral, not a failure)")
-		Expect(result.RequeueAfter).To(Equal(100*time.Millisecond),
-			"stale-cache path must requeue with the short backoff so the cache can catch up")
+	It("passes creates, deletes and generic events", func() {
+		Expect(pred.Create(event.CreateEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Delete(event.DeleteEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Generic(event.GenericEvent{Object: base()})).To(BeTrue())
 	})
-
-	It("proceeds past the guard and records the post-patch RV when the cache is not stale", func() {
-		// Fresh reconciler with an empty tracker — no recorded RV for this key,
-		// so IsCacheStale returns false on entry and Reconcile must proceed past
-		// the guard. We deliberately reference a non-existent PromotionStrategy
-		// so the reconcile fails after the guard, exercising the recording
-		// defer on the error path (HandleReconciliationResult still patches the
-		// Ready=False condition, which bumps RV, which the tracker records).
-		r := &WebRequestCommitStatusReconciler{
-			Client:      k8sClient,
-			Scheme:      k8sClient.Scheme(),
-			Recorder:    events.NewFakeRecorder(10),
-			SettingsMgr: settings.NewManager(k8sClient, k8sClient, settings.ManagerConfig{ControllerNamespace: "default"}),
-			rvTracker:   utils.NewResourceVersionTracker(),
-		}
-		key := types.NamespacedName{Name: wrcs.Name, Namespace: wrcs.Namespace}
-
-		// Sanity: empty tracker means no RV is recorded for this key, so
-		// IsCacheStale must return false regardless of the cached RV value.
-		Expect(r.rvTracker.IsCacheStale(key, "1")).To(BeFalse())
-
-		// Invoke Reconcile. We don't assert on the returned error — the
-		// PromotionStrategy lookup fails by design here. What matters is that
-		// (a) the call did NOT return our stale-cache requeue signature, proving
-		// we got past the guard, and (b) the tracker now has an entry for the
-		// key (set by the deferred Record after the status patch).
-		result, _ := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
-		Expect(result.RequeueAfter).NotTo(Equal(100*time.Millisecond),
-			"on the not-stale path we must NOT take the 100ms short-circuit branch")
-
-		// The post-condition we actually care about for the tracker contract:
-		// after this reconcile, the tracker has recorded SOME RV for this key.
-		// Test by asking whether an obviously-old RV ("1") is now considered
-		// stale. With an empty tracker the answer would be false (nothing
-		// recorded); after a successful patch the recorded RV is the real
-		// post-patch one which is much larger than "1", so the answer flips to
-		// true. We can't pin the exact recorded RV because the manager-managed
-		// reconciler in this suite is concurrently reconciling the same WRCS,
-		// which can bump RV further between our patch and our assertion.
-		Expect(r.rvTracker.IsCacheStale(key, "1")).To(BeTrue(),
-			"after a non-stale-path reconcile, the tracker must have recorded the post-patch RV "+
-				"so that a follow-up reconcile starting from an older cache snapshot is correctly "+
-				"flagged as stale; an unrecorded tracker would still return false here")
+	It("drops an update that changes nothing", func() {
+		Expect(pred.Update(update(func(*promoterv1alpha1.PromotionStrategy) {}))).To(BeFalse())
 	})
-
-	It("forgets the tracker entry on the NotFound branch so deleted objects don't leak memory", func() {
-		// Use a key that doesn't exist in envtest so Get returns NotFound. Seed
-		// the tracker with an entry for this key first, then invoke Reconcile,
-		// and verify the entry was dropped. This proves the cleanup wiring in
-		// the IsNotFound branch is actually called.
-		r := &WebRequestCommitStatusReconciler{
-			Client:    k8sClient,
-			Scheme:    k8sClient.Scheme(),
-			Recorder:  events.NewFakeRecorder(10),
-			rvTracker: utils.NewResourceVersionTracker(),
-		}
-		missingKey := types.NamespacedName{Name: "wrcs-stale-cache-guard-deleted", Namespace: "default"}
-		r.rvTracker.Record(missingKey, "500")
-		Expect(r.rvTracker.IsCacheStale(missingKey, "499")).To(BeTrue(),
-			"sanity: tracker has an entry for the (about-to-be-NotFound) key")
-
-		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: missingKey})
-		Expect(err).NotTo(HaveOccurred(), "NotFound is a benign terminal state, not an error")
-		Expect(result).To(Equal(ctrl.Result{}), "NotFound must not request a requeue")
-
-		Expect(r.rvTracker.IsCacheStale(missingKey, "499")).To(BeFalse(),
-			"after Reconcile returns on NotFound, the tracker entry must be gone "+
-				"(IsCacheStale on a forgotten key is treated as never-recorded → not stale); "+
-				"a true return here means deleted-object entries are leaking and the tracker "+
-				"will grow unbounded over the controller's lifetime")
+	It("reacts to a spec change", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) { ps.Generation++ }))).To(BeTrue())
+	})
+	It("reacts to an environment being added", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments = append(ps.Status.Environments, promoterv1alpha1.EnvironmentStatus{Branch: "environment/staging"})
+		}))).To(BeTrue())
+	})
+	It("reacts to a change to active hydrated", func() {
+		Expect(pred.Update(update(mutations["active hydrated"]))).To(BeTrue())
+	})
+	It("reacts to a change to proposed hydrated", func() {
+		Expect(pred.Update(update(mutations["proposed hydrated"]))).To(BeTrue())
+	})
+	// Templates and trigger expressions see the whole strategy, so every environment field passes.
+	It("reacts to a change to active dry", func() {
+		Expect(pred.Update(update(mutations["active dry"]))).To(BeTrue())
+	})
+	It("reacts to a change to pull request", func() {
+		Expect(pred.Update(update(mutations["pull request"]))).To(BeTrue())
+	})
+	It("drops a change to conditions", func() {
+		Expect(pred.Update(update(mutations["conditions"]))).To(BeFalse())
 	})
 })

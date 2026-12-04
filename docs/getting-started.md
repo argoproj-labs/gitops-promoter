@@ -1,7 +1,7 @@
 # Getting Started
 
 This guide will help you get started installing and setting up the GitOps Promoter. We currently support
-GitHub, GitHub Enterprise, GitLab, Forgejo (including Codeberg), Gitea, Bitbucket Cloud, and Azure DevOps as the SCM providers. We would welcome any contributions to add support for other providers.
+GitHub, GitHub Enterprise, GitLab, Forgejo (including Codeberg), Gitea, Bitbucket Cloud, Bitbucket DataCenter/Server, and Azure DevOps as the SCM providers. We would welcome any contributions to add support for other providers.
 
 ## Requirements
 
@@ -12,18 +12,39 @@ GitHub, GitHub Enterprise, GitLab, Forgejo (including Codeberg), Gitea, Bitbucke
 ## Installation
 
 GitOps Promoter publishes several install bundles per release. The **preferred** method
-installs the controller together with the dashboard aggregation API and uses
-[cert-manager](https://cert-manager.io/) to issue and rotate the apiserver serving cert
-automatically — a single apply with nothing else to set up.
+installs the controller together with the dashboard aggregation API. On a cluster-wide install,
+the controller issues, rotates and injects the dashboard API's serving cert using the built-in
+[cert-controller](https://github.com/open-policy-agent/cert-controller) — a single apply with no
+extra dependencies and nothing else to set up. If you already run
+[cert-manager](https://cert-manager.io/), or want to supply your own cert, bundles for those
+are published as well. A namespaced install cannot use the built-in certs: writing the
+`APIService` `caBundle` requires a `ClusterRole` on the controller. Use cert-manager or supply
+the cert yourself.
 
-/// tab | cert-manager (recommended)
+### Cluster-wide
+
+Reconciles resources in all namespaces. This is the default.
+
+/// tab | Built-in certs (recommended)
+
+Installs the controller and the dashboard API in one apply. The controller generates a
+self-signed serving cert for the dashboard API, keeps it rotated, and keeps the `APIService`
+`caBundle` injected automatically — no cert-manager required:
+
+```bash
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard.yaml
+```
+
+///
+
+/// tab | cert-manager
 
 Requires [cert-manager](https://cert-manager.io/) in the cluster. Installs the controller and
 the dashboard API in one apply; cert-manager issues and rotates the serving cert (and keeps the
 `caBundle` injected) automatically:
 
 ```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/install-with-dashboard-cert-manager.yaml
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-cert-manager.yaml
 ```
 
 ///
@@ -35,21 +56,52 @@ supply the `promoter-apiserver-serving-cert` Secret and patch the `APIService` `
 (see [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs)):
 
 ```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/install-with-dashboard-byo-cert.yaml
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-byo-cert.yaml
 ```
 
 ///
 
-/// tab | Without the UI
+### Namespaced
 
-Installs only the controller, without the dashboard aggregation API. Choose this if you don't
-need the web UI:
+Reconciles resources only in the `promoter-system` namespace. The controller's reconcile
+permissions are a `Role` in that namespace.
+See [Install modes](advanced-usage/multi-tenancy.md#install-modes) for details and limitations.
+Built-in serving certs are not included. Use cert-manager, or supply the serving cert and
+`caBundle` yourself.
+
+Every namespaced dashboard bundle still grants cluster-scoped permissions for the aggregated
+API: `system:auth-delegator` on the apiserver ServiceAccount, a `RoleBinding` in `kube-system`
+for `extension-apiserver-authentication-reader`, and the metrics proxy role on the controller.
+The controller is not granted `promoter-apiserver-cert-rotation`.
+
+/// tab | cert-manager (recommended)
+
+Requires [cert-manager](https://cert-manager.io/) in the cluster. Installs the controller and
+the dashboard API in one apply; cert-manager issues and rotates the serving cert (and keeps the
+`caBundle` injected) automatically:
 
 ```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/install-without-ui.yaml
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-cert-manager-namespaced.yaml
 ```
 
 ///
+
+/// tab | Bring your own cert
+
+Installs the controller and the dashboard API without a cert-manager dependency. After applying,
+supply the `promoter-apiserver-serving-cert` Secret and patch the `APIService` `caBundle` yourself
+(see [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs)):
+
+```bash
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-byo-cert-namespaced.yaml
+```
+
+///
+
+The install bundles include `view`, `edit`, and `admin` ClusterRoles for the
+Promoter custom resources. These roles aggregate into Kubernetes' built-in
+`view`, `edit`, and `admin` roles, so granting users one of those standard roles
+also grants the corresponding Promoter custom-resource permissions.
 
 Alternatively, you can install GitOps Promoter using Helm. See the [ArtifactHub page](https://artifacthub.io/packages/helm/gitops-promoter/gitops-promoter) for instructions.
 
@@ -144,7 +196,7 @@ spec:
     name: <your-secret-name> # The secret that contains the GitHub App configuration
   github:
     appID: <your-app-id>
-    installationID: <your-installation-id> # Optional, will query ListInstallations if not provided
+    installationID: <your-installation-id> # Optional, will look up the repository owner's installation if not provided
 ---
 apiVersion: promoter.argoproj.io/v1alpha1
 kind: GitRepository
@@ -418,6 +470,10 @@ spec:
   secretRef:
     name: <your-secret-name>
   bitbucketCloud: {}
+  # To reach Bitbucket Cloud through a proxy or a Bitbucket Cloud compatible host, set the domain.
+  # API requests then go to https://<domain>/2.0 and git/web URLs use https://<domain>.
+  # bitbucketCloud:
+  #   domain: bitbucket.example.com
 ---
 apiVersion: promoter.argoproj.io/v1alpha1
 kind: GitRepository
@@ -436,9 +492,138 @@ spec:
 
 ///
 
+/// tab | Bitbucket DataCenter/Server
+
+To configure the GitOps Promoter with Bitbucket DataCenter or Bitbucket Server, you will need to create either an HTTP access token or use HTTP Basic Auth credentials.
+
+> [!NOTE]
+> Bitbucket DataCenter/Server 7.4 or later is required. The GitOps Promoter reports commit statuses through the
+> repository builds API (`/rest/api/1.0/projects/{projectKey}/repos/{repositorySlug}/commits/{commitId}/builds`),
+> which was added in 7.4.
+
+**Creating a Bitbucket DataCenter/Server HTTP access token**
+
+The GitOps Promoter opens and merges pull requests and sets commit statuses as the owner of the token, so consider
+creating the token for a dedicated service user. That user needs an email address, because Bitbucket DataCenter/Server
+cannot create merge commits for a user without one.
+
+1. Log in to your Bitbucket DataCenter/Server instance as that user
+2. Navigate to your user profile → **Manage account** → **HTTP access tokens**
+3. Click **Create token**
+4. Give it a name (e.g., "GitOps Promoter")
+5. Select the following permissions:
+   * **Project permissions**: Read
+   * **Repository permissions**: Write
+6. Click **Create** and save the token value
+
+**ScmProvider**
+
+Create a Kubernetes Secret with either an HTTP access token or username/password credentials:
+
+```yaml
+# Option 1: HTTP access token (recommended)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: <your-secret-name>
+type: Opaque
+stringData:
+  token: <your-http-access-token>
+---
+# Option 2: HTTP Basic Auth (username/password)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: <your-secret-name>
+type: Opaque
+stringData:
+  username: <your-username>
+  password: <your-password>
+```
+
+The token is sent as an `Authorization: Bearer` header for both REST API calls and git operations over HTTPS, so no
+username is needed.
+
+Create a ScmProvider referencing the secret and your Bitbucket DataCenter/Server hostname:
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: ScmProvider
+metadata:
+  name: <your-scmprovider-name>
+spec:
+  secretRef:
+    name: <your-secret-name>
+  bitbucketDataCenter:
+    domain: <your-bitbucket-server-hostname>
+```
+
+**GitRepository**
+
+Create a GitRepository referencing the ScmProvider. The `project` field is the Bitbucket project key (e.g. `MYPROJ`) and `name` is the repository slug (e.g. `my-repo`):
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: GitRepository
+metadata:
+  name: <git-repository-ref-name>
+spec:
+  bitbucketDataCenter:
+    project: <your-project-key>
+    name: <your-repository-slug>
+  scmProviderRef:
+    name: <your-scmprovider-name>
+```
+
+**Repository settings**
+
+Check the following settings of every repository the GitOps Promoter manages:
+
+* **Branch permissions**: Add a *Prevent deletion* restriction for the environment branches (e.g. the pattern
+  `environment/*`). The proposed `-next` branches are permanent; if a promotion pull request is merged by hand with
+  *Delete source branch after merging* ticked, the promotion of that environment fails until the branch is recreated.
+* **Merge checks**: The GitOps Promoter's commit statuses appear as builds on the pull requests. Merge checks such as
+  required approvals or builds also apply to merges by the GitOps Promoter; a vetoed merge is retried until the checks
+  pass, so required approvals effectively disable `autoMerge`.
+* **Required builds**: To block merges until the GitOps Promoter's commit statuses pass, add a *Required builds*
+  merge check (Bitbucket DataCenter 7.14+) under **Repository settings** → **Merge checks**. Bitbucket matches required
+  builds by their parent key, which the GitOps Promoter sets to the commit status name, so enter the names exactly as
+  they appear on the builds of a pull request. Commit statuses created by the GitOps Promoter's own gates are named
+  `<key>/<environment branch>`, for example `argocd-health/environment/production`.
+* **Ref name restrictions**: The GitOps Promoter stores promotion history in git notes (`refs/notes/promoter.history`),
+  and hydrators such as the Argo CD source hydrator do the same (`refs/notes/hydrator.metadata`). If your instance
+  restricts ref names, for example with a pre-receive hook or a branch naming plugin, allow `refs/notes/*`.
+* **Merge strategies**: The GitOps Promoter merges pull requests with the **Merge commit (`--no-ff`)** strategy, so
+  enable it under **Repository settings** → **Merge strategies**; it does not have to be the default. Pull requests
+  merged by hand with another strategy, such as squash, are handled as well.
+
+**Webhooks (Optional - but highly recommended)**
+
+Bitbucket DataCenter/Server can send webhook events to the GitOps Promoter to trigger PR creation on push without waiting for the reconciliation interval.
+
+> [!NOTE]
+> You will need to configure an ingress or load balancer to allow Bitbucket DataCenter/Server to reach the GitOps Promoter
+> webhook receiver service (`promoter-webhook-receiver`) on port `3333`. If you do not use webhooks you might want to
+> adjust the auto-reconciliation interval using the `promotionStrategyRequeueDuration` and
+> `changeTransferPolicyRequeueDuration` fields of the `ControllerConfiguration` resource.
+
+To configure a Bitbucket DataCenter/Server webhook:
+
+1. Navigate to your repository in Bitbucket DataCenter/Server
+2. Go to **Repository settings** → **Webhooks**
+3. Click **Create webhook**
+4. Configure the webhook:
+   * **Name**: GitOps Promoter
+   * **URL**: `https://<your-webhook-receiver-hostname>/` (the GitOps Promoter webhook receiver hostname; the service listens on port `3333`)
+   * **Events**: Select **Repository: Push**
+5. Click **Save**
+
+///
+
 /// tab | Azure DevOps
 
-To configure Gitops Promoter with Azure Devops, you will need to create a Personal Access Token (PAT).
+To configure Gitops Promoter with Azure Devops, you will need to create a Personal Access Token (PAT). On a
+ClusterScmProvider you can use [Azure workload identity](#azure-workload-identity-clusterscmprovider-only) instead.
 
 **ScmProvider**
 
@@ -466,6 +651,40 @@ spec:
     organization: <your-azdo-organization>
 ```
 
+### Azure workload identity (ClusterScmProvider only)
+
+Instead of a PAT, the controller can authenticate with a Microsoft Entra ID identity through
+[Azure workload identity](https://learn.microsoft.com/azure/aks/workload-identity-overview). This uses the
+controller's own identity, so it is only available on a ClusterScmProvider, which only cluster admins can create.
+
+1. Create a user-assigned managed identity (or an Entra application) and add a federated credential for the
+   controller's service account (`system:serviceaccount:<promoter-namespace>:<controller-service-account>`).
+2. [Add the identity to your Azure DevOps organization](https://learn.microsoft.com/azure/devops/integrate/get-started/authentication/service-principal-managed-identity)
+   and give it 'Contribute', 'Create branch' and 'Contribute to pull requests' permissions on the repositories.
+3. Enable workload identity on the controller: annotate its service account with
+   `azure.workload.identity/client-id: <client-id>` and label its pod with `azure.workload.identity/use: "true"`.
+   The workload identity webhook then injects `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE`.
+
+No secret is needed:
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: ClusterScmProvider
+metadata:
+  name: <your-clusterscmprovider-name>
+spec:
+  azureDevOps:
+    organization: <your-azdo-organization>
+    workloadIdentity: {}
+```
+
+`workloadIdentity.clientID` and `workloadIdentity.tenantID` can be set to override the values injected by the
+webhook, for example to use a different identity per ClusterScmProvider. Each identity needs a federated credential
+for the controller's service account. Workload identity only works with Azure DevOps Services, so leave `domain`
+empty.
+
+Reference it from a GitRepository with `scmProviderRef.kind: ClusterScmProvider`.
+
 **GitRepository**
 
 We also need a GitRepository referencing the ScmProvider:
@@ -488,7 +707,14 @@ spec:
 ## Promotion Strategy
 
 The PromotionStrategy resource is the main resource that you will use to configure the promotion of your application to different environments.
-Here is an example PromotionStrategy resource:
+
+Every PromotionStrategy requires `spec.orderCommitStatusRef`, naming a
+[DependentsSuccessfulCommitStatus](gating-promotions/built-in-gates/dependents-successful-commit-status.md)
+(or another ordering-gate CR). The controller injects that gate's `spec.key` onto every `ChangeTransferPolicy`.
+For the common linear dev → staging → production pipeline with DSCS, omit `dependsOn` on every environment.
+Upgrading from 0.38? See [Upgrading](upgrading.md#039-promotion-order-on-promotionstrategy).
+
+Here is a minimal example:
 
 ```yaml
 apiVersion: promoter.argoproj.io/v1alpha1
@@ -496,6 +722,10 @@ kind: PromotionStrategy
 metadata:
   name: demo
 spec:
+  orderCommitStatusRef:
+    group: promoter.argoproj.io
+    kind: DependentsSuccessfulCommitStatus
+    name: demo
   environments:
   - autoMerge: false
     branch: environment/development
@@ -505,6 +735,15 @@ spec:
     branch: environment/production
   gitRepositoryRef:
     name: <git-repository-ref-name> # The name of the GitRepository resource
+---
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: DependentsSuccessfulCommitStatus
+metadata:
+  name: demo
+spec:
+  key: dependents-successful
+  promotionStrategyRef:
+    name: demo
 ```
 
 > [!IMPORTANT]
@@ -516,6 +755,11 @@ spec:
 > (Note the difference between the `syncSource` and the `hydrateTo` fields.)
 
 > [!TIP]
+> For non-linear promotion graphs, set `dependsOn` on `PromotionStrategy.spec.environments[]` (see
+> [Dependents Successful Commit Status](gating-promotions/built-in-gates/dependents-successful-commit-status.md#custom-dependency-graph)).
+> Omit `dependsOn` on every environment to infer the linear default from list order.
+
+> [!TIP]
 > For monorepos, you can share a single active branch across multiple PromotionStrategies by setting
 > `spec.activePath` (for example `apps/payments`). In that mode, proposed branches are created as
 > `<environment-branch>-next/<activePath>`, and the hydrator metadata is read from `<activePath>/hydrator.metadata`.
@@ -525,50 +769,20 @@ spec:
 > Notice that the branches are prefixed with `environment/`. This is a convention that we recommend you follow.
 
 > [!NOTE]
-> The `autoMerge` field is optional and defaults to `true`. We set it to `false` here because we do not have any
-> CommitStatus checks configured. With these all set to `false` we will have to manually merge the PRs.
+> The `autoMerge` field is optional and defaults to `true`. We set it to `false` here so you can
+> inspect and merge each promotion PR manually while getting started.
 
 ## Dashboard
 
 GitOps Promoter comes with a web UI that you can use to visualize the state of your PromotionStrategy resources.
 
-The UI is backed by the `PromotionStrategyDetails` resource. This resource is backed by a Kubernetes APIService and requires a certificate to be set up. This step is safe to skip if you are not going to use the dashboard.
+The UI is backed by the `PromotionStrategyDetails` resource, which is served by the dashboard
+aggregation API (a Kubernetes `APIService`). Every install bundle above includes it, so there is
+nothing extra to install.
 
-### Install the dashboard API
+### Verify the dashboard API
 
-If you installed one of the `install-with-dashboard-*` bundles above, the
-`PromotionStrategyDetails` APIService is already present — skip to [Launch the UI](#launch-the-ui).
-
-If you installed the `install-without-ui.yaml` bundle, the APIService is not included. Use one of
-the following bundles to set it up for your environment.
-
-/// tab | cert-manager
-
-If [cert-manager](https://cert-manager.io/) is installed in the cluster, this bundle lets it
-issue and rotate the serving cert (and keep the `caBundle` injected) automatically — a single
-apply with nothing else to do:
-
-```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/install-with-dashboard-cert-manager.yaml
-```
-
-///
-
-/// tab | Bring your own cert
-
-This bundle has no cert-manager dependency. Apply it, then supply the
-`promoter-apiserver-serving-cert` Secret and patch the `APIService` `caBundle` yourself:
-
-```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/install-with-dashboard-byo-cert.yaml
-```
-
-See the [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs) page for the
-scripted/manual cert steps and cert rotation.
-
-///
-
-Confirm the API registered and is healthy before launching the UI:
+Confirm the API is registered and healthy before launching the UI:
 
 ```bash
 kubectl get apiservice v1alpha1.view.promoter.argoproj.io   # AVAILABLE should be True
@@ -579,6 +793,10 @@ kubectl get promotionstrategydetails -A
 > If the `APIService` reports `Available=False` with an `x509`/TLS error, the `caBundle`
 > does not match the apiserver's serving cert. See the
 > [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#verifying-the-install) page.
+
+If you installed with the cert-manager or bring-your-own-cert bundle, see the
+[Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs) page for how the
+serving cert is provided and rotated.
 
 ### Launch the UI
 
@@ -602,4 +820,4 @@ By default, the UI uses your current kubeconfig context. If you want to use a di
 gitops-promoter dashboard --port <your-port> --kubecontext <your-kube-context>
 ```
 
-![Video of the GitOps Promoter UI as a change is promoted through three environments](assets/demo.gif)
+![Animation of the GitOps Promoter dashboard: the Promotion Explorer opens a promotion map where development fans out to two staging regions that both feed production, a new change is promoted through that graph while production waits for the slower staging soak, then the details panel shows the production deployment, its code commit, and where the change is live](assets/demo.gif)

@@ -22,6 +22,20 @@ resources:
 # if you do not want those helpers be installed with your Project.
 - argocdcommitstatus_editor_role.yaml
 - argocdcommitstatus_viewer_role.yaml
+- changetransferpolicy_editor_role.yaml
+- changetransferpolicy_viewer_role.yaml
+- commitstatus_editor_role.yaml
+- commitstatus_viewer_role.yaml
+- gitrepository_editor_role.yaml
+- gitrepository_viewer_role.yaml
+- promotionstrategy_editor_role.yaml
+- promotionstrategy_viewer_role.yaml
+- pullrequest_editor_role.yaml
+- pullrequest_viewer_role.yaml
+- restoreactivecommit_editor_role.yaml
+- restoreactivecommit_viewer_role.yaml
+- scmprovider_editor_role.yaml
+- scmprovider_viewer_role.yaml
 
 # For each CRD, "Admin", "Editor" and "Viewer" roles are scaffolded by
 # default, aiding admins in cluster management. Those roles are
@@ -37,6 +51,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the promoter itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- dependentssuccessfulcommitstatus_admin_role.yaml
+- dependentssuccessfulcommitstatus_editor_role.yaml
+- dependentssuccessfulcommitstatus_viewer_role.yaml
 - gitcommitstatus_admin_role.yaml
 - gitcommitstatus_editor_role.yaml
 - gitcommitstatus_viewer_role.yaml
@@ -49,3 +66,6 @@ resources:
 - scheduledcommitstatus_admin_role.yaml
 - scheduledcommitstatus_editor_role.yaml
 - scheduledcommitstatus_viewer_role.yaml
+- changetransferpolicyhistory_admin_role.yaml
+- changetransferpolicyhistory_editor_role.yaml
+- changetransferpolicyhistory_viewer_role.yaml

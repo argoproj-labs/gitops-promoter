@@ -47,11 +47,14 @@ import (
 	"k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/util/retry"
 
+	promotercache "github.com/argoproj-labs/gitops-promoter/internal/cache"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
+	"github.com/argoproj-labs/gitops-promoter/internal/k8sfault"
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	"github.com/argoproj-labs/gitops-promoter/internal/webhookreceiver"
+	"github.com/argoproj-labs/gitops-promoter/test/scmserver"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -102,6 +105,15 @@ var (
 	webhookReceiverPort int
 	scheme              = utils.GetScheme()
 	enqueueCTP          CTPEnqueueFunc // Function to enqueue CTP reconciliation requests
+	// settingsMgr is the manager the suite's reconcilers use. It reads
+	// ControllerConfiguration from the informer cache, not the API.
+	settingsMgr *settings.Manager
+	// managerClient is the suite manager's cache-backed client, with the field indexes the reconcilers
+	// register. Use it to call a reconciler directly from a spec.
+	managerClient client.Client
+	// faultsInjected is true when K8S_FAULT_PROBABILITY or PROMOTER_TEST_SCM_FAULT_PROBABILITY is
+	// enabled. Specs then stop asserting best-effort side effects (see expectEventEmitted).
+	faultsInjected bool
 )
 
 func TestControllers(t *testing.T) {
@@ -118,7 +130,10 @@ func TestControllers(t *testing.T) {
 	RunSpecs(t, "Controller Suite", c)
 }
 
-var _ = BeforeSuite(func() {
+// Process 1 sets up state shared by every process before any process starts its own setup or specs.
+var _ = SynchronizedBeforeSuite(func() {
+	installSCMFaultRulesFromEnv(context.Background())
+}, func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true), zap.Level(zapcore.Level(-4)), func(o *zap.Options) {
 		o.TimeEncoder = zapcore.RFC3339NanoTimeEncoder
 	}))
@@ -151,6 +166,7 @@ var _ = BeforeSuite(func() {
 		ClusterOptions: []cluster.Option{
 			func(clusterOptions *cluster.Options) {
 				clusterOptions.Scheme = scheme
+				clusterOptions.Cache = promotercache.ProviderClusterCacheOptions()
 			},
 		},
 	})
@@ -166,8 +182,16 @@ var _ = BeforeSuite(func() {
 	err = createKubeconfigSecret(ctx, "testenv-staging", constants.KubeconfigSecretNamespace, cfgStaging, k8sClient)
 	Expect(err).NotTo(HaveOccurred())
 
+	// k8sClient is already built from cfg, and client.New copies the config, so wrapping here reaches only
+	// clients created afterwards: the reconcilers, and the partitioned manager tests pass the same cfg.
+	if probability, enabled := k8sfault.MaybeWrap(cfg); enabled {
+		GinkgoWriter.Printf("fault injection enabled for reconciler writes to the Kubernetes API: probability=%.3f\n", probability)
+		faultsInjected = true
+	}
+
 	multiClusterManager, err := mcmanager.New(cfg, kubeconfigProvider, ctrl.Options{
 		Scheme: scheme,
+		Client: promotercache.ClientOptions(),
 		Metrics: metricsserver.Options{
 			BindAddress: "0",
 		},
@@ -179,13 +203,15 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	k8sManager := multiClusterManager.GetLocalManager()
+	managerClient = k8sManager.GetClient()
 
-	controllerConfiguration, err := loadShippedControllerConfigurationForTests(settings.ControllerConfigurationName)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(k8sClient.Create(ctx, controllerConfiguration)).To(Succeed())
+	if _, ok := scmFaultProbabilityFromEnv(); ok {
+		faultsInjected = true
+	}
+	Expect(k8sClient.Create(ctx, controllerConfigurationForTests())).To(Succeed())
 	Expect(settings.BootstrapControllerInstanceID(ctx, cfg, "default")).To(Succeed())
 
-	settingsMgr := settings.NewManager(k8sManager.GetClient(), k8sManager.GetAPIReader(), settings.ManagerConfig{
+	settingsMgr = settings.NewManager(k8sManager.GetClient(), k8sManager.GetAPIReader(), settings.ManagerConfig{
 		ControllerNamespace: "default",
 	})
 
@@ -199,12 +225,24 @@ var _ = BeforeSuite(func() {
 	err = prReconciler.SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
+	// ChangeTransferPolicyHistory controller is set up before ChangeTransferPolicy so CTP can enqueue
+	// history rebuilds after writing promotion-history git notes.
+	ctphReconciler := &ChangeTransferPolicyHistoryReconciler{
+		Client:      k8sManager.GetClient(),
+		Scheme:      k8sManager.GetScheme(),
+		Recorder:    k8sManager.GetEventRecorder("ChangeTransferPolicyHistory"),
+		SettingsMgr: settingsMgr,
+	}
+	err = ctphReconciler.SetupWithManager(ctx, k8sManager)
+	Expect(err).ToNot(HaveOccurred())
+
 	ctpReconciler := &ChangeTransferPolicyReconciler{
 		Client:      k8sManager.GetClient(),
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("ChangeTransferPolicy"),
 		SettingsMgr: settingsMgr,
 		EnqueuePR:   prReconciler.GetEnqueueFunc(),
+		EnqueueCTPH: ctphReconciler.GetEnqueueFunc(),
 	}
 	err = ctpReconciler.SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
@@ -217,7 +255,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("CommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -226,23 +263,32 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("TimedCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
+	}).SetupWithManager(ctx, k8sManager)
+	Expect(err).ToNot(HaveOccurred())
+
+	err = (&DependentsSuccessfulCommitStatusReconciler{
+		Client:      k8sManager.GetClient(),
+		Scheme:      k8sManager.GetScheme(),
+		Recorder:    k8sManager.GetEventRecorder("DependentsSuccessfulCommitStatus"),
+		SettingsMgr: settingsMgr,
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
 	err = (&PromotionStrategyReconciler{
 		Client:      k8sManager.GetClient(),
 		Scheme:      k8sManager.GetScheme(),
+		RESTMapper:  k8sManager.GetRESTMapper(),
 		Recorder:    k8sManager.GetEventRecorder("PromotionStrategy"),
 		SettingsMgr: settingsMgr,
 		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
-	err = (&RevertCommitReconciler{
-		Client:   k8sManager.GetClient(),
-		Scheme:   k8sManager.GetScheme(),
-		Recorder: k8sManager.GetEventRecorder("RevertCommit"),
+	err = (&RestoreActiveCommitReconciler{
+		Client:      k8sManager.GetClient(),
+		Scheme:      k8sManager.GetScheme(),
+		Recorder:    k8sManager.GetEventRecorder("RestoreActiveCommit"),
+		SettingsMgr: settingsMgr,
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -283,7 +329,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("GitCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -292,7 +337,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("WebRequestCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -301,7 +345,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("ScheduledCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -311,6 +354,9 @@ var _ = BeforeSuite(func() {
 		err = whr.Start(ctx, fmt.Sprintf(":%d", webhookReceiverPort))
 		Expect(err).ToNot(HaveOccurred(), "failed to start webhook receiver")
 	}()
+
+	By("configuring SCM test target")
+	scmTarget = initSCMTargetFromEnv(ctx)
 
 	go func() {
 		defer GinkgoRecover()
@@ -361,6 +407,10 @@ var _ = BeforeSuite(func() {
 		return multiClusterManager.GetLocalManager().GetClient().List(ctx, list)
 	}, constants.EventuallyTimeout, 100*time.Millisecond).Should(Succeed(),
 		"ArgoCDCommitStatus informer should be ready before tests run")
+})
+
+var _ = BeforeEach(func() {
+	skipIfFakeSCMOnly()
 })
 
 var _ = AfterSuite(func() {
@@ -430,9 +480,10 @@ func startGitServer(gitStoragePath string) (string, *http.Server) {
 	return gitServerPortStr, server
 }
 
-// testGitRepoCloneURL is the http URL of the fake repository on the in-process test git server (from GitRepository.Spec.Fake).
+// testGitRepoCloneURL is the clone URL for the test repository. In fake mode it points at the
+// in-process gitkit server; in scmserver mode it is an authenticated HTTPS URL for the selected provider.
 func testGitRepoCloneURL(repo *promoterv1alpha1.GitRepository) string {
-	return fmt.Sprintf("http://localhost:%s/%s/%s", gitServerPort, repo.Spec.Fake.Owner, repo.Spec.Fake.Name)
+	return scmTarget.cloneURL(repo)
 }
 
 func setupInitialTestGitRepoWithoutActiveMetadata(repo *promoterv1alpha1.GitRepository) {
@@ -472,13 +523,10 @@ func setupInitialTestGitRepoWithoutActiveMetadata(repo *promoterv1alpha1.GitRepo
 		Expect(err).NotTo(HaveOccurred())
 		_, err = runGitCmd(ctx, gitPath, "rm", "-rf", "--ignore-unmatch", ".")
 		Expect(err).NotTo(HaveOccurred())
-		_, err = runGitCmd(ctx, gitPath, "commit", "--allow-empty", "-m", "initial commit")
+		_, err = runGitCmd(ctx, gitPath, "commit", "--allow-empty", "-m", "initial commit for "+environment)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = runGitCmd(ctx, gitPath, "push", "-u", "origin", environment)
 		Expect(err).NotTo(HaveOccurred())
-
-		// Sleep one seconds to differentiate the commits to prevent same hash
-		time.Sleep(1 * time.Second)
 
 		_, err = runGitCmd(ctx, gitPath, "checkout", "-b", environment+"-next")
 		Expect(err).NotTo(HaveOccurred())
@@ -491,13 +539,10 @@ func setupInitialTestGitRepoWithoutActiveMetadata(repo *promoterv1alpha1.GitRepo
 		Expect(err).NotTo(HaveOccurred())
 		_, err = runGitCmd(ctx, gitPath, "add", "hydrator.metadata")
 		Expect(err).NotTo(HaveOccurred())
-		_, err = runGitCmd(ctx, gitPath, "commit", "-m", "initial commit next")
+		_, err = runGitCmd(ctx, gitPath, "commit", "-m", "initial commit next for "+environment)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = runGitCmd(ctx, gitPath, "push", "-u", "origin", environment+"-next")
 		Expect(err).NotTo(HaveOccurred())
-
-		// Sleep one seconds to differentiate the commits to prevent same hash
-		time.Sleep(1 * time.Second)
 	}
 }
 
@@ -562,17 +607,11 @@ func setupInitialTestGitRepoOnServer(ctx context.Context, repo *promoterv1alpha1
 		_, err = runGitCmd(ctx, gitPath, "push", "-u", "origin", environment)
 		Expect(err).NotTo(HaveOccurred())
 
-		// Sleep one seconds to differentiate the commits to prevent same hash
-		time.Sleep(1 * time.Second)
-
 		activeB, _ := strings.CutSuffix(environment, "-next")
 		_, err = runGitCmd(ctx, gitPath, "checkout", "-b", activeB)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = runGitCmd(ctx, gitPath, "push", "-u", "origin", activeB)
 		Expect(err).NotTo(HaveOccurred())
-
-		// Sleep one seconds to differentiate the commits to prevent same hash
-		time.Sleep(1 * time.Second)
 	}
 	GinkgoLogr.Info("Git repository initialized", "path", gitPath)
 }
@@ -641,7 +680,6 @@ func setupInitialTestGitRepoForActivePath(ctx context.Context, repo *promoterv1a
 		Expect(err).NotTo(HaveOccurred())
 		_, err = runGitCmd(ctx, gitPath, "push", "-u", "origin", environment)
 		Expect(err).NotTo(HaveOccurred())
-		time.Sleep(1 * time.Second)
 	}
 	GinkgoLogr.Info("Git repository initialized for activePath", "path", gitPath)
 }
@@ -700,10 +738,9 @@ func makeChangeAndHydrateRepoWithReferences(gitPath string, repo *promoterv1alph
 	sha, err := runGitCmd(ctx, gitPath, "rev-parse", defaultBranch)
 	Expect(err).NotTo(HaveOccurred())
 	sha = strings.TrimSpace(sha)
-	// --short=5 aligns with shipped ControllerConfiguration pullRequest.template (trunc 5 on dry SHA).
-	shortSha, err := runGitCmd(ctx, gitPath, "rev-parse", "--short=5", defaultBranch)
-	Expect(err).NotTo(HaveOccurred())
-	shortSha = strings.TrimSpace(shortSha)
+	// Matches the shipped pullRequest.template's trunc 5 on the dry SHA. Not `git rev-parse --short=5`, which
+	// lengthens the prefix when 5 characters are ambiguous in this clone.
+	shortSha := sha[:5]
 
 	var subject string
 	var body string
@@ -761,7 +798,6 @@ func makeChangeAndHydrateRepoWithReferences(gitPath string, repo *promoterv1alph
 		Expect(err).NotTo(HaveOccurred())
 
 		sendWebhookForPush(ctx, beforeBranchSha, environment)
-		time.Sleep(1 * time.Second)
 	}
 
 	return sha, shortSha
@@ -802,6 +838,52 @@ func makeChangeAndHydrateRepoWithBadHydratorReferences(gitPath string, repo *pro
 	return makeChangeAndHydrateRepoWithReferences(gitPath, repo, dryCommitMessage, hydratedCommitMessage, badHydratorReferences())
 }
 
+// controllerConfigurationForTests returns the shipped ControllerConfiguration for a test environment's controllers.
+// With faults injected, the shipped 5m slow delay would stall a spec whose reconciles hit maxFastAttempts errors in a
+// row, so it retries well within the specs' timeouts instead.
+func controllerConfigurationForTests() *promoterv1alpha1.ControllerConfiguration {
+	GinkgoHelper()
+	cc, err := loadShippedControllerConfigurationForTests(settings.ControllerConfigurationName)
+	Expect(err).NotTo(HaveOccurred())
+	if faultsInjected {
+		cc = withSlowDelay(cc, "5s")
+	}
+	return cc
+}
+
+// withSlowDelay returns cc with every fastSlow rate limiter's slowDelay set to delay.
+func withSlowDelay(cc *promoterv1alpha1.ControllerConfiguration, delay string) *promoterv1alpha1.ControllerConfiguration {
+	GinkgoHelper()
+	data, err := json.Marshal(cc)
+	Expect(err).NotTo(HaveOccurred())
+	var obj map[string]any
+	Expect(json.Unmarshal(data, &obj)).To(Succeed())
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if _, ok := v["slowDelay"]; ok {
+				v["slowDelay"] = delay
+			}
+			for _, child := range v {
+				walk(child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(child)
+			}
+		default:
+			// Scalars have no children.
+		}
+	}
+	walk(obj)
+	data, err = json.Marshal(obj)
+	Expect(err).NotTo(HaveOccurred())
+	out := &promoterv1alpha1.ControllerConfiguration{}
+	Expect(json.Unmarshal(data, out)).To(Succeed())
+	return out
+}
+
 func runGitCmd(ctx context.Context, directory string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	var stdoutBuf bytes.Buffer
@@ -812,6 +894,16 @@ func runGitCmd(ctx context.Context, directory string, args ...string) (string, e
 
 	cmd.Env = []string{
 		"GIT_TERMINAL_PROMPT=0",
+		// Exempt fixture traffic from scmserver fault rules, which are meant for the controllers.
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0=" + scmserver.NoFaultHeader + ": 1",
+	}
+	if ca := os.Getenv("GIT_SSL_CAINFO"); ca != "" {
+		cmd.Env = append(cmd.Env, "GIT_SSL_CAINFO="+ca)
+	}
+	if ca := os.Getenv("SSL_CERT_FILE"); ca != "" {
+		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+ca)
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -856,8 +948,13 @@ func buildGitHubWebhookPayload(beforeSha, ref string) string {
 	return string(payloadBytes)
 }
 
-// sendWebhookForPush sends a webhook after a git push to simulate SCM provider behavior
+// sendWebhookForPush sends a webhook after a git push to simulate SCM provider behavior.
+// When the suite targets scmserver, the server already delivers real provider-shaped push
+// webhooks on git-receive-pack, so this is a no-op.
 func sendWebhookForPush(ctx context.Context, sha, branch string) {
+	if scmTarget.sendsOwnWebhooks() {
+		return
+	}
 	// Build GitHub-style webhook payload
 	payload := buildGitHubWebhookPayload(sha, "refs/heads/"+branch)
 
@@ -1400,6 +1497,79 @@ func pushGitNote(ctx context.Context, gitPath, commitSha, drySha string) error {
 	return nil
 }
 
+// restoreActiveBranchViaGit writes a restore commit the same way RestoreActiveBranch does, but
+// only with git CLI: a new commit parented on the current active tip whose tree matches restoreTo,
+// Promoter-restored-from in the message and promotion-history note, then note push + branch push.
+// Fires a webhook with the pre-restore tip so CTP reconciles. Returns the restore commit SHA.
+func restoreActiveBranchViaGit(ctx context.Context, gitPath, activeBranch, restoreTo string) string {
+	GinkgoHelper()
+
+	_, err := runGitCmd(ctx, gitPath, "fetch", "origin", activeBranch)
+	Expect(err).NotTo(HaveOccurred())
+	activeTip, err := runGitCmd(ctx, gitPath, "rev-parse", "origin/"+activeBranch)
+	Expect(err).NotTo(HaveOccurred())
+	activeTip = strings.TrimSpace(activeTip)
+
+	tree, err := runGitCmd(ctx, gitPath, "rev-parse", restoreTo+"^{tree}")
+	Expect(err).NotTo(HaveOccurred())
+	tree = strings.TrimSpace(tree)
+
+	short := restoreTo
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	message := fmt.Sprintf("Restore %s to %s\n\n%s: %s\n", activeBranch, short, constants.TrailerRestoredFrom, restoreTo)
+	restoreSha, err := runGitCmd(ctx, gitPath, "commit-tree", tree, "-p", activeTip, "-m", message)
+	Expect(err).NotTo(HaveOccurred())
+	restoreSha = strings.TrimSpace(restoreSha)
+
+	notePayload, err := json.Marshal(map[string][]string{
+		constants.TrailerRestoredFrom: {restoreTo},
+	})
+	Expect(err).NotTo(HaveOccurred())
+
+	_, err = runGitCmd(ctx, gitPath, "fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+	if err != nil && !strings.Contains(err.Error(), "couldn't find remote ref") {
+		Expect(err).NotTo(HaveOccurred())
+	}
+	_, err = runGitCmd(ctx, gitPath, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-f", "-m", string(notePayload), restoreSha)
+	Expect(err).NotTo(HaveOccurred())
+	_, err = runGitCmd(ctx, gitPath, "push", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+	Expect(err).NotTo(HaveOccurred())
+
+	lease := "refs/heads/" + activeBranch + ":" + activeTip
+	refspec := restoreSha + ":refs/heads/" + activeBranch
+	_, err = runGitCmd(ctx, gitPath, "push", "--force-with-lease="+lease, "origin", refspec)
+	Expect(err).NotTo(HaveOccurred())
+
+	sendWebhookForPush(ctx, activeTip, activeBranch)
+	return restoreSha
+}
+
+// unblockRestoreViaGit stamps Promoter-restore-unblocked-at on restoreSha's promotion-history note
+// via git notes only (no RestoreActiveCommit, no UnblockRestore Go helper). Callers should enqueue
+// CTP afterward: SCMs do not webhook on notes pushes.
+func unblockRestoreViaGit(ctx context.Context, gitPath, restoreSha string, at time.Time) {
+	GinkgoHelper()
+
+	_, err := runGitCmd(ctx, gitPath, "fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+	Expect(err).NotTo(HaveOccurred())
+
+	trailers := map[string][]string{}
+	raw, showErr := runGitCmd(ctx, gitPath, "notes", "--ref="+git.PromoterHistoryNotesRef, "show", restoreSha)
+	if showErr == nil && strings.TrimSpace(raw) != "" {
+		Expect(json.Unmarshal([]byte(raw), &trailers)).To(Succeed())
+	}
+	trailers[constants.TrailerRestoreUnblockedAt] = []string{at.UTC().Format(time.RFC3339)}
+	payload, err := json.Marshal(trailers)
+	Expect(err).NotTo(HaveOccurred())
+
+	_, err = runGitCmd(ctx, gitPath, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-f", "-m", string(payload), restoreSha)
+	Expect(err).NotTo(HaveOccurred())
+	_, err = runGitCmd(ctx, gitPath, "push", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+	Expect(err).NotTo(HaveOccurred())
+}
+
 // fetchNotesRef force-fetches the hydrator notes ref from origin into the
 // local clone. It tolerates the case where the remote does not yet have the
 // notes ref (first hydrator run on a brand-new repo).
@@ -1436,6 +1606,58 @@ func addNoteToEnvironment(ctx context.Context, gitPath, branch, drySha string) (
 
 	// Add git note to the existing commit
 	return pushGitNote(ctx, gitPath, hydratedSha, drySha)
+}
+
+// rehydrateEnvironmentWithoutDryChange simulates a hydrator re-rendering the DRY commit it already
+// hydrated (for example, Argo CD 3.7+ after an upgrade or a remote chart change): it pushes a new
+// hydrated commit that changes manifests (writes relPath with content) but leaves hydrator.metadata
+// untouched, so the commit still names the old dry SHA. The new commit gets a git note for that
+// same dry SHA and a branch-push webhook. Returns the new hydrated commit SHA.
+func rehydrateEnvironmentWithoutDryChange(ctx context.Context, gitPath, branch, relPath, content string) (hydratedSha string, err error) {
+	if _, err = runGitCmd(ctx, gitPath, "fetch", "origin"); err != nil {
+		return "", fmt.Errorf("failed to fetch: %w", err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "checkout", "-B", branch, "origin/"+branch); err != nil {
+		return "", fmt.Errorf("failed to checkout branch %s: %w", branch, err)
+	}
+	beforeSha, err := runGitCmd(ctx, gitPath, "rev-parse", branch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get before SHA: %w", err)
+	}
+	beforeSha = strings.TrimSpace(beforeSha)
+
+	rawMetadata, err := os.ReadFile(path.Join(gitPath, "hydrator.metadata"))
+	if err != nil {
+		return "", fmt.Errorf("failed to read hydrator.metadata: %w", err)
+	}
+	var metadata git.HydratorMetadata
+	if err = json.Unmarshal(rawMetadata, &metadata); err != nil {
+		return "", fmt.Errorf("failed to parse hydrator.metadata: %w", err)
+	}
+
+	if err = os.WriteFile(path.Join(gitPath, relPath), []byte(content), 0o644); err != nil {
+		return "", fmt.Errorf("failed to write %s: %w", relPath, err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "add", relPath); err != nil {
+		return "", fmt.Errorf("failed to add %s: %w", relPath, err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "commit", "-m", "re-hydrate "+branch+" for unchanged dry sha "+metadata.DrySha); err != nil {
+		return "", fmt.Errorf("failed to commit: %w", err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "push", "origin", branch); err != nil {
+		return "", fmt.Errorf("failed to push: %w", err)
+	}
+	hydratedSha, err = runGitCmd(ctx, gitPath, "rev-parse", branch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get hydrated SHA: %w", err)
+	}
+	hydratedSha = strings.TrimSpace(hydratedSha)
+
+	if err = pushGitNote(ctx, gitPath, hydratedSha, metadata.DrySha); err != nil {
+		return "", err
+	}
+	sendWebhookForPush(ctx, beforeSha, branch)
+	return hydratedSha, nil
 }
 
 func createKubeConfig(cfg *rest.Config) ([]byte, error) {
@@ -1477,12 +1699,10 @@ func createKubeconfigSecret(ctx context.Context, name string, namespace string, 
 	}
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels: map[string]string{
-				constants.KubeconfigSecretLabel: "true",
-			},
+		Name:      name,
+		Namespace: namespace,
+		Labels: map[string]string{
+			constants.KubeconfigSecretLabel: "true",
 		},
 	}
 	secret.Data = map[string][]byte{

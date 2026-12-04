@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"time"
@@ -29,12 +30,17 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"github.com/argoproj-labs/gitops-promoter/internal/git"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 // This Ordered suite shares one PromotionStrategy. Each spec must use a distinct
@@ -50,7 +56,11 @@ func setPromotionStrategyGlobalProposedCommitStatusKey(ctx context.Context, psNa
 	Eventually(func(g Gomega) {
 		var ps promoterv1alpha1.PromotionStrategy
 		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: psName, Namespace: "default"}, &ps)).To(Succeed())
+		// Keep the DAG ordering gate declared alongside the test's key: the PS's
+		// DependentsSuccessfulCommitStatus generates a DependentsSuccessfulCommitStatus that reports this key, and
+		// the safety check rejects a DAG gate key that isn't declared in proposedCommitStatuses.
 		ps.Spec.ProposedCommitStatuses = []promoterv1alpha1.CommitStatusSelector{
+			{Key: promoterv1alpha1.DependentsSuccessfulCommitStatusKey},
 			{Key: key},
 		}
 		for i := range ps.Spec.Environments {
@@ -82,7 +92,9 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 	})
 
 	AfterAll(func() {
@@ -107,10 +119,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus with a simple passing expression")
 			gitCommitStatus = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-simple",
-					Namespace: "default",
-				},
+				Name:      name + "-simple",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -170,8 +180,33 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 			Eventually(func(g Gomega) {
 				var eventList v1.EventList
 				g.Expect(k8sClient.List(ctx, &eventList, ctrlclient.InNamespace("default"))).To(Succeed())
-				g.Expect(hasEventWithReasonAndMessage(eventList, name+"-simple", constants.CommitStatusPhaseChangedReason, "to success")).To(BeTrue())
+				expectEventEmitted(g, hasEventWithReasonAndMessage(eventList, name+"-simple", constants.CommitStatusPhaseChangedReason, "to success"))
 			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+
+		// The controller does not watch its CommitStatuses, so the periodic requeue is what restores one
+		// that was deleted or edited out of band.
+		It("requeues after the configured requeue duration", func() {
+			By("Waiting for GitCommitStatus to process all environments")
+			Eventually(func(g Gomega) {
+				var gcs promoterv1alpha1.GitCommitStatus
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-simple", Namespace: "default"}, &gcs)).To(Succeed())
+				g.Expect(gcs.Status.Environments).To(HaveLen(3))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			want, err := settings.GetRequeueDuration[promoterv1alpha1.GitCommitStatusConfiguration](ctx, settingsMgr)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(want).To(BeNumerically(">", 0))
+
+			r := &GitCommitStatusReconciler{
+				Client:      managerClient,
+				Scheme:      managerClient.Scheme(),
+				Recorder:    events.NewFakeRecorder(100),
+				SettingsMgr: settingsMgr,
+			}
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name + "-simple", Namespace: "default"}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(want))
 		})
 	})
 
@@ -181,10 +216,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus that checks commit subject")
 			gitCommitStatus = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-subject",
-					Namespace: "default",
-				},
+				Name:      name + "-subject",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -229,10 +262,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus with an expression that always fails")
 			gitCommitStatus = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-fail",
-					Namespace: "default",
-				},
+				Name:      name + "-fail",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -288,10 +319,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus with invalid expression syntax")
 			gitCommitStatus = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-invalid",
-					Namespace: "default",
-				},
+				Name:      name + "-invalid",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -333,10 +362,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 		It("should handle missing PromotionStrategy gracefully", func() {
 			By("Creating a GitCommitStatus referencing non-existent PromotionStrategy")
 			gcs := &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-missing-ps",
-					Namespace: "default",
-				},
+				Name:      name + "-missing-ps",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: "non-existent",
@@ -370,10 +397,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus")
 			gitCommitStatus = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-cleanup",
-					Namespace: "default",
-				},
+				Name:      name + "-cleanup",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -462,10 +487,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus that applies to all environments")
 			gcs := &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-multi-env",
-					Namespace: "default",
-				},
+				Name:      name + "-multi-env",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -517,10 +540,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus without description")
 			gcs := &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-no-desc",
-					Namespace: "default",
-				},
+				Name:      name + "-no-desc",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -549,6 +570,43 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 		})
 	})
 
+	Describe("publishTo: empty", func() {
+		It("should set publishTo on the child CommitStatus", func() {
+			setPromotionStrategyGlobalProposedCommitStatusKey(ctx, name, "gcs-skip-scm")
+
+			By("Creating a GitCommitStatus with an empty publishTo")
+			gcs := &promoterv1alpha1.GitCommitStatus{
+				Name:      name + "-skip-scm",
+				Namespace: "default",
+				Spec: promoterv1alpha1.GitCommitStatusSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
+						Name: name,
+					},
+					Key:        "gcs-skip-scm",
+					Expression: `true`,
+					PublishTo:  &[]promoterv1alpha1.CommitStatusPublishTo{},
+				},
+			}
+			Expect(k8sClient.Create(ctx, gcs)).To(Succeed())
+			defer func() {
+				_ = k8sClient.Delete(ctx, gcs)
+			}()
+
+			By("Verifying the CommitStatus has an empty publishTo and a phase")
+			Eventually(func(g Gomega) {
+				commitStatusName := utils.CommitStatusResourceName(ctx, gcs, testBranchDevelopment)
+				var cs promoterv1alpha1.CommitStatus
+				err := k8sClient.Get(ctx, types.NamespacedName{
+					Name:      commitStatusName,
+					Namespace: "default",
+				}, &cs)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(cs.Spec.PublishTo).To(HaveValue(BeEmpty()))
+				g.Expect(cs.Status.Phase).To(Equal(promoterv1alpha1.CommitPhaseSuccess))
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+	})
+
 	Describe("Active vs Proposed SHA Validation", func() {
 		It("should give different validation results when active and proposed commits have different properties", func() {
 			setPromotionStrategyGlobalProposedCommitStatusKey(ctx, name, "gcs-active-proposed")
@@ -560,11 +618,27 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 				_ = os.RemoveAll(gitPath)
 			}()
 
+			// Capture SHAs before the change so we wait for a real update, not merely "already
+			// non-empty" status from suite setup. Without that, makeChangeAndHydrateRepo can
+			// return before webhooks land and the wait below races on the old proposed tip.
+			var previousProposedSHA string
+			Eventually(func(g Gomega) {
+				var ps promoterv1alpha1.PromotionStrategy
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, &ps)).To(Succeed())
+				for _, env := range ps.Status.Environments {
+					if env.Branch == testBranchDevelopment {
+						g.Expect(env.Proposed.Hydrated.Sha).ToNot(BeEmpty())
+						previousProposedSHA = env.Proposed.Hydrated.Sha
+					}
+				}
+				g.Expect(previousProposedSHA).ToNot(BeEmpty())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
 			// Make a change with hydrated commit message that starts with "feat:"
 			// Note: dryCommitMessage is for dry branch, hydratedCommitMessage is for hydrated branches (what we validate)
 			makeChangeAndHydrateRepo(gitPath, gitRepo, "new commit", "feat: new feature content")
 
-			By("Waiting for PromotionStrategy to update")
+			By("Waiting for PromotionStrategy to reflect the new proposed hydrated commit")
 			var developmentProposedSHA string
 			var developmentActiveSHA string
 			Eventually(func(g Gomega) {
@@ -580,6 +654,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 					if env.Branch == testBranchDevelopment {
 						g.Expect(env.Proposed.Hydrated.Sha).ToNot(BeEmpty())
 						g.Expect(env.Active.Hydrated.Sha).ToNot(BeEmpty())
+						g.Expect(env.Proposed.Hydrated.Sha).ToNot(Equal(previousProposedSHA))
+						g.Expect(env.Proposed.Hydrated.Subject).To(HavePrefix("feat:"))
 						developmentProposedSHA = env.Proposed.Hydrated.Sha
 						developmentActiveSHA = env.Active.Hydrated.Sha
 					}
@@ -590,10 +666,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating GitCommitStatus that checks for 'feat:' prefix with active mode")
 			gcsActive := &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-active-feat-check",
-					Namespace: "default",
-				},
+				Name:      name + "-active-feat-check",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -649,10 +723,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating GitCommitStatus that checks for 'feat:' prefix with proposed mode")
 			gcsProposed := &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-proposed-feat-check",
-					Namespace: "default",
-				},
+				Name:      name + "-proposed-feat-check",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -709,10 +781,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating a GitCommitStatus that detects 'Revert' prefix on active commits")
 			gcsRevertCheck := &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-revert-check",
-					Namespace: "default",
-				},
+				Name:      name + "-revert-check",
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -778,6 +848,17 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			_, err = runGitCmd(ctx, gitPath, "config", "user.email", "testmail@test.com")
 			Expect(err).NotTo(HaveOccurred())
+
+			// The check above reads ChangeTransferPolicy status, which can lag the repository: a newer dry SHA
+			// may already be on staging's proposed branch, and its promotion would then merge on top of the
+			// revert pushed below. Wait until the repository itself has nothing left to promote to staging.
+			By("Waiting until staging's active branch has the proposed branch's dry SHA")
+			Eventually(func(g Gomega) {
+				_, err := runGitCmd(ctx, gitPath, "fetch", "origin")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(branchDrySha(ctx, gitPath, "origin/"+testBranchStaging)).To(
+					Equal(branchDrySha(ctx, gitPath, "origin/"+testBranchStaging+"-next")))
+			}, constants.EventuallyTimeout).Should(Succeed())
 
 			// Checkout the staging active branch
 			_, err = runGitCmd(ctx, gitPath, "checkout", "-B", testBranchStaging, "origin/"+testBranchStaging)
@@ -936,7 +1017,9 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+			declareDependentsSuccessfulGate(gatingPS)
 			Expect(k8sClient.Create(ctx, gatingPS)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(ctx, gatingPS)
 		})
 
 		AfterEach(func() {
@@ -1013,10 +1096,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating GitCommitStatus for development - PASSING (author exists)")
 			devGCS = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      gatingName + "-" + devGateKey,
-					Namespace: "default",
-				},
+				Name:      gatingName + "-" + devGateKey,
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: gatingName,
@@ -1030,10 +1111,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating GitCommitStatus for staging - PASSING (subject exists)")
 			stagingGCS = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      gatingName + "-" + stagingGateKey,
-					Namespace: "default",
-				},
+				Name:      gatingName + "-" + stagingGateKey,
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: gatingName,
@@ -1047,10 +1126,8 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 
 			By("Creating GitCommitStatus for production - FAILING (requires non-existent author)")
 			prodGCS = &promoterv1alpha1.GitCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      gatingName + "-" + prodGateKey,
-					Namespace: "default",
-				},
+				Name:      gatingName + "-" + prodGateKey,
+				Namespace: "default",
 				Spec: promoterv1alpha1.GitCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: gatingName,
@@ -1362,5 +1439,77 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 				"stagingProposedSha", stagingProposedSha,
 				"prodProposedSha", prodProposedSha)
 		})
+	})
+})
+
+// branchDrySha returns the dry SHA in hydrator.metadata at ref in the clone at gitPath.
+func branchDrySha(ctx context.Context, gitPath, ref string) string {
+	GinkgoHelper()
+	raw, err := runGitCmd(ctx, gitPath, "show", ref+":hydrator.metadata")
+	Expect(err).NotTo(HaveOccurred())
+	var metadata git.HydratorMetadata
+	Expect(json.Unmarshal([]byte(raw), &metadata)).To(Succeed())
+	return metadata.DrySha
+}
+
+var _ = Describe("gitCommitStatusPromotionStrategyPredicate", func() {
+	pred := gitCommitStatusPromotionStrategyPredicate()
+	base := func() *promoterv1alpha1.PromotionStrategy {
+		ps := &promoterv1alpha1.PromotionStrategy{}
+		ps.Generation = 1
+		ps.Status.Environments = []promoterv1alpha1.EnvironmentStatus{{
+			Branch:   "environment/development",
+			Active:   promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-a"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-a"}},
+			Proposed: promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-p"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-p"}},
+		}}
+		return ps
+	}
+	update := func(mutate func(ps *promoterv1alpha1.PromotionStrategy)) event.UpdateEvent {
+		oldPS, newPS := base(), base()
+		mutate(newPS)
+		return event.UpdateEvent{ObjectOld: oldPS, ObjectNew: newPS}
+	}
+	mutations := map[string]func(ps *promoterv1alpha1.PromotionStrategy){
+		"active hydrated":   func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Hydrated.Sha = "x" },
+		"proposed hydrated": func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Proposed.Hydrated.Sha = "x" },
+		"active dry":        func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Dry.Sha = "x" },
+		"pull request": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments[0].PullRequest = &promoterv1alpha1.PullRequestCommonStatus{ID: "7"}
+		},
+		"conditions": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
+		},
+	}
+
+	It("passes creates, deletes and generic events", func() {
+		Expect(pred.Create(event.CreateEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Delete(event.DeleteEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Generic(event.GenericEvent{Object: base()})).To(BeTrue())
+	})
+	It("drops an update that changes nothing", func() {
+		Expect(pred.Update(update(func(*promoterv1alpha1.PromotionStrategy) {}))).To(BeFalse())
+	})
+	It("reacts to a spec change", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) { ps.Generation++ }))).To(BeTrue())
+	})
+	It("reacts to an environment being added", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments = append(ps.Status.Environments, promoterv1alpha1.EnvironmentStatus{Branch: "environment/staging"})
+		}))).To(BeTrue())
+	})
+	It("reacts to a change to active hydrated", func() {
+		Expect(pred.Update(update(mutations["active hydrated"]))).To(BeTrue())
+	})
+	It("reacts to a change to proposed hydrated", func() {
+		Expect(pred.Update(update(mutations["proposed hydrated"]))).To(BeTrue())
+	})
+	It("drops a change to active dry", func() {
+		Expect(pred.Update(update(mutations["active dry"]))).To(BeFalse())
+	})
+	It("drops a change to pull request", func() {
+		Expect(pred.Update(update(mutations["pull request"]))).To(BeFalse())
+	})
+	It("drops a change to conditions", func() {
+		Expect(pred.Update(update(mutations["conditions"]))).To(BeFalse())
 	})
 })

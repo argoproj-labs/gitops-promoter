@@ -35,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
@@ -319,7 +318,11 @@ func (r *ArgoCDCommitStatusReconciler) getHeadShasForBranches(ctx context.Contex
 // of all matching apps.
 func (r *ArgoCDCommitStatusReconciler) groupArgoCDApplicationsWithPhase(promotionStrategy *promoterv1alpha1.PromotionStrategy, argoCDCommitStatus *promoterv1alpha1.ArgoCDCommitStatus, apps []ApplicationsInEnvironment) (map[string][]*argocd.Application, error) {
 	aggregates := map[string][]*argocd.Application{}
-	argoCDCommitStatus.Status.ApplicationsSelected = []promoterv1alpha1.ApplicationsSelected{}
+	appCount := 0
+	for _, clusterApps := range apps {
+		appCount += len(clusterApps.Items)
+	}
+	argoCDCommitStatus.Status.ApplicationsSelected = make([]promoterv1alpha1.ApplicationsSelected, 0, appCount)
 	repo := ""
 
 	for _, clusterApps := range apps {
@@ -375,8 +378,8 @@ func (r *ArgoCDCommitStatusReconciler) groupArgoCDApplicationsWithPhase(promotio
 func sortApplicationsSelected(promotionStrategy *promoterv1alpha1.PromotionStrategy, argoCDCommitStatus *promoterv1alpha1.ArgoCDCommitStatus) {
 	slices.SortFunc(argoCDCommitStatus.Status.ApplicationsSelected, func(a promoterv1alpha1.ApplicationsSelected, b promoterv1alpha1.ApplicationsSelected) int {
 		if a.Environment != b.Environment {
-			aIdx, _ := utils.GetEnvironmentByBranch(*promotionStrategy, a.Environment)
-			bIdx, _ := utils.GetEnvironmentByBranch(*promotionStrategy, b.Environment)
+			aIdx, _ := utils.GetEnvironmentByBranch(promotionStrategy, a.Environment)
+			bIdx, _ := utils.GetEnvironmentByBranch(promotionStrategy, b.Environment)
 
 			// These shouldn't be equal, but it's technically possible, for example if the environment isn't found in
 			// the promotion strategy.
@@ -452,22 +455,14 @@ func enqueueArgoCDCommitStatusForPromotionStrategy(mcMgr mcmanager.Manager) mcha
 		if !ok {
 			return nil
 		}
-		logger := log.FromContext(ctx)
-		var list promoterv1alpha1.ArgoCDCommitStatusList
-		if err := mcMgr.GetLocalManager().GetClient().List(ctx, &list,
-			client.InNamespace(ps.Namespace),
-			client.MatchingFields{PromotionStrategyRefField: ps.Name},
-		); err != nil {
-			logger.Error(err, "failed to list ArgoCDCommitStatus resources for PromotionStrategy watch")
-			return nil
+		reqs := EnqueueCommitStatusGatesForPromotionStrategy[promoterv1alpha1.ArgoCDCommitStatusList](
+			ctx, mcMgr.GetLocalManager().GetClient(), ps,
+		)
+		mcReqs := make([]mcreconcile.Request, len(reqs))
+		for i, req := range reqs {
+			mcReqs[i] = mcreconcile.Request{Request: req}
 		}
-		reqs := make([]mcreconcile.Request, 0, len(list.Items))
-		for i := range list.Items {
-			reqs = append(reqs, mcreconcile.Request{
-				Request: reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])},
-			})
-		}
-		return reqs
+		return mcReqs
 	})
 }
 
@@ -481,37 +476,49 @@ func lookupArgoCDCommitStatusFromArgoCDApplication(mgr mcmanager.Manager) mchand
 			// Use labels from the watch event object so Application deletions still enqueue reconciliation.
 			appLabels := labels.Set(argoCDApplication.GetLabels())
 
-			// lookup the ArgoCDCommitStatus objects in the local cluster
+			// Look up the ArgoCDCommitStatus objects in the local cluster. This runs once per Application event on
+			// the informer's single delivery goroutine, so a cluster with tens of thousands of Applications calls
+			// it tens of thousands of times at startup. The items are only read, so skip the deep copy (every
+			// ArgoCDCommitStatus carries a status entry per selected Application) and skip the read-your-writes
+			// barrier: the reconcilers write ArgoCDCommitStatus status continuously, and waiting for each write
+			// to round-trip through the informer serialized event delivery behind those writes. A gate created
+			// moments ago that the cache has not seen yet is reconciled by its own create event.
 			var argoCDCommitStatusList promoterv1alpha1.ArgoCDCommitStatusList
-			if err := mgr.GetLocalManager().GetClient().List(ctx, &argoCDCommitStatusList, &client.ListOptions{}); err != nil {
+			if err := mgr.GetLocalManager().GetClient().List(ctx, &argoCDCommitStatusList,
+				client.UnsafeDisableDeepCopy, client.DisableReadYourWritesConsistency); err != nil {
 				logger.Error(err, "failed to list ArgoCDCommitStatus objects")
 				return nil
 			}
 
 			// TODO: is there some way to do this without a loop? Can we use a field indexer? The one issue with field indexers is that
 			// they can not be used with lists (aka label selectors) so how else can we lookup.
-			for _, argoCDCommitStatus := range argoCDCommitStatusList.Items {
+			// Every gate whose selector matches is enqueued: an Application can be selected by more than one
+			// ArgoCDCommitStatus (two strategies, or two keys over the same apps), and each must see the change.
+			requests := make([]mcreconcile.Request, 0, 1)
+			for i := range argoCDCommitStatusList.Items {
+				argoCDCommitStatus := &argoCDCommitStatusList.Items[i]
 				selector, err := metav1.LabelSelectorAsSelector(argoCDCommitStatus.Spec.ApplicationSelector)
 				if err != nil {
 					logger.Error(err, "failed to parse label selector")
+					continue
 				}
-				if err == nil && selector.Matches(appLabels) {
-					logger.Info("ArgoCD application caused ArgoCDCommitStatus to reconcile",
-						"app-namespace", argoCDApplication.GetNamespace(), "application", argoCDApplication.GetName(),
-						"argocdcommitstatus", argoCDCommitStatus.Namespace+"/"+argoCDCommitStatus.Name)
-
-					return []mcreconcile.Request{{
-						Request: reconcile.Request{
-							NamespacedName: client.ObjectKeyFromObject(&argoCDCommitStatus),
-						},
-						ClusterName: clusterName,
-					}}
+				if !selector.Matches(appLabels) {
+					continue
 				}
+				logger.V(4).Info("ArgoCD application caused ArgoCDCommitStatus to reconcile",
+					"app-namespace", argoCDApplication.GetNamespace(), "application", argoCDApplication.GetName(),
+					"argocdcommitstatus", argoCDCommitStatus.Namespace+"/"+argoCDCommitStatus.Name)
+				requests = append(requests, mcreconcile.Request{
+					NamespacedName: client.ObjectKeyFromObject(argoCDCommitStatus),
+					ClusterName:    clusterName,
+				})
 			}
 
-			logger.V(6).Info("No ArgoCDCommitStatus found for ArgoCD application",
-				"app-namespace", argoCDApplication.GetNamespace(), "application", argoCDApplication.GetName())
-			return nil
+			if len(requests) == 0 {
+				logger.V(6).Info("No ArgoCDCommitStatus found for ArgoCD application",
+					"app-namespace", argoCDApplication.GetNamespace(), "application", argoCDApplication.GetName())
+			}
+			return requests
 		})
 	}
 }
@@ -520,6 +527,11 @@ func lookupArgoCDCommitStatusFromArgoCDApplication(mgr mcmanager.Manager) mchand
 func (r *ArgoCDCommitStatusReconciler) SetupWithManager(ctx context.Context, mcMgr mcmanager.Manager) error {
 	// Set the local client for interacting with manager cluster
 	r.localClient = mcMgr.GetLocalManager().GetClient()
+
+	// CleanupOrphanedCommitStatuses lists CommitStatuses by their controller owner.
+	if err := utils.RegisterControllerOwnerUIDFieldIndex(ctx, mcMgr.GetLocalManager().GetFieldIndexer(), &promoterv1alpha1.CommitStatus{}); err != nil {
+		return fmt.Errorf("ArgoCDCommitStatus controller: %w", err)
+	}
 
 	// Use Direct methods to read configuration from the API server without cache during setup.
 	// The cache is not started during SetupWithManager, so we must use the non-cached API reader.
@@ -704,6 +716,9 @@ func (r *ArgoCDCommitStatusReconciler) updateAggregatedCommitStatus(ctx context.
 		WithName(commitStatusName).
 		WithDescription(desc).
 		WithPhase(phase)
+	if argoCDCommitStatus.Spec.PublishTo != nil {
+		commitStatusSpec = commitStatusSpec.WithPublishTo(*argoCDCommitStatus.Spec.PublishTo)
+	}
 
 	// Render URL from template if it exists
 	if argoCDCommitStatus.Spec.URL.Template != "" {
@@ -781,7 +796,7 @@ func (r *ArgoCDCommitStatusReconciler) getGitAuthProvider(ctx context.Context, a
 		return nil, promoterv1alpha1.ObjectReference{}, fmt.Errorf("failed to get PromotionStrategy from ArgoCDCommitStatus %s: %w", argoCDCommitStatus.Name, err)
 	}
 
-	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(ctx, r.localClient, r.SettingsMgr.GetControllerNamespace(), ps.Spec.RepositoryReference, &ps)
+	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(ctx, r.localClient, r.SettingsMgr, ps.Spec.RepositoryReference, &ps)
 	if err != nil {
 		return nil, ps.Spec.RepositoryReference, fmt.Errorf("failed to get ScmProvider and secret for PromotionStrategy %q: %w", ps.Name, err)
 	}

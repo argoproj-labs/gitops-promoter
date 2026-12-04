@@ -47,6 +47,16 @@ type ArgoCDCommitStatusSpec struct {
 	// URL generates the URL to use in the CommitStatus, for example a link to the Argo CD UI.
 	// +kubebuilder:validation:Optional
 	URL URLConfig `json:"url,omitempty"`
+
+	// PublishTo is copied to spec.publishTo on each CommitStatus this controller creates.
+	// - "scm": the CommitStatus controller posts them to the SCM provider
+	// The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM.
+	// Omitting the field uses the default. Promotion gates use the phase in every case.
+	// +optional
+	// +kubebuilder:default={scm}
+	// +listType=set
+	// +kubebuilder:validation:items:Enum=scm
+	PublishTo *[]CommitStatusPublishTo `json:"publishTo,omitempty"`
 }
 
 // CommitStatusKey returns spec.key, or the default when Key is empty.
@@ -64,25 +74,13 @@ func (s *ArgoCDCommitStatusSpec) CommitStatusKey() string {
 
 // URLConfig is a template that can be rendered using the Go template engine.
 type URLConfig struct {
-	// Template is a go text template and receives .Environment and .ArgoCDCommitStatus variables. A function called urlQueryEscape
-	// is available to escape url query parameters. The template can be configured with options to control the behavior
-	// during execution if a variable is not present.
+	// Template is a Go text template used to generate the CommitStatus URL. A function called
+	// urlQueryEscape is available to escape URL query parameters. The template can be configured
+	// with options (url.options) to control behavior when a variable is not present.
 	//
-	// Example:
-	//
-	//   {{- $baseURL := "https://dev.argocd.local" -}}
-	//   {{- if eq .Environment "environment/development" -}}
-	//   {{- $baseURL = "https://dev.argocd.local" -}}
-	//   {{- else if eq .Environment "environment/staging" -}}
-	//   {{- $baseURL = "https://staging.argocd.local" -}}
-	//   {{- else if eq .Environment "environment/production" -}}
-	//   {{- $baseURL = "https://prod.argocd.local" -}}
-	//   {{- end -}}
-	//   {{- $labels := "" -}}
-	//   {{- range $key, $value := .ArgoCDCommitStatus.Spec.ApplicationSelector.MatchLabels -}}
-	//   {{- $labels = printf "%s%s=%s," $labels $key $value -}}
-	//   {{- end -}}
-	//   {{ printf "%s/applications?labels=%s" $baseURL (urlQueryEscape $labels) }}
+	// Available template variables depend on the parent resource that embeds URLConfig
+	// (ArgoCDCommitStatus or DependentsSuccessfulCommitStatus). See the
+	// corresponding gate documentation for the variable set and examples.
 	//
 	// +kubebuilder:validation:Optional
 	Template string `json:"template,omitempty"`

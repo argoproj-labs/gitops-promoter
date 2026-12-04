@@ -1,9 +1,11 @@
-FROM golang:1.26.6@sha256:640a234f4bea3e399c056b7b8f9c667c4939befae8db2f14e9785e16eccd4205
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 WORKDIR /
 
-# Install tini to handle process management and prevent process leaks
-RUN apt-get update && apt-get install -y tini && apt-get clean && rm -rf /var/lib/apt/lists/*
+# git is the only program the controller runs. tini reaps the git processes it leaves behind.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git tini \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # goreleaser runs docker build in a context that contains just the Dockerfile and the binary.
 

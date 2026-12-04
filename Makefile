@@ -5,7 +5,7 @@ ENVTEST_K8S_VERSION = 1.37.0
 
 CURRENT_DIR=$(shell pwd)
 
-MKDOCS_DOCKER_IMAGE?=python:3.14-alpine
+MKDOCS_DOCKER_IMAGE?=python:3.15-alpine
 MKDOCS_RUN_ARGS?=
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
@@ -164,9 +164,18 @@ apiserver-certs: ## Generate self-signed serving certs for the dashboard apiserv
 fmt: ## Run go fmt against code.
 	go fmt ./...
 
+.PHONY: mod-tidy
+mod-tidy: ## Tidy the root module and the celcost helper module.
+	go mod tidy
+	cd hack/celcost && go mod tidy
+
 .PHONY: go-fix
-go-fix: ## Apply stdlib go fix modernizations (e.g. after a Go version bump).
+go-fix: ## Apply stdlib go fix modernizations for the go.mod language version.
 	go fix ./...
+
+.PHONY: go-fix-maybe-bump
+go-fix-maybe-bump: ## go fix; raise go.mod language version only if the fixes require it.
+	hack/go-fix-maybe-bump.sh
 
 .PHONY: vet
 vet: ## Run go vet against code.
@@ -179,18 +188,43 @@ test: manifests generate fmt vet envtest ## Run tests.
 # Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
 .PHONY: test-e2e  # Run the e2e tests against a Kind k8s instance that is spun up.
 test-e2e:
-	go test ./test/e2e/ -v
+	go test ./test/e2e/ -v -timeout 30m -ginkgo.v -ginkgo.junit-report=$(CURDIR)/e2e-junit.xml
 
 .PHONY: test-deps
 test-deps: ginkgo manifests generate fmt vet envtest
 
 .PHONY: test-parallel
 test-parallel: test-deps ## Run tests in parallel
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml internal/ webrequestsimulator/
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml internal/ webrequestsimulator/ test/scmserver/
 
 .PHONY: test-parallel-repeat3
 test-parallel-repeat3: test-deps ## Run tests in parallel 3 times to check for flakiness --repeat does not count the first run
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml --repeat=2 internal/ webrequestsimulator/
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml --repeat=2 internal/ webrequestsimulator/ test/scmserver/
+
+# Run controller integration tests against an externally running scmserver provider.
+# Requires `make run-scm-server` in another terminal (or `make start-scm-server`). The weekly
+# fault-injection workflow runs it for every provider.
+# Example: make test-scm-provider SCM_PROVIDER=gitea
+# Fault injection: set PROMOTER_TEST_SCM_FAULT_PROBABILITY (SCM requests) and/or K8S_FAULT_PROBABILITY
+# (Kubernetes writes) to a fraction in (0, 1].
+# hack/git goes on PATH because git authenticates to the server through promoter_askpass.sh (see internal/git).
+SCM_PROVIDER ?=
+# Admin API listens on this port; the seven providers use the next seven. Override if 9000 is taken (e.g. by Zscaler).
+SCM_SERVER_PORT_BASE ?= 9000
+# debug logs every provider API request (not git traffic); info logs only startup and errors.
+SCM_SERVER_LOG_LEVEL ?= debug
+# Faults slow the suite down, so the fault-injection workflow raises this.
+SCM_PROVIDER_TEST_TIMEOUT ?= 30m
+.PHONY: test-scm-provider
+test-scm-provider: test-deps ## Run controller tests against scmserver (see docs/contributing/test-scm-server.md). Set SCM_PROVIDER=github|gitlab|azuredevops|bitbucket|gitea|forgejo|bitbucketdatacenter.
+	@if [ -z "$(SCM_PROVIDER)" ]; then echo "SCM_PROVIDER is required (e.g. SCM_PROVIDER=gitea)"; exit 1; fi
+	PATH="$(CURDIR)/hack/git:$$PATH" \
+	PROMOTER_TEST_SCM_PROVIDER="$(SCM_PROVIDER)" \
+	PROMOTER_TEST_SCM_ADMIN_URL="$${PROMOTER_TEST_SCM_ADMIN_URL:-http://127.0.0.1:$(SCM_SERVER_PORT_BASE)}" \
+	PROMOTER_TEST_SCM_CA_FILE="$${PROMOTER_TEST_SCM_CA_FILE:-$(LOCALBIN)/scm-server-ca.pem}" \
+	PROMOTER_TEST_SCM_TOKEN="$${PROMOTER_TEST_SCM_TOKEN:-dev-token}" \
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+	go tool ginkgo -p -procs=4 -r -v --label-filter='!fake-scm-only' --timeout $(SCM_PROVIDER_TEST_TIMEOUT) --junit-report=junit.xml internal/controller/
 
 ##@ Fuzzing
 
@@ -287,6 +321,33 @@ build-all: build-dashboard build-extension build ## Build dashboard UI, extensio
 run: manifests generate fmt vet ## Run a controller from your host.
 	go run ./cmd/main.go controller
 
+SCM_SERVER_ARGS = --ca-out $(LOCALBIN)/scm-server-ca.pem --token dev-token --log-level $(SCM_SERVER_LOG_LEVEL) \
+		--admin-addr 127.0.0.1:$(SCM_SERVER_PORT_BASE) --github-addr 127.0.0.1:$(shell echo $$(($(SCM_SERVER_PORT_BASE)+1))) \
+		--gitlab-addr 127.0.0.1:$(shell echo $$(($(SCM_SERVER_PORT_BASE)+2))) --azuredevops-addr 127.0.0.1:$(shell echo $$(($(SCM_SERVER_PORT_BASE)+3))) \
+		--bitbucket-addr 127.0.0.1:$(shell echo $$(($(SCM_SERVER_PORT_BASE)+4))) --gitea-addr 127.0.0.1:$(shell echo $$(($(SCM_SERVER_PORT_BASE)+5))) \
+		--forgejo-addr 127.0.0.1:$(shell echo $$(($(SCM_SERVER_PORT_BASE)+6))) \
+		--bitbucketdatacenter-addr 127.0.0.1:$(shell echo $$(($(SCM_SERVER_PORT_BASE)+7)))
+
+.PHONY: run-scm-server
+run-scm-server: ## Run the test SCM server on localhost (admin API :SCM_SERVER_PORT_BASE, providers on the next 7 ports). See docs/contributing/test-scm-server.md.
+	mkdir -p $(LOCALBIN)
+	go run ./test/scmserver/cmd $(SCM_SERVER_ARGS)
+
+SCM_SERVER_LOG ?= $(LOCALBIN)/scm-server.log
+.PHONY: start-scm-server
+start-scm-server: ## Start the test SCM server in the background (logs to SCM_SERVER_LOG) and wait until it is healthy.
+	mkdir -p $(LOCALBIN)
+	go build -o $(LOCALBIN)/scm-server ./test/scmserver/cmd
+	@if curl -fsS http://127.0.0.1:$(SCM_SERVER_PORT_BASE)/healthz > /dev/null 2>&1; then \
+		echo "a server is already listening on port $(SCM_SERVER_PORT_BASE); stop it or set SCM_SERVER_PORT_BASE"; exit 1; \
+	fi
+	@nohup $(LOCALBIN)/scm-server $(SCM_SERVER_ARGS) > $(SCM_SERVER_LOG) 2>&1 & pid=$$!; \
+	for i in $$(seq 1 60); do \
+		kill -0 $$pid 2>/dev/null || break; \
+		curl -fsS http://127.0.0.1:$(SCM_SERVER_PORT_BASE)/healthz > /dev/null 2>&1 && exit 0; \
+		sleep 1; \
+	done; echo "scmserver did not become healthy; see $(SCM_SERVER_LOG)"; cat $(SCM_SERVER_LOG); exit 1
+
 .PHONY: run-dashboard-dev
 run-dashboard-dev: 
 	cd ui/dashboard && npm install && npm run dev &
@@ -300,19 +361,24 @@ run-dashboard: build-dashboard
 # Run the dashboard aggregation apiserver from your host (out-of-cluster), against
 # the current kubeconfig context. It self-signs a serving cert into APISERVER_CERT_DIR
 # (no --tls-cert-file), and delegates authn/authz to the cluster via the kubeconfig.
+# ControllerConfiguration is read from the kubeconfig context namespace. Override that
+# when the context points somewhere else (for example the Argo CD namespace):
+#   make run-apiserver APISERVER_NAMESPACE=promoter-system
 # Note: `kubectl get promotionstrategydetails` won't route here (the cluster's
 # aggregator can't reach your host) — curl it directly, e.g.
 #   curl -k https://127.0.0.1:$(APISERVER_SECURE_PORT)/healthz
 APISERVER_KUBECONFIG ?= $(HOME)/.kube/config
 APISERVER_SECURE_PORT ?= 6443
 APISERVER_CERT_DIR ?= /tmp/promoter-apiserver-certs
+APISERVER_NAMESPACE ?=
 .PHONY: run-apiserver
-run-apiserver: ## Run the dashboard aggregation apiserver locally (out-of-cluster) against the current kubeconfig.
+run-apiserver: ## Run the dashboard aggregation apiserver locally. Set APISERVER_NAMESPACE to override the kubeconfig namespace.
 	go run ./cmd/main.go apiserver \
 		--authentication-kubeconfig "$(APISERVER_KUBECONFIG)" \
 		--authorization-kubeconfig "$(APISERVER_KUBECONFIG)" \
 		--secure-port $(APISERVER_SECURE_PORT) \
-		--cert-dir "$(APISERVER_CERT_DIR)"
+		--cert-dir "$(APISERVER_CERT_DIR)" \
+		$(if $(APISERVER_NAMESPACE),--namespace "$(APISERVER_NAMESPACE)")
 
 # Register/unregister the APIService so a kind/Docker-Desktop cluster routes the
 # aggregated PromotionStrategyDetails resource to your locally-running `make
@@ -339,24 +405,52 @@ lint-extension: install-ui-deps ## Run extension type-check, lint and audit chec
 test-unit-test-extension: ## Run extension unit tests (with coverage)
 	cd ui/extension && npm test
 
+.PHONY: test-ui-test-components-lib
+test-ui-test-components-lib: ## Run components-lib unit tests (with coverage)
+	cd ui/components-lib && npm test
+
+.PHONY: test-ui-test-shared
+test-ui-test-shared: ## Run shared unit tests (with coverage)
+	cd ui/shared && npm test
+
 .PHONY: lint-components-lib
-lint-components-lib: install-ui-deps ## Run components-lib type-check and format checks (includes shared/)
-	cd ui/components-lib && npm run type-check && npm run format:check
+lint-components-lib: install-ui-deps ## Run components-lib lint, type-check and format checks (includes shared/)
+	cd ui/components-lib && npm run lint && npm run type-check && npm run format:check
 	cd ui/components-lib && npx prettier --check '../shared/**/*.{ts,tsx}' --ignore-path ../.prettierignore
 
+.PHONY: lint-shared
+lint-shared: install-ui-deps ## Run shared type-check
+	cd ui/shared && npm run type-check
+
+.PHONY: lint-storybook
+lint-storybook: install-ui-deps ## Run storybook type-check (covers the plugin stories)
+	cd ui/storybook && npm install && npm run type-check
+
 .PHONY: lint-ui
-lint-ui: lint-dashboard lint-extension lint-components-lib ## Run all UI checks
+lint-ui: lint-dashboard lint-extension lint-components-lib lint-shared lint-storybook ## Run all UI checks
 
 .PHONY: test-ui-test-dashboard
 test-ui-test-dashboard: ## Run dashboard unit tests (with coverage)
 	cd ui/dashboard && npm test
 
+.PHONY: test-ui
+test-ui: test-ui-test-shared test-ui-test-components-lib test-unit-test-extension test-ui-test-dashboard ## Run all UI unit tests (with coverage)
+
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/build/buildkit/
+# COVER=1 instruments the manager binary so an e2e run can write a go coverage profile. The release image leaves it at 0.
+COVER ?= 0
+
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
-	$(CONTAINER_TOOL) build -t ${IMG} .
+	$(CONTAINER_TOOL) build --build-arg COVER=$(COVER) -t ${IMG} .
+
+SCM_SERVER_IMG ?= scm-server:e2e
+
+.PHONY: docker-build-scm-server
+docker-build-scm-server: ## Build the test SCM server image used by the e2e tests.
+	$(CONTAINER_TOOL) build -f test/scmserver/Dockerfile -t ${SCM_SERVER_IMG} .
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
@@ -411,7 +505,8 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
+# Set the image where the auth proxy patch has already been applied, so the patch's :latest does not win.
+	cd config/default && $(KUSTOMIZE) edit set image quay.io/argoprojlabs/gitops-promoter=${IMG}
 	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
 
 .PHONY: undeploy
@@ -437,15 +532,16 @@ NILAWAY = $(LOCALBIN)/nilaway-$(NILAWAY_VERSION)
 GORELEASER ?= $(LOCALBIN)/goreleaser-$(GORELEASER_VERSION)
 
 ## Tool Versions
-KUSTOMIZE_VERSION ?= v5.8.1
-CONTROLLER_TOOLS_VERSION ?= v0.22.0
-ENVTEST_VERSION ?= release-0.24
-GOLANGCI_LINT_VERSION ?= v2.12.2
-DEADCODE_VERSION ?= v0.49.0
+KUSTOMIZE_VERSION ?= v5.8.3
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
+ENVTEST_VERSION ?= release-0.25
+GOLANGCI_LINT_VERSION ?= v2.15.0
+DEADCODE_VERSION ?= v0.52.0
 DEADCODE_FILTER ?= github.com/argoproj-labs/gitops-promoter/internal
-MOCKERY_VERSION ?= v3.7.3
-NILAWAY_VERSION ?= latest
-GORELEASER_VERSION ?= v2.18.0
+MOCKERY_VERSION ?= v3.8.1
+# nilaway has no tagged releases; pin a commit on main so cached CI binaries stay in sync (Renovate bumps it).
+NILAWAY_VERSION ?= ebc0be1f5d123bf060b9a749155c42096f9bb388
+GORELEASER_VERSION ?= v2.20.3
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -497,23 +593,34 @@ serve-docs:
 
 .PHONY: lint-docs
 lint-docs:  ## Build docs and fail if there are warnings
-	@DISABLE_MKDOCS_2_WARNING=true mkdocs build 2>&1 | tee mkdocs-lint.log
+	@NO_MKDOCS_2_WARNING=1 DISABLE_MKDOCS_2_WARNING=true mkdocs build 2>&1 | tee mkdocs-lint.log
 	@if grep -q 'WARNING' mkdocs-lint.log; then \
 	  echo "MkDocs build produced warnings!"; \
 	  cat mkdocs-lint.log; \
 	  exit 1; \
 	fi
 
-# go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
+# go-install-tool will 'go install' any package with custom target and name of binary,
+# if it doesn't exist or was built with a different Go toolchain. controller-gen in
+# particular type-checks the stdlib of the toolchain that built it; a binary compiled
+# with Go 1.26 cannot parse Go 1.27 stdlib sources (e.g. generic methods in math/rand/v2).
 # $1 - target path with name of binary (ideally with version)
 # $2 - package url which can be installed
 # $3 - specific version of package
 define go-install-tool
-@[ -f $(1) ] || { \
+@stamp="$(1).goversion"; \
+need_install() { \
+  [ ! -f "$(1)" ] && return 0; \
+  [ ! -f "$$stamp" ] && return 0; \
+  [ "$$(cat $$stamp)" != "$$(go env GOVERSION)" ] && return 0; \
+  return 1; \
+}; \
+if need_install; then \
 set -e; \
 package=$(2)@$(3) ;\
-echo "Downloading $${package}" ;\
+echo "Installing $${package} (built with $$(go env GOVERSION))" ;\
 GOBIN=$(LOCALBIN) go install $${package} ;\
 mv "$$(echo "$(1)" | sed "s/-$(3)$$//")" $(1) ;\
-}
+go env GOVERSION > $$stamp ;\
+fi
 endef

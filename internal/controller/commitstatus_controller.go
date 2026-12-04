@@ -22,9 +22,11 @@ import (
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	bitbucket_cloud "github.com/argoproj-labs/gitops-promoter/internal/scms/bitbucket_cloud"
+	bitbucket_datacenter "github.com/argoproj-labs/gitops-promoter/internal/scms/bitbucket_datacenter"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/fake"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/forgejo"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/gitea"
@@ -35,11 +37,12 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/azuredevops"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/github"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/gitlab"
+	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -53,9 +56,6 @@ type CommitStatusReconciler struct {
 	Scheme      *runtime.Scheme
 	Recorder    events.EventRecorder
 	SettingsMgr *settings.Manager
-
-	// EnqueueCTP is a function to enqueue CTP reconcile requests without modifying the CTP object.
-	EnqueueCTP CTPEnqueueFunc
 }
 
 //+kubebuilder:rbac:groups=promoter.argoproj.io,resources=commitstatuses,verbs=get;list;watch
@@ -97,6 +97,8 @@ func (r *CommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	// Remove any existing Ready condition. We want to start fresh.
+	// Read before RemoveReadyCondition clears the Ready condition this check relies on.
+	alreadyPublished := commitStatusAlreadyPublished(&cs)
 	previousReady = utils.RemoveReadyCondition(&cs)
 
 	if err := ensureControllerInstanceIDStable(ctx, r.SettingsMgr); err != nil {
@@ -109,33 +111,54 @@ func (r *CommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, nil
 	}
 
-	commitStatusProvider, err := r.getCommitStatusProvider(ctx, cs)
-	if err != nil || commitStatusProvider == nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get CommitStatus provider: %w", err)
+	switch {
+	case alreadyPublished:
+		logger.V(4).Info("CommitStatus already published for this generation, not publishing again")
+	case !promoterv1alpha1.PublishesToSCM(cs.Spec.PublishTo):
+		// No scm destination: do not post to the SCM. Record the state in status only, and clear any SCM id from an earlier post.
+		cs.Status.Sha = cs.Spec.Sha
+		cs.Status.Phase = cs.Spec.Phase
+		cs.Status.Id = ""
+	default:
+		commitStatusProvider, err := r.getCommitStatusProvider(ctx, cs)
+		if err != nil || commitStatusProvider == nil {
+			return ctrl.Result{}, fmt.Errorf("failed to get CommitStatus provider: %w", err)
+		}
+
+		_, err = commitStatusProvider.Set(ctx, &cs)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to set CommitStatus state for %q: %w", req.Name, err)
+		}
 	}
 
-	// We need the old sha to trigger the reconcile of the change transfer policy
-	oldSha := cs.Status.Sha
+	// ChangeTransferPolicies are not woken from here: they watch CommitStatus spec changes directly
+	// (see commitStatusPhaseChangedPredicate), so a policy sees a new phase without waiting
+	// for the SCM publish above.
 
-	_, err = commitStatusProvider.Set(ctx, &cs)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to set CommitStatus state for %q: %w", req.Name, err)
+	if !alreadyPublished {
+		r.Recorder.Eventf(&cs, nil, "Normal", constants.CommitStatusSetReason, "SettingCommitStatus", "Commit status %s set to %s for hash %s", cs.Name, cs.Spec.Phase, cs.Spec.Sha)
 	}
-
-	err = r.triggerReconcileChangeTransferPolicy(ctx, cs, oldSha, cs.Spec.Sha)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to trigger reconcile of ChangeTransferPolicy via CommitStatus: %w", err)
-	}
-
-	r.Recorder.Eventf(&cs, nil, "Normal", constants.CommitStatusSetReason, "SettingCommitStatus", "Commit status %s set to %s for hash %s", cs.Name, cs.Spec.Phase, cs.Spec.Sha)
 
 	return ctrl.Result{}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *CommitStatusReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	err := ctrl.NewControllerManagedBy(mgr).
+	// Use Direct methods to read configuration from the API server without cache during setup.
+	// The cache is not started during SetupWithManager, so we must use the non-cached API reader.
+	rateLimiter, err := settings.GetRateLimiterDirect[promoterv1alpha1.CommitStatusConfiguration, ctrl.Request](ctx, r.SettingsMgr)
+	if err != nil {
+		return fmt.Errorf("failed to get CommitStatus rate limiter: %w", err)
+	}
+
+	maxConcurrentReconciles, err := settings.GetMaxConcurrentReconcilesDirect[promoterv1alpha1.CommitStatusConfiguration](ctx, r.SettingsMgr)
+	if err != nil {
+		return fmt.Errorf("failed to get CommitStatus max concurrent reconciles: %w", err)
+	}
+
+	err = ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.CommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("failed to create controller: %w", err)
@@ -144,7 +167,7 @@ func (r *CommitStatusReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 }
 
 func (r *CommitStatusReconciler) getCommitStatusProvider(ctx context.Context, commitStatus promoterv1alpha1.CommitStatus) (scms.CommitStatusProvider, error) {
-	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(ctx, r.Client, r.SettingsMgr.GetControllerNamespace(), commitStatus.Spec.RepositoryReference, &commitStatus)
+	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(ctx, r.Client, r.SettingsMgr, commitStatus.Spec.RepositoryReference, &commitStatus)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", commitStatus.Spec.RepositoryReference.Name, err)
 	}
@@ -171,9 +194,16 @@ func (r *CommitStatusReconciler) getCommitStatusProvider(ctx context.Context, co
 		return p, nil
 	case scmProvider.GetSpec().BitbucketCloud != nil:
 		var p *bitbucket_cloud.CommitStatus
-		p, err = bitbucket_cloud.NewBitbucketCloudCommitStatusProvider(r.Client, *secret)
+		p, err = bitbucket_cloud.NewBitbucketCloudCommitStatusProvider(r.Client, *secret, scmProvider.GetSpec().BitbucketCloud.Domain)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get Bitbucket Cloud provider with secret %q: %w", secret.Name, err)
+		}
+		return p, nil
+	case scmProvider.GetSpec().BitbucketDataCenter != nil:
+		var p *bitbucket_datacenter.CommitStatus
+		p, err = bitbucket_datacenter.NewBitbucketDataCenterCommitStatusProvider(r.Client, scmProvider, *secret)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get Bitbucket DataCenter provider for domain %q with secret %q: %w", scmProvider.GetSpec().BitbucketDataCenter.Domain, secret.Name, err)
 		}
 		return p, nil
 	case scmProvider.GetSpec().Forgejo != nil:
@@ -192,7 +222,7 @@ func (r *CommitStatusReconciler) getCommitStatusProvider(ctx context.Context, co
 		return p, nil
 	case scmProvider.GetSpec().AzureDevOps != nil:
 		var p *azuredevops.CommitStatus
-		p, err = azuredevops.NewAzureDevopsCommitStatusProvider(ctx, r.Client, scmProvider, *secret, scmProvider.GetSpec().AzureDevOps.Organization)
+		p, err = azuredevops.NewAzureDevopsCommitStatusProvider(ctx, r.Client, r.SettingsMgr, scmProvider, *secret, scmProvider.GetSpec().AzureDevOps.Organization)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get Azure DevOps provider for organization %q with secret %q: %w", scmProvider.GetSpec().AzureDevOps.Organization, secret.Name, err)
 		}
@@ -205,62 +235,19 @@ func (r *CommitStatusReconciler) getCommitStatusProvider(ctx context.Context, co
 	}
 }
 
-func (r *CommitStatusReconciler) triggerReconcileChangeTransferPolicy(ctx context.Context, cs promoterv1alpha1.CommitStatus, oldSha, newSha string) error {
-	logger := log.FromContext(ctx)
-	// Get list of CTPs that have the oldSha
-	ctpListActiveOldSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err := r.List(ctx, ctpListActiveOldSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.active.hydrated.sha": oldSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with old sha %q: %w", oldSha, err)
+// commitStatusAlreadyPublished reports whether the last successful reconcile already published exactly this
+// spec: the status was written from the current generation, it records the current SHA and phase, and the
+// reconcile ended Ready. Any spec edit bumps the generation, so description or URL changes are not missed.
+//
+// A CommitStatus is reconciled on create, on spec change, and on every controller start, because the
+// informer's initial list is a create event. Without this check a restart re-sent every CommitStatus to the
+// SCM, hundreds of write calls that changed nothing. Skipping also means a status the SCM no longer has, because it was deleted there
+// or because the GitRepository was repointed at another repository, is not restored by a restart: the
+// controller never resynced on a timer either, and a spec edit republishes.
+func commitStatusAlreadyPublished(cs *promoterv1alpha1.CommitStatus) bool {
+	if cs.Status.ObservedGeneration != cs.Generation || cs.Status.Sha != cs.Spec.Sha || cs.Status.Phase != cs.Spec.Phase {
+		return false
 	}
-
-	// Get list of CTPs that have the newSha
-	ctpListActiveNewSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err = r.List(ctx, ctpListActiveNewSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.active.hydrated.sha": newSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with new sha %q: %w", newSha, err)
-	}
-
-	ctpListProposedOldSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err = r.List(ctx, ctpListProposedOldSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.proposed.hydrated.sha": oldSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with old sha %q: %w", oldSha, err)
-	}
-
-	// Get list of CTPs that have the newSha
-	ctpListProposedNewSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err = r.List(ctx, ctpListProposedNewSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.proposed.hydrated.sha": newSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with new sha %q: %w", newSha, err)
-	}
-
-	ctpList := utils.UpsertChangeTransferPolicyList(ctpListActiveOldSha.Items, ctpListActiveNewSha.Items, ctpListProposedOldSha.Items, ctpListProposedNewSha.Items)
-
-	logger.Info("ChangeTransferPolicy list", "count", len(ctpList), "oldSha", oldSha, "newSha", newSha)
-	for _, ctp := range ctpList {
-		// Use the enqueue function to trigger reconciliation
-		if r.EnqueueCTP != nil {
-			r.EnqueueCTP(ctp.Namespace, ctp.Name)
-		}
-		logger.Info("Reconcile of ChangeTransferPolicy triggered", "ChangeTransferPolicy", ctp.Name,
-			"sha", cs.Spec.Sha, "phase", cs.Spec.Phase, "proposedHydratedSha", ctp.Status.Proposed.Hydrated.Sha, "activeHydratedSha", ctp.Status.Active.Hydrated.Sha)
-	}
-
-	return nil
+	ready := meta.FindStatusCondition(cs.Status.Conditions, string(promoterConditions.Ready))
+	return ready != nil && ready.Status == metav1.ConditionTrue
 }

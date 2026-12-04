@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
@@ -25,6 +24,7 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -32,16 +32,39 @@ var (
 	pullRequests map[string]pullRequestProviderState
 	mutexPR      sync.RWMutex
 
-	// findOpenCallCount is incremented on every FindOpen call (for tests).
-	findOpenCallCount atomic.Uint64
-	// updateCallCount is incremented on every Update call (for tests).
-	updateCallCount atomic.Uint64
-	// mergeShaMismatchCount is incremented every time Merge is called with a PR
-	// whose Spec.MergeSha does not match origin/<sourceBranch> (for tests).
-	mergeShaMismatchCount atomic.Uint64
-	// labelCallCount is incremented on AddLabels and RemoveLabels calls (for tests).
-	labelCallCount atomic.Uint64
+	// prCallCounts records SCM calls per PullRequest UID (for tests). Every spec in a ginkgo
+	// process shares this package state, and a PullRequest left behind by an earlier spec keeps
+	// reconciling on its periodic requeue, so counts are only meaningful per object instance.
+	prCallCounts   = map[types.UID]pullRequestCallCounts{}
+	prCallCountsMu sync.Mutex
 )
+
+// pullRequestCallCounts holds the per-resource SCM call counts tests assert on.
+type pullRequestCallCounts struct {
+	findOpen         uint64
+	update           uint64
+	label            uint64
+	mergeShaMismatch uint64
+}
+
+func recordPullRequestCall(pullRequest v1alpha1.PullRequest, record func(*pullRequestCallCounts)) {
+	uid := pullRequest.UID
+	if uid == "" {
+		return
+	}
+
+	prCallCountsMu.Lock()
+	defer prCallCountsMu.Unlock()
+	counts := prCallCounts[uid]
+	record(&counts)
+	prCallCounts[uid] = counts
+}
+
+func readPullRequestCallCount(uid types.UID, read func(pullRequestCallCounts) uint64) uint64 {
+	prCallCountsMu.Lock()
+	defer prCallCountsMu.Unlock()
+	return read(prCallCounts[uid])
+}
 
 type pullRequestProviderState struct {
 	createdAt        time.Time
@@ -67,15 +90,24 @@ func NewFakePullRequestProvider(k8sClient client.Client) *PullRequest {
 // Create creates a new pull request with the specified title, head, base, and description.
 func (pr *PullRequest) Create(ctx context.Context, title, head, base, description string, pullRequest v1alpha1.PullRequest) (id string, err error) {
 	logger := log.FromContext(ctx)
-	mutexPR.Lock()
-	defer mutexPR.Unlock()
-	if pullRequests == nil {
-		pullRequests = make(map[string]pullRequestProviderState)
-	}
 
 	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
 	if err != nil {
 		return "", fmt.Errorf("failed to get GitRepository: %w", err)
+	}
+
+	hasCommits, err := pr.hasCommitsBetween(ctx, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name, base, head)
+	if err != nil {
+		return "", fmt.Errorf("failed to compare %s and %s: %w", base, head, err)
+	}
+	if !hasCommits {
+		return "", fmt.Errorf("no commits between %s and %s", base, head)
+	}
+
+	mutexPR.Lock()
+	defer mutexPR.Unlock()
+	if pullRequests == nil {
+		pullRequests = make(map[string]pullRequestProviderState)
 	}
 
 	pullRequestCopy := pullRequest.DeepCopy()
@@ -99,9 +131,51 @@ func (pr *PullRequest) Create(ctx context.Context, title, head, base, descriptio
 	return id, nil
 }
 
+// hasCommitsBetween reports whether head has commits that base lacks, mirroring the check real SCMs
+// apply before opening a pull request. Missing branches are not this check's concern and report true.
+func (pr *PullRequest) hasCommitsBetween(ctx context.Context, owner, name, base, head string) (bool, error) {
+	repoURL := fmt.Sprintf("http://localhost:%d/%s/%s", 5000+ginkgov2.GinkgoParallelProcess(), owner, name)
+	baseRef, headRef := "refs/heads/"+base, "refs/heads/"+head
+
+	out, err := pr.runGitCmd(ctx, "", "ls-remote", repoURL, baseRef, headRef)
+	if err != nil {
+		return false, err
+	}
+	shas := map[string]string{}
+	for line := range strings.Lines(out) {
+		if sha, ref, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok {
+			shas[ref] = sha
+		}
+	}
+	baseSha, headSha := shas[baseRef], shas[headRef]
+	if baseSha == "" || headSha == "" {
+		return true, nil
+	}
+	if baseSha == headSha {
+		return false, nil
+	}
+
+	gitPath, err := os.MkdirTemp("", "*")
+	if err != nil {
+		return false, fmt.Errorf("failed to create temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(gitPath) }()
+	if _, err := pr.runGitCmd(ctx, gitPath, "init", "--bare", "."); err != nil {
+		return false, err
+	}
+	if _, err := pr.runGitCmd(ctx, gitPath, "fetch", "--filter=blob:none", repoURL, "+"+baseRef+":refs/base", "+"+headRef+":refs/head"); err != nil {
+		return false, err
+	}
+	count, err := pr.runGitCmd(ctx, gitPath, "rev-list", "--count", "refs/base..refs/head")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(count) != "0", nil
+}
+
 // Update updates an existing pull request with the specified title and description.
 func (pr *PullRequest) Update(ctx context.Context, title, description string, pullRequest v1alpha1.PullRequest) error {
-	updateCallCount.Add(1)
+	recordPullRequestCall(pullRequest, func(c *pullRequestCallCounts) { c.update++ })
 	return nil
 }
 
@@ -193,7 +267,7 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	}
 	actualSha = strings.TrimSpace(actualSha)
 	if actualSha != pullRequest.Spec.MergeSha {
-		mergeShaMismatchCount.Add(1)
+		recordPullRequestCall(pullRequest, func(c *pullRequestCallCounts) { c.mergeShaMismatch++ })
 		return scms.MergeResult{}, fmt.Errorf("source branch HEAD SHA %q does not match expected merge SHA %q", actualSha, pullRequest.Spec.MergeSha)
 	}
 
@@ -243,61 +317,45 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	return scms.MergeResult{CommitSHA: mergedTargetSha}, nil
 }
 
-// ResetFindOpenCallCount resets the test-only counter of FindOpen invocations.
-func ResetFindOpenCallCount() {
-	findOpenCallCount.Store(0)
+// ResetPullRequestCallCounts clears every test-only SCM call count recorded for one PullRequest
+// UID. Counts are tracked per object instance, so a spec only ever needs to reset its own.
+func ResetPullRequestCallCounts(uid types.UID) {
+	prCallCountsMu.Lock()
+	defer prCallCountsMu.Unlock()
+	delete(prCallCounts, uid)
 }
 
-// ResetUpdateCallCount resets the test-only counter of Update invocations.
-func ResetUpdateCallCount() {
-	updateCallCount.Store(0)
+// FindOpenCallCount returns how many times FindOpen has been invoked for one PullRequest UID
+// since the last reset.
+func FindOpenCallCount(uid types.UID) uint64 {
+	return readPullRequestCallCount(uid, func(c pullRequestCallCounts) uint64 { return c.findOpen })
 }
 
-// ResetPullRequestSCMCallCounts resets both FindOpen and Update test counters.
-func ResetPullRequestSCMCallCounts() {
-	ResetFindOpenCallCount()
-	ResetUpdateCallCount()
+// UpdateCallCount returns how many times Update has been invoked for one PullRequest UID
+// since the last reset.
+func UpdateCallCount(uid types.UID) uint64 {
+	return readPullRequestCallCount(uid, func(c pullRequestCallCounts) uint64 { return c.update })
 }
 
-// FindOpenCallCount returns how many times FindOpen has been invoked since the last reset.
-func FindOpenCallCount() uint64 {
-	return findOpenCallCount.Load()
+// PullRequestSCMCallCount returns FindOpen plus Update invocations for one PullRequest UID
+// since the last reset.
+func PullRequestSCMCallCount(uid types.UID) uint64 {
+	return readPullRequestCallCount(uid, func(c pullRequestCallCounts) uint64 { return c.findOpen + c.update })
 }
 
-// UpdateCallCount returns how many times Update has been invoked since the last reset.
-func UpdateCallCount() uint64 {
-	return updateCallCount.Load()
+// LabelCallCount returns how many times AddLabels or RemoveLabels has been invoked for one
+// PullRequest UID since the last reset.
+func LabelCallCount(uid types.UID) uint64 {
+	return readPullRequestCallCount(uid, func(c pullRequestCallCounts) uint64 { return c.label })
 }
 
-// PullRequestSCMCallCount returns FindOpen plus Update invocations since the last reset.
-func PullRequestSCMCallCount() uint64 {
-	return FindOpenCallCount() + UpdateCallCount()
-}
-
-// ResetMergeShaMismatchCount resets the test-only counter of Merge calls that hit the
-// PR.Spec.MergeSha != origin/<sourceBranch> guard. The counter is process-wide; reset it
-// before any test that asserts on it.
-func ResetMergeShaMismatchCount() {
-	mergeShaMismatchCount.Store(0)
-}
-
-// ResetLabelCallCount resets the test-only counter of AddLabels/RemoveLabels invocations.
-func ResetLabelCallCount() {
-	labelCallCount.Store(0)
-}
-
-// LabelCallCount returns how many times AddLabels or RemoveLabels has been invoked since the last reset.
-func LabelCallCount() uint64 {
-	return labelCallCount.Load()
-}
-
-// MergeShaMismatchCount returns how many times Merge has been called with a PR whose
-// Spec.MergeSha did not match origin/<sourceBranch> since the last reset. A non-zero value
+// MergeShaMismatchCount returns how many times Merge has been called for one PullRequest UID
+// whose Spec.MergeSha did not match origin/<sourceBranch> since the last reset. A non-zero value
 // means the controller asked the SCM to merge a sha the SCM no longer has on the source
 // branch, typically because the controller pushed a fresh commit to the proposed branch
 // (for example via MergeWithOursStrategy) without updating PR.Spec.MergeSha to match.
-func MergeShaMismatchCount() uint64 {
-	return mergeShaMismatchCount.Load()
+func MergeShaMismatchCount(uid types.UID) uint64 {
+	return readPullRequestCallCount(uid, func(c pullRequestCallCounts) uint64 { return c.mergeShaMismatch })
 }
 
 // GetRecordedState returns the PR entry stored in the fake provider for the given resource, if any.
@@ -321,7 +379,7 @@ func (pr *PullRequest) GetRecordedState(ctx context.Context, pullRequest v1alpha
 
 // FindOpen checks if a pull request is open and returns its status.
 func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRequest) (scms.FindOpenResult, error) {
-	findOpenCallCount.Add(1)
+	recordPullRequestCall(pullRequest, func(c *pullRequestCallCounts) { c.findOpen++ })
 
 	mutexPR.RLock()
 	found, id, createdAt, scmLabels := pr.findOpen(ctx, pullRequest)
@@ -570,10 +628,7 @@ func (pr *PullRequest) GetUrl(ctx context.Context, pullRequest v1alpha1.PullRequ
 
 // AddLabels adds labels to a pull request in the fake provider.
 func (pr *PullRequest) AddLabels(ctx context.Context, pullRequest v1alpha1.PullRequest, labelNames []string) error {
-	labelCallCount.Add(1)
-	if len(labelNames) == 0 {
-		return nil
-	}
+	recordPullRequestCall(pullRequest, func(c *pullRequestCallCounts) { c.label++ })
 
 	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
 	if err != nil {
@@ -598,10 +653,7 @@ func (pr *PullRequest) AddLabels(ctx context.Context, pullRequest v1alpha1.PullR
 
 // RemoveLabels removes labels from a pull request in the fake provider.
 func (pr *PullRequest) RemoveLabels(ctx context.Context, pullRequest v1alpha1.PullRequest, labelNames []string) error {
-	labelCallCount.Add(1)
-	if len(labelNames) == 0 {
-		return nil
-	}
+	recordPullRequestCall(pullRequest, func(c *pullRequestCallCounts) { c.label++ })
 
 	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
 	if err != nil {

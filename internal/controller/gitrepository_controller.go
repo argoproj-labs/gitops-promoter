@@ -24,7 +24,6 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -74,16 +73,19 @@ func (r *GitRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
 
-	// Remove any existing Ready condition. We want to start fresh.
-	previousReady = utils.RemoveReadyCondition(&gitRepo)
-
 	if err := ensureControllerInstanceIDStable(ctx, r.SettingsMgr); err != nil {
 		return ctrl.Result{}, err
 	}
 
+	// Finalizer handling runs before RemoveReadyCondition, matching ChangeTransferPolicy and
+	// RestoreActiveCommit: anything that mutates gitRepo ahead of the fresh-status reset below
+	// should run first so it can't reintroduce a condition RemoveReadyCondition already cleared.
 	if deleted, err := r.handleFinalizer(ctx, &gitRepo); err != nil || deleted {
 		return ctrl.Result{}, err
 	}
+
+	// Remove any existing Ready condition. We want to start fresh.
+	previousReady = utils.RemoveReadyCondition(&gitRepo)
 
 	return ctrl.Result{}, nil
 }
@@ -148,9 +150,7 @@ func (r *GitRepositoryReconciler) enqueueGitRepositoryForPullRequest(_ context.C
 		return nil
 	}
 	return []reconcile.Request{{
-		NamespacedName: types.NamespacedName{
-			Namespace: pr.GetNamespace(),
-			Name:      repoName,
-		},
+		Namespace: pr.GetNamespace(),
+		Name:      repoName,
 	}}
 }

@@ -68,6 +68,8 @@ export type components = {
              * @default {}
              */
             promotionStrategyRef?: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+            /** @description PublishTo is copied to spec.publishTo on each CommitStatus this controller creates. - "scm": the CommitStatus controller posts them to the SCM provider The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM. Omitting the field uses the default. Promotion gates use the phase in every case. */
+            publishTo?: string[];
             /**
              * @description URL generates the URL to use in the CommitStatus, for example a link to the Argo CD UI.
              * @default {}
@@ -111,6 +113,13 @@ export type components = {
              */
             project: string;
         };
+        /** @description AzureWorkloadIdentity configures Azure workload identity authentication for Azure DevOps. Only supported on ClusterScmProvider. */
+        AzureWorkloadIdentity: {
+            /** @description ClientID is the client ID of the Microsoft Entra application or user-assigned managed identity to authenticate as. Defaults to the AZURE_CLIENT_ID environment variable of the controller. */
+            clientID?: string;
+            /** @description TenantID is the Microsoft Entra tenant ID of the identity. Defaults to the AZURE_TENANT_ID environment variable of the controller. */
+            tenantID?: string;
+        };
         /**
          * @description BasicAuth defines HTTP Basic Authentication.
          *
@@ -144,7 +153,10 @@ export type components = {
             secretRef: components["schemas"]["LocalObjectReference"];
         };
         /** @description BitbucketCloud is a Bitbucket Cloud SCM provider configuration. It is used to configure the Bitbucket Cloud settings. */
-        BitbucketCloud: Record<string, never>;
+        BitbucketCloud: {
+            /** @description Domain overrides the Bitbucket Cloud host, for example to reach Bitbucket Cloud through a proxy or a Bitbucket Cloud compatible test server. When set, API requests are sent to https://<domain>/2.0 and git and web URLs use https://<domain>. If using Bitbucket Cloud directly, leave this field empty. */
+            domain?: string;
+        };
         /** @description BitbucketCloudRepo is a repository in Bitbucket Cloud, identified by its owner and name. */
         BitbucketCloudRepo: {
             /**
@@ -157,6 +169,27 @@ export type components = {
              * @default
              */
             owner: string;
+        };
+        /** @description BitbucketDataCenter is a Bitbucket DataCenter/Server SCM provider configuration. */
+        BitbucketDataCenter: {
+            /**
+             * @description Domain is the Bitbucket DataCenter/Server domain, such as "bitbucket.mycompany.com".
+             * @default
+             */
+            domain: string;
+        };
+        /** @description BitbucketDataCenterRepo is a repository in Bitbucket DataCenter/Server, identified by its project key and repository slug. */
+        BitbucketDataCenterRepo: {
+            /**
+             * @description Name is the repository slug (e.g. "my-repo").
+             * @default
+             */
+            name: string;
+            /**
+             * @description Project is the Bitbucket project key (e.g. "MYPROJ").
+             * @default
+             */
+            project: string;
         };
         /** @description ChangeRequestPolicyCommitStatusPhase defines the phase of a commit status in a ChangeTransferPolicy. */
         ChangeRequestPolicyCommitStatusPhase: {
@@ -187,6 +220,57 @@ export type components = {
             spec?: components["schemas"]["ChangeTransferPolicySpec"];
             /** @default {} */
             status?: components["schemas"]["ChangeTransferPolicyStatus"];
+        };
+        /** @description ChangeTransferPolicyHistory is the Schema for the changetransferpolicyhistories API. */
+        ChangeTransferPolicyHistory: {
+            /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
+            apiVersion?: string;
+            /** @description Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds */
+            kind?: string;
+            /**
+             * @description metadata is a standard object metadata
+             * @default {}
+             */
+            metadata?: components["schemas"]["ObjectMeta"];
+            /**
+             * @description spec defines the desired state of ChangeTransferPolicyHistory
+             * @default {}
+             */
+            spec: components["schemas"]["ChangeTransferPolicyHistorySpec"];
+            /**
+             * @description status defines the observed state of ChangeTransferPolicyHistory
+             * @default {}
+             */
+            status?: components["schemas"]["ChangeTransferPolicyHistoryStatus"];
+        };
+        /** @description ChangeTransferPolicyHistorySpec defines the desired state of ChangeTransferPolicyHistory. */
+        ChangeTransferPolicyHistorySpec: {
+            /**
+             * @description ActiveBranch is the hydrated active branch whose merged changes are reconstructed into history. Must not start with '-', contain ':', or contain '..'.
+             * @default
+             */
+            activeBranch: string;
+            /** @description ActivePath is an optional repository subpath for this environment's active state. When set, hydrator metadata is read from <activePath>/hydrator.metadata. */
+            activePath?: string;
+            /**
+             * @description RepositoryReference is the repository whose active branch is inspected to reconstruct the promotion history.
+             * @default {}
+             */
+            gitRepositoryRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+        };
+        /** @description ChangeTransferPolicyHistoryStatus defines the observed state of ChangeTransferPolicyHistory. */
+        ChangeTransferPolicyHistoryStatus: {
+            /** @description Conditions Represents the observations of the current state. */
+            conditions?: components["schemas"]["Condition"][];
+            /** @description History defines the history of promoted changes for this environment. You can think of it as a list of PRs merged by GitOps Promoter. It will not include changes that were manually merged. The history length is at most 20 entries. History is constructed on a best-effort basis and should be used for informational purposes only. History is in reverse chronological order (newest is first). */
+            history?: components["schemas"]["History"][];
+            /** @description InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each reconcile attempt by this install's controller, including when Ready=False; omitted when the resource has no instance-id label (default install). */
+            instanceID?: string;
+            /**
+             * Format: int64
+             * @description ObservedGeneration is the .metadata.generation that this status was reconciled from. Because status is written via Server-Side Apply with ForceOwnership (which has no optimistic-concurrency check), this field is the canonical way to detect stale status writes: compare status.observedGeneration with metadata.generation.
+             */
+            observedGeneration?: number;
         };
         /** @description ChangeTransferPolicySpec defines the desired state of ChangeTransferPolicy */
         ChangeTransferPolicySpec: {
@@ -224,8 +308,6 @@ export type components = {
             active?: components["schemas"]["CommitBranchState"];
             /** @description Conditions Represents the observations of the current state. */
             conditions?: components["schemas"]["Condition"][];
-            /** @description History defines the history of promoted changes done by the ChangeTransferPolicy. You can think of it as a list of PRs merged by GitOps Promoter. It will not include changes that were manually merged. The history length is hard-coded to be at most 5 entries. This may change in the future. History is constructed on a best-effort basis and should be used for informational purposes only. History is in reverse chronological order (newest is first). */
-            history?: components["schemas"]["History"][];
             /** @description InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each reconcile attempt by this install's controller, including when Ready=False; omitted when the resource has no instance-id label (default install). */
             instanceID?: string;
             /**
@@ -241,6 +323,18 @@ export type components = {
             /** @description PullRequest is the state of the pull request that was created for this ChangeTransferPolicy. */
             pullRequest?: components["schemas"]["PullRequestCommonStatus"];
         };
+        /** @description ClusterAzureDevOps is the Azure DevOps configuration of a ClusterScmProvider. It extends AzureDevOps with authentication that is only safe on a cluster-scoped resource, which only cluster admins can create. */
+        ClusterAzureDevOps: {
+            /** @description Domain is the Azure DevOps domain, such as "dev.azure.com". If using the default Azure DevOps domain, leave this field empty. */
+            domain?: string;
+            /**
+             * @description Organization is the Azure DevOps organization name.
+             * @default
+             */
+            organization: string;
+            /** @description WorkloadIdentity enables Azure workload identity (Microsoft Entra ID) authentication instead of a Personal Access Token. The controller pod must be configured for Azure workload identity, which projects a federated service account token and sets the AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_FEDERATED_TOKEN_FILE environment variables. When set, secretRef must be omitted. */
+            workloadIdentity?: components["schemas"]["AzureWorkloadIdentity"];
+        };
         /** @description ClusterScmProvider is the Schema for the clusterscmproviders API. */
         ClusterScmProvider: {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -250,9 +344,30 @@ export type components = {
             /** @default {} */
             metadata?: components["schemas"]["ObjectMeta"];
             /** @default {} */
-            spec?: components["schemas"]["ScmProviderSpec"];
+            spec?: components["schemas"]["ClusterScmProviderSpec"];
             /** @default {} */
             status?: components["schemas"]["ScmProviderStatus"];
+        };
+        /** @description ClusterScmProviderSpec defines the desired state of ClusterScmProvider. It matches ScmProviderSpec except that azureDevOps also accepts settings that are only safe on a cluster-scoped resource, which only cluster admins can create. */
+        ClusterScmProviderSpec: {
+            /** @description AzureDevOps required configuration for Azure DevOps as the SCM provider */
+            azureDevOps?: components["schemas"]["ClusterAzureDevOps"];
+            /** @description BitbucketCloud required configuration for Bitbucket Cloud as the SCM provider */
+            bitbucketCloud?: components["schemas"]["BitbucketCloud"];
+            /** @description BitbucketDataCenter required configuration for Bitbucket DataCenter/Server as the SCM provider */
+            bitbucketDataCenter?: components["schemas"]["BitbucketDataCenter"];
+            /** @description Fake required configuration for Fake as the SCM provider */
+            fake?: components["schemas"]["Fake"];
+            /** @description Forgejo required configuration for Forgejo as the SCM provider */
+            forgejo?: components["schemas"]["Forgejo"];
+            /** @description Gitea required configuration for Gitea as the SCM provider */
+            gitea?: components["schemas"]["Gitea"];
+            /** @description GitHub required configuration for GitHub as the SCM provider */
+            github?: components["schemas"]["GitHub"];
+            /** @description GitLab required configuration for GitLab as the SCM provider */
+            gitlab?: components["schemas"]["GitLab"];
+            /** @description SecretRef contains the credentials required to auth to a specific provider */
+            secretRef?: components["schemas"]["LocalObjectReference"];
         };
         /** @description CommitBranchState defines the state of a branch in a ChangeTransferPolicy. */
         CommitBranchState: {
@@ -358,6 +473,8 @@ export type components = {
              * @default
              */
             phase: string;
+            /** @description PublishTo is the set of destinations for this commit status. - "scm": post the status to the SCM provider The default is ["scm"]. An empty list keeps the status in Kubernetes and does not post it to the SCM. Omitting the field uses the default. The controller posts to the SCM when "scm" is present. Promotion gates use the phase in every case. */
+            publishTo?: string[];
             /**
              * @description SHA is the commit SHA to set the status on. Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats.
              * @default
@@ -428,6 +545,97 @@ export type components = {
             /** @description Timezone overrides the spec-level default timezone for this specific window. If not set, the spec-level timezone (or UTC if that is also not set) is used. */
             timezone?: string;
         };
+        /** @description DependentsSuccessfulCommitStatus is the Schema for the dependentssuccessfulcommitstatuses API */
+        DependentsSuccessfulCommitStatus: {
+            /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
+            apiVersion?: string;
+            /** @description Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds */
+            kind?: string;
+            /**
+             * @description metadata is a standard object metadata
+             * @default {}
+             */
+            metadata?: components["schemas"]["ObjectMeta"];
+            /**
+             * @description spec defines the desired state of DependentsSuccessfulCommitStatus
+             * @default {}
+             */
+            spec: components["schemas"]["DependentsSuccessfulCommitStatusSpec"];
+            /**
+             * @description status defines the observed state of DependentsSuccessfulCommitStatus
+             * @default {}
+             */
+            status?: components["schemas"]["DependentsSuccessfulCommitStatusStatus"];
+        };
+        /** @description DependentsSuccessfulCommitStatusEnvironmentStatus defines observed state for one environment branch. */
+        DependentsSuccessfulCommitStatusEnvironmentStatus: {
+            /** @description ActiveCommitStatuses is a verbatim copy of the PromotionStrategy environment's active commit statuses. */
+            activeCommitStatuses?: components["schemas"]["ChangeRequestPolicyCommitStatusPhase"][];
+            /**
+             * @description Branch is the environment branch name.
+             * @default
+             */
+            branch: string;
+            /** @description Description mirrors child CommitStatus.spec.description. */
+            description?: string;
+            /** @description Phase mirrors child CommitStatus.spec.phase. */
+            phase?: string;
+            /** @description ReportedSha is the hydrated SHA the child CommitStatus is attached to (CommitStatus.spec.sha). Semantics depend on the parent gate (proposed vs active hydrated SHA). Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats. */
+            reportedSha?: string;
+            /** @description Upstreams lists all transitive ancestor branches and whether each is satisfied for this environment's promotion target. */
+            upstreams?: components["schemas"]["DependentsSuccessfulCommitStatusUpstreamStatus"][];
+            /** @description Url mirrors child CommitStatus.spec.url. */
+            url?: string;
+        };
+        /** @description DependentsSuccessfulCommitStatusSpec defines the desired state of DependentsSuccessfulCommitStatus. */
+        DependentsSuccessfulCommitStatusSpec: {
+            /**
+             * @description Key is the commit status key this controller writes on each environment's proposed hydrated SHA. The PromotionStrategy controller injects this key onto every ChangeTransferPolicy's proposedCommitStatuses. Must be lowercase alphanumeric with hyphens, 1–63 characters (pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$).
+             * @default
+             */
+            key: string;
+            /**
+             * @description PromotionStrategyRef is a reference to the promotion strategy that this dependents successful commit status applies to. The controller watches this PromotionStrategy and, for each environment, reports whether the environment's dependent environments (as declared on the PromotionStrategy) are promoted and successful.
+             * @default {}
+             */
+            promotionStrategyRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+            /** @description PublishTo is copied to spec.publishTo on each CommitStatus this controller creates. - "scm": the CommitStatus controller posts them to the SCM provider The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM. Omitting the field uses the default. Promotion gates use the phase in every case. */
+            publishTo?: string[];
+            /**
+             * @description URL generates the URL to use on the per-environment CommitStatus (SCM details link), for example a link into the Promoter UI that highlights this environment's dependsOn upstreams. Optional; when empty, no URL is set on the child CommitStatus. The template receives .Environment, .DependentsSuccessfulCommitStatus, .PromotionStrategy, .DependsOn, and .DependsOnQuery (see controller docs).
+             * @default {}
+             */
+            url?: components["schemas"]["URLConfig"];
+        };
+        /** @description DependentsSuccessfulCommitStatusStatus defines the observed state of DependentsSuccessfulCommitStatus. */
+        DependentsSuccessfulCommitStatusStatus: {
+            /** @description Conditions represent the latest available observations of an object's state */
+            conditions?: components["schemas"]["Condition"][];
+            /** @description Environments reports observed gate and upstream state per dependency-graph branch. */
+            environments?: components["schemas"]["DependentsSuccessfulCommitStatusEnvironmentStatus"][];
+            /** @description InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each reconcile attempt by this install's controller, including when Ready=False; omitted when the resource has no instance-id label (default install). */
+            instanceID?: string;
+            /**
+             * Format: int64
+             * @description ObservedGeneration is the .metadata.generation that this status was reconciled from. Because status is written via Server-Side Apply with ForceOwnership (which has no optimistic-concurrency check), this field is the canonical way to detect stale status writes: compare status.observedGeneration with metadata.generation.
+             */
+            observedGeneration?: number;
+        };
+        /** @description DependentsSuccessfulCommitStatusUpstreamStatus reports whether a transitive upstream branch is satisfied for this environment's promotion target. */
+        DependentsSuccessfulCommitStatusUpstreamStatus: {
+            /**
+             * @description Branch is the upstream environment branch name.
+             * @default
+             */
+            branch: string;
+            /** @description Reason explains why the upstream is not satisfied. Omitted when satisfied is true. */
+            reason?: string;
+            /**
+             * @description Satisfied is true when the upstream has promoted and is healthy for this environment's target dry SHA.
+             * @default false
+             */
+            satisfied: boolean;
+        };
         /** @description Duration is a wrapper around time.Duration which supports correct marshaling to YAML and JSON. In particular, it marshals into strings, which can be used as map keys in json. */
         Duration: string;
         /** @description Environment defines a single environment in the promotion sequence. */
@@ -447,6 +655,8 @@ export type components = {
              * @default
              */
             branch: string;
+            /** @description DependsOn is the list of upstream environment branches this environment waits on before it becomes eligible for promotion (evaluated by DependentsSuccessfulCommitStatus). An empty or omitted list makes this environment a root when any environment declares dependsOn; when no environment declares dependsOn, that controller infers a linear chain from spec.environments order. Each item must not start with '-', contain ':', or contain '..'. */
+            dependsOn?: string[];
             /**
              * @description ProposedCommitStatuses are commit statuses describing a proposed dry commit, i.e. one that is not yet running in a live environment. If a proposed commit status is failing for a given environment, the dry commit will not be promoted to that environment.
              *
@@ -466,8 +676,6 @@ export type components = {
              * @default
              */
             branch: string;
-            /** @description History defines the history of promoted changes done by the PromotionStrategy for each environment. You can think of it as a list of PRs merged by GitOps Promoter. It will not include changes that were manually merged. The history length is hard-coded to be at most 5 entries. This may change in the future. History is constructed on a best-effort basis and should be used for informational purposes only. History is in reverse chronological order (newest is first). */
-            history?: components["schemas"]["History"][];
             /** @description LastHealthyDryShas is a list of dry commits that were observed to be healthy in the environment. */
             lastHealthyDryShas: components["schemas"]["HealthyDryShas"][];
             /**
@@ -633,6 +841,8 @@ export type components = {
              * @default {}
              */
             promotionStrategyRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+            /** @description PublishTo is copied to spec.publishTo on each CommitStatus this controller creates. - "scm": the CommitStatus controller posts them to the SCM provider The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM. Omitting the field uses the default. Promotion gates use the phase in every case. */
+            publishTo?: string[];
             /**
              * @description Target specifies which commit SHA to validate with the expression. - "active": Validates the currently active/deployed commit (default behavior) - "proposed": Validates the proposed commit that will be promoted
              *
@@ -732,6 +942,7 @@ export type components = {
         GitRepositorySpec: {
             azureDevOps?: components["schemas"]["AzureDevOpsRepo"];
             bitbucketCloud?: components["schemas"]["BitbucketCloudRepo"];
+            bitbucketDataCenter?: components["schemas"]["BitbucketDataCenterRepo"];
             fake?: components["schemas"]["FakeRepo"];
             forgejo?: components["schemas"]["ForgejoRepo"];
             gitea?: components["schemas"]["GiteaRepo"];
@@ -822,6 +1033,7 @@ export type components = {
          *       - {{ index .TriggerOutput "key" }}, {{ index .ResponseOutput "key" }}: (trigger mode only) from previous reconcile
          *       - {{ index .SuccessOutput "key" }}: custom data from the previous success.when.output.expression evaluation
          *       - {{ index .TriggerVariables "key" }}: (trigger mode only) result of trigger.when.variables.expression for this reconcile
+         *       - {{ index .HTTPRequestVariables "key" }}: result of httpRequest.httpRequestVariables.expression for this reconcile (nil when not configured)
          *
          *     Example: "https://api.example.com/validate/{{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha }}{{ end }}{{ end }}"
          *
@@ -872,6 +1084,8 @@ export type components = {
             headerTemplates?: {
                 [key: string]: string;
             };
+            /** @description HTTPRequestVariables optionally holds an expr expression that produces a free-form map of variables made available to URLTemplate, MethodTemplate, HeaderTemplates, and BodyTemplate as {{ index .HTTPRequestVariables "key" }}. Evaluated before the HTTP request (same timing as the templates above). Available in both polling and trigger modes. See HTTPRequestVariablesSpec for details. */
+            httpRequestVariables?: components["schemas"]["HTTPRequestVariablesSpec"];
             /**
              * @description Method is the static HTTP method to use. Mutually exclusive with MethodTemplate.
              *
@@ -888,6 +1102,22 @@ export type components = {
              */
             urlTemplate: string;
         };
+        /**
+         * @description HTTPRequestVariablesSpec holds an expr expression that computes a free-form map of variables made available to all httpRequest templates as .HTTPRequestVariables.
+         *
+         *     The expression is evaluated before the HTTP request is made — the same timing as the templates above — so it shares their variable set (see HTTPRequestSpec for the full list). It is available in both polling and trigger modes, unlike TriggerVariables which require trigger mode.
+         *
+         *     The expression must return a map/object. Every key is then accessible in templates via {{ index .HTTPRequestVariables "key" }}.
+         *
+         *     The built-in expr function urlValuesEncode(map) URL-encodes a map of query-parameter key/value pairs and returns a percent-encoded key=value&… string suitable for appending to a URL.
+         */
+        HTTPRequestVariablesSpec: {
+            /**
+             * @description Expression is an expr expression that must return a map/object. The result is exposed to all httpRequest Go templates as .HTTPRequestVariables. Available variables match those documented on HTTPRequestSpec.
+             * @default
+             */
+            expression: string;
+        };
         /** @description HealthyDryShas is a list of dry commits that were observed to be healthy in the environment. */
         HealthyDryShas: {
             /**
@@ -898,22 +1128,26 @@ export type components = {
             /** @description Time is the time when the proposed commit for the given dry SHA was merged into the active branch. */
             time: components["schemas"]["Time"];
         };
-        /** @description History describes a particular change that was promoted by the ChangeTransferPolicy. */
+        /** @description History describes a particular change that was promoted into an environment's active branch. */
         History: {
             /**
-             * @description Active is the state of the active branch at the time the PR was merged. Its dry state is read back from <activePath>/hydrator.metadata on the merge commit and its hydrated state from that commit itself, so both describe what actually merged regardless of merge style. Its commitStatuses, by contrast, come from the snapshot trailers and may be stale when mergeCommitSnapshotMismatch is true.
+             * @description Active is the state of the active branch after the PR merged. Its dry state is read back from <activePath>/hydrator.metadata on the merge commit and its hydrated state from that commit itself, so both describe what actually merged regardless of merge style. Its commitStatuses are the active commit statuses last recorded for that commit, taken from the snapshot trailers of the commit that replaced it; they are empty for the current active commit, whose live statuses are on the ChangeTransferPolicy.
              * @default {}
              */
             active?: components["schemas"]["CommitBranchState"];
-            /** @description MergeCommitSnapshotMismatch indicates hydrator metadata on the SCM-reported merge commit disagreed with the promoter's last snapshot (typically an external merge after the proposed branch advanced). When true, the fields this entry rebuilds from the snapshot trailers — proposed.commitStatuses and active.commitStatuses, plus proposed.hydrated when the merge was a squash (a single-parent squash commit gives the controller nothing to reconstruct the hydrated sha from) — may describe the earlier proposed revision rather than what actually merged. */
+            /** @description MergeCommitSnapshotMismatch indicates hydrator metadata on the SCM-reported merge commit disagreed with the promoter's last snapshot (typically an external merge after the proposed branch advanced). When true, the fields this entry rebuilds from its snapshot trailers — proposed.commitStatuses, plus proposed.hydrated when the merge was a squash (a single-parent squash commit gives the controller nothing to reconstruct the hydrated sha from) — may describe the earlier proposed revision rather than what actually merged. */
             mergeCommitSnapshotMismatch?: boolean;
             /**
              * @description Proposed is the state of the proposed branch at the time the PR was merged.
              * @default {}
              */
             proposed?: components["schemas"]["CommitBranchStateHistoryProposed"];
-            /** @description PullRequest is the state of the pull request that was created for this ChangeTransferPolicy. */
+            /** @description PullRequest is the state of the pull request that promoted this change. */
             pullRequest?: components["schemas"]["PullRequestCommonStatus"];
+            /** @description RestoreUnblockedAt is set on a restore entry once spec.blockEnvironment is false and the controller has stamped Promoter-restore-unblocked-at on the restore commit's promotion-history note (RFC 3339). While restoredFrom is set and this field is empty, auto-merge is blocked and the dry SHA the restore moved off of is blocked from opening a pull request. */
+            restoreUnblockedAt?: components["schemas"]["Time"];
+            /** @description RestoredFrom is set when this entry describes a manual restore of the active branch rather than a merged pull request. Its value is the hydrated SHA the branch was restored to. A restore reuses that version's tree, so active.dry repeats an earlier entry's dry SHA; this field is what distinguishes the two. The pull request and proposed commit status fields, including pullRequest.prMergeTime, are copied from the restored version and describe the original promotion, not the restore. active.hydrated is the restore commit itself, so active.hydrated.commitTime is when the restore was written. */
+            restoredFrom?: string;
         };
         /** @description HydratorMetadata contains metadata about the hydrated commit. This is extracted from the git note or metadata file. */
         HydratorMetadata: {
@@ -1121,6 +1355,24 @@ export type components = {
              */
             uid?: string;
         };
+        /** @description OrderCommitStatusRef is a reference to a commit status gate CR that enforces promotion ordering. */
+        OrderCommitStatusRef: {
+            /**
+             * @description Group is the API group of the referenced resource. Built-in gates use promoter.argoproj.io; out-of-tree ordering gates may use any valid API group and are resolved via the generic gate contract.
+             * @default
+             */
+            group: string;
+            /**
+             * @description Kind is the type of resource being referenced. Must name a CommitStatus gate CR registered as an ordering gate. DependentsSuccessfulCommitStatus is supported today; additional kinds may be added later.
+             * @default
+             */
+            kind: string;
+            /**
+             * @description Name is the name of the resource being referenced.
+             * @default
+             */
+            name: string;
+        };
         /** @description OutputSpec holds an expression that returns a map/object to persist (e.g. TriggerOutput or ResponseOutput). */
         OutputSpec: {
             /**
@@ -1186,10 +1438,14 @@ export type components = {
             argoCDCommitStatuses?: components["schemas"]["ArgoCDCommitStatus"][];
             /** @description ChangeTransferPolicies are the CTPs owned by the PromotionStrategy (selected by the promoter.argoproj.io/promotion-strategy label). */
             changeTransferPolicies?: components["schemas"]["ChangeTransferPolicy"][];
+            /** @description ChangeTransferPolicyHistories are the per-environment promotion histories owned by the PromotionStrategy (selected by the promoter.argoproj.io/promotion-strategy label). */
+            changeTransferPolicyHistories?: components["schemas"]["ChangeTransferPolicyHistory"][];
             /** @description ClusterScmProvider is the cluster-scoped ScmProvider referenced by the GitRepository, if applicable. The credentials Secret referenced by the provider is never resolved or included. */
             clusterScmProvider?: components["schemas"]["ClusterScmProvider"];
             /** @description CommitStatuses are the base CommitStatus resources associated with the PromotionStrategy (selected by the promoter.argoproj.io/promotion-strategy label). */
             commitStatuses?: components["schemas"]["CommitStatus"][];
+            /** @description DependentsSuccessfulCommitStatuses are the DependentsSuccessfulCommitStatus managers that reference the PromotionStrategy. */
+            dependentsSuccessfulCommitStatuses?: components["schemas"]["DependentsSuccessfulCommitStatus"][];
             /** @description GitCommitStatuses are the GitCommitStatus managers that reference the PromotionStrategy. */
             gitCommitStatuses?: components["schemas"]["GitCommitStatus"][];
             /** @description GitRepository is the GitRepository referenced by the PromotionStrategy, if resolvable. */
@@ -1205,6 +1461,8 @@ export type components = {
             promotionStrategy: components["schemas"]["PromotionStrategy"];
             /** @description PullRequests are the PullRequests associated with the PromotionStrategy (selected by the promoter.argoproj.io/promotion-strategy label). */
             pullRequests?: components["schemas"]["PullRequest"][];
+            /** @description RestoreActiveCommits are the RestoreActiveCommits whose spec.promotionStrategyRef names this PromotionStrategy. While one exists for an environment, its promotions are not auto-merged. */
+            restoreActiveCommits?: components["schemas"]["RestoreActiveCommit"][];
             /** @description ScheduledCommitStatuses are the ScheduledCommitStatus managers that reference the PromotionStrategy. */
             scheduledCommitStatuses?: components["schemas"]["ScheduledCommitStatus"][];
             /** @description ScmProvider is the namespaced ScmProvider referenced by the GitRepository, if applicable. The credentials Secret referenced by the provider is never resolved or included. */
@@ -1242,9 +1500,16 @@ export type components = {
              */
             gitRepositoryRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
             /**
+             * @description OrderCommitStatusRef is a reference to the commit status gate that enforces promotion ordering across environments. The controller injects that gate's key onto every ChangeTransferPolicy's proposedCommitStatuses.
+             * @default {}
+             */
+            orderCommitStatusRef: components["schemas"]["OrderCommitStatusRef"];
+            /**
              * @description ProposedCommitStatuses are commit statuses describing a proposed dry commit, i.e. one that is not yet running in a live environment. If a proposed commit status is failing for a given environment, the dry commit will not be promoted to that environment.
              *
              *     The commit statuses specified in this field apply to all environments in the promotion sequence. You can also specify commit statuses for individual environments in the `environments` field.
+             *
+             *     The ordering gate key from orderCommitStatusRef is injected onto each ChangeTransferPolicy automatically and does not need to be declared here.
              */
             proposedCommitStatuses?: components["schemas"]["CommitStatusSelector"][];
             /** @description PullRequest configures SCM pull request behavior for all environments in this strategy. */
@@ -1255,7 +1520,7 @@ export type components = {
             /** @description Conditions Represents the observations of the current state. */
             conditions?: components["schemas"]["Condition"][];
             /** @description Environments holds the status of each environment in the promotion sequence. */
-            environments: components["schemas"]["EnvironmentStatus"][];
+            environments?: components["schemas"]["EnvironmentStatus"][];
             /** @description InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each reconcile attempt by this install's controller, including when Ready=False; omitted when the resource has no instance-id label (default install). */
             instanceID?: string;
             /**
@@ -1385,6 +1650,57 @@ export type components = {
              */
             output: components["schemas"]["OutputSpec"];
         };
+        /** @description RestoreActiveCommit restores one environment's active branch to a previously hydrated commit and records the dry SHA that was on the active branch then, so that dry SHA is not promoted again. Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the strategy's namespace can restore that environment, and the controller's git credentials perform the push. The controller sets the environment's ChangeTransferPolicy as owner, so deleting the policy removes its restores. */
+        RestoreActiveCommit: {
+            /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
+            apiVersion?: string;
+            /** @description Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds */
+            kind?: string;
+            /** @default {} */
+            metadata?: components["schemas"]["ObjectMeta"];
+            /** @default {} */
+            spec?: components["schemas"]["RestoreActiveCommitSpec"];
+            /** @default {} */
+            status?: components["schemas"]["RestoreActiveCommitStatus"];
+        };
+        /** @description RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. promotionStrategyRef, branch, and sha are immutable: the restore runs once, and status.blockedDrySha is read from the active tip it moved off of, so pointing an existing RestoreActiveCommit at a different sha, strategy, or branch would lose track of what dry SHA it moved off. To restore something else, create a new RestoreActiveCommit. blockEnvironment may change. */
+        RestoreActiveCommitSpec: {
+            /** @description BlockEnvironment blocks promotion for this environment while true. It defaults to true. Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history note and delete this object. Deleting it while the field is still true does not stamp that trailer, so deleting the PromotionStrategy cannot release the block. While the active tip is still a blocked restore, the ChangeTransferPolicy recreates this object (with the default true) so the field can be set false again. */
+            blockEnvironment?: boolean;
+            /**
+             * @description Branch is the environment branch on that PromotionStrategy to restore. The controller resolves it to the ChangeTransferPolicy the strategy created for this branch, which supplies the repository, the active and proposed branches, and activePath.
+             * @default
+             */
+            branch: string;
+            /**
+             * @description PromotionStrategyRef selects the PromotionStrategy that owns the environment to restore.
+             * @default {}
+             */
+            promotionStrategyRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+            /**
+             * @description Sha is the hydrated commit to restore onto the active branch. It must already be in the active branch's history (the tip or one of its ancestors); any other commit is refused. A commit that carries Promoter-restored-from is itself a restore and is refused. Once the active tip already restores this sha and its note carries Promoter-restore-unblocked-at, another RestoreActiveCommit for the same sha deletes itself without writing a commit or changing that note, so it does not stay and block promotion. Otherwise the controller writes a new commit (the commit's tree, or only activePath when the policy sets one) parented on the current active tip and records a promotion-history note with Promoter-restored-from. When the active branch already has that content, nothing is written. The proposed branch is left as the hydrator wrote it. The ChangeTransferPolicy does not open a promotion pull request that would put the active branch's dry SHA back. A pull request for a different proposed dry SHA may open, but nothing is auto-merged while this RestoreActiveCommit exists. Deleting it lifts that block but does not by itself propose the blocked dry SHA again; see status.blockedDrySha. The restore runs once. Later promotions are left alone.
+             * @default
+             */
+            sha: string;
+        };
+        /** @description RestoreActiveCommitStatus defines the observed state of RestoreActiveCommit. */
+        RestoreActiveCommitStatus: {
+            /** @description ActiveSha is the commit on the active branch after a successful restore. */
+            activeSha?: string;
+            /** @description BlockedDrySha is the dry SHA read from hydrator.metadata on the active tip that this restore moved off of. The ChangeTransferPolicy does not open a promotion pull request while its proposed dry SHA still equals this value, so the blocked dry SHA is not put back. A different proposed dry SHA may open a pull request, but nothing is auto-merged until spec.blockEnvironment is set to false. That stamps Promoter-restore-unblocked-at and deletes this object. Deleting it while the field is still true does not stamp the trailer, so the block stays. Empty when that active tip had no hydrator.metadata, or when the active branch already had spec.sha's content so nothing was moved off it. A promotion pull request only opens when the proposed branch has a commit the active branch does not already contain. The restore commit is parented on the tip it moved off of, so when that tip already contains the proposed commit (a merge-commit promotion), this dry SHA is not proposed again until the hydrator writes a new commit to the proposed branch. */
+            blockedDrySha?: string;
+            /** @description Conditions represent the latest available observations of an object's state. */
+            conditions?: components["schemas"]["Condition"][];
+            /** @description InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each reconcile attempt by this install's controller, including when Ready=False; omitted when the resource has no instance-id label (default install). */
+            instanceID?: string;
+            /**
+             * Format: int64
+             * @description ObservedGeneration is the .metadata.generation that this status was reconciled from. Because status is written via Server-Side Apply with ForceOwnership (which has no optimistic-concurrency check), this field is the canonical way to detect stale status writes: compare status.observedGeneration with metadata.generation.
+             */
+            observedGeneration?: number;
+            /** @description RestoredFrom is the spec.sha this status applied. It is written in the same status update as activeSha and blockedDrySha, so it alone marks the restore as done. While it matches spec.sha the controller does not restore again, so a later promotion is not overwritten on resync. */
+            restoredFrom?: string;
+        };
         /** @description RevisionReference contains a reference to a some information that is related in some way to another commit. For now, it supports only references to a commit. In the future, it may support other types of references. */
         RevisionReference: {
             /** @description Commit contains metadata about the commit that is related in some way to another commit. */
@@ -1430,6 +1746,8 @@ export type components = {
              * @default {}
              */
             promotionStrategyRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+            /** @description PublishTo is copied to spec.publishTo on each CommitStatus this controller creates. - "scm": the CommitStatus controller posts them to the SCM provider The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM. Omitting the field uses the default. Promotion gates use the phase in every case. */
+            publishTo?: string[];
             /** @description Timezone is the default IANA timezone name used for evaluating cron expressions across all windows. Individual windows may override this with their own timezone field. Defaults to UTC. */
             timezone?: string;
         };
@@ -1534,6 +1852,8 @@ export type components = {
             azureDevOps?: components["schemas"]["AzureDevOps"];
             /** @description BitbucketCloud required configuration for Bitbucket Cloud as the SCM provider */
             bitbucketCloud?: components["schemas"]["BitbucketCloud"];
+            /** @description BitbucketDataCenter required configuration for Bitbucket DataCenter/Server as the SCM provider */
+            bitbucketDataCenter?: components["schemas"]["BitbucketDataCenter"];
             /** @description Fake required configuration for Fake as the SCM provider */
             fake?: components["schemas"]["Fake"];
             /** @description Forgejo required configuration for Forgejo as the SCM provider */
@@ -1689,6 +2009,8 @@ export type components = {
              * @default {}
              */
             promotionStrategyRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+            /** @description PublishTo is copied to spec.publishTo on each CommitStatus this controller creates. - "scm": the CommitStatus controller posts them to the SCM provider The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM. Omitting the field uses the default. Promotion gates use the phase in every case. */
+            publishTo?: string[];
         };
         /** @description TimedCommitStatusStatus defines the observed state of TimedCommitStatus. */
         TimedCommitStatusStatus: {
@@ -1707,7 +2029,7 @@ export type components = {
         /**
          * @description TriggerModeSpec defines expression-based trigger configuration.
          *
-         *     Delivery semantics: the controller dedupes HTTP requests by comparing fresh state against state it persisted in WebRequestCommitStatus.status on the PREVIOUS reconcile (TriggerOutput, ResponseOutput, SuccessOutput, LastRequestTime, LastSuccessfulShas). That state is written via Server-Side Apply at the END of a reconcile and read from the controller's informer cache at the START of the next reconcile. Under cache- propagation lag, controller restarts, or status-write retries, a reconcile may not see the most recently persisted state and may re-fire the HTTP request even though the trigger would otherwise have been false.
+         *     Delivery semantics: the controller dedupes HTTP requests by comparing fresh state against state it persisted in WebRequestCommitStatus.status on the PREVIOUS reconcile (TriggerOutput, ResponseOutput, SuccessOutput, LastRequest.Time, LastSuccessfulShas). That state is written via Server-Side Apply at the END of a reconcile and read from the controller's informer cache at the START of the next reconcile. Under cache- propagation lag, controller restarts, or status-write retries, a reconcile may not see the most recently persisted state and may re-fire the HTTP request even though the trigger would otherwise have been false.
          *
          *     Treat WebRequestCommitStatus as AT-LEAST-ONCE HTTP delivery, not exactly-once. Make external endpoints idempotent for the same (branch, sha) input. Don't use trigger output to count attempts authoritatively (counters built on TriggerOutput are eventually-consistent and may briefly observe a stale older value under cache lag).
          */
@@ -1742,23 +2064,9 @@ export type components = {
              */
             options?: string[];
             /**
-             * @description Template is a go text template and receives .Environment and .ArgoCDCommitStatus variables. A function called urlQueryEscape is available to escape url query parameters. The template can be configured with options to control the behavior during execution if a variable is not present.
+             * @description Template is a Go text template used to generate the CommitStatus URL. A function called urlQueryEscape is available to escape URL query parameters. The template can be configured with options (url.options) to control behavior when a variable is not present.
              *
-             *     Example:
-             *
-             *       {{- $baseURL := "https://dev.argocd.local" -}}
-             *       {{- if eq .Environment "environment/development" -}}
-             *       {{- $baseURL = "https://dev.argocd.local" -}}
-             *       {{- else if eq .Environment "environment/staging" -}}
-             *       {{- $baseURL = "https://staging.argocd.local" -}}
-             *       {{- else if eq .Environment "environment/production" -}}
-             *       {{- $baseURL = "https://prod.argocd.local" -}}
-             *       {{- end -}}
-             *       {{- $labels := "" -}}
-             *       {{- range $key, $value := .ArgoCDCommitStatus.Spec.ApplicationSelector.MatchLabels -}}
-             *       {{- $labels = printf "%s%s=%s," $labels $key $value -}}
-             *       {{- end -}}
-             *       {{ printf "%s/applications?labels=%s" $baseURL (urlQueryEscape $labels) }}
+             *     Available template variables depend on the parent resource that embeds URLConfig (ArgoCDCommitStatus or DependentsSuccessfulCommitStatus). See the corresponding gate documentation for the variable set and examples.
              */
             template?: string;
         };
@@ -1795,13 +2103,11 @@ export type components = {
              * @default
              */
             branch: string;
-            /** @description LastRequestTime is when the last HTTP request was made. */
-            lastRequestTime?: components["schemas"]["Time"];
             /**
-             * Format: int32
-             * @description LastResponseStatusCode is the HTTP status code from the last request.
+             * @description LastRequest captures metadata about the most recent HTTP request for this environment. Populated on the first request; values carry forward on reconciles that skip the request.
+             * @default {}
              */
-            lastResponseStatusCode?: number;
+            lastRequest?: components["schemas"]["WebRequestCommitStatusLastRequest"];
             /** @description LastSuccessfulSha is the last commit SHA that achieved success status for this environment. Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats. */
             lastSuccessfulSha?: string;
             /**
@@ -1817,6 +2123,20 @@ export type components = {
             successOutput?: components["schemas"]["JSON"];
             /** @description TriggerOutput is the map from spec.mode.trigger.when.output.expression (arbitrary JSON keys). */
             triggerOutput?: components["schemas"]["JSON"];
+        };
+        /** @description WebRequestCommitStatusLastRequest captures metadata about the most recent HTTP request made by the controller for this environment or PromotionStrategy context. It is populated the first time an HTTP request is sent and its values carry forward on every reconcile that skips the request (polling interval not elapsed, trigger expression false, or already-successful SHA fast path). All fields are empty until the first request is made. */
+        WebRequestCommitStatusLastRequest: {
+            /** @description Method is the resolved HTTP method (rendered from spec.httpRequest.methodTemplate or copied from spec.httpRequest.method). */
+            method?: string;
+            /**
+             * Format: int32
+             * @description ResponseStatusCode is the HTTP status code from the last request.
+             */
+            responseStatusCode?: number;
+            /** @description Time is when the last HTTP request was made. */
+            time?: components["schemas"]["Time"];
+            /** @description URL is the fully rendered HTTP request URL from spec.httpRequest.urlTemplate for the last HTTP request attempt (empty when no request has been made yet). It carries forward the previous value when a reconcile skips the HTTP request (polling interval, trigger false, or already-successful SHA fast path). */
+            url?: string;
         };
         /** @description WebRequestCommitStatusLastSuccessfulShaItem records the last successful SHA for one branch in promotionstrategy context status. */
         WebRequestCommitStatusLastSuccessfulShaItem: {
@@ -1843,13 +2163,11 @@ export type components = {
         };
         /** @description WebRequestCommitStatusPromotionStrategyContextStatus holds the observed state for context=promotionstrategy (at most one request per WebRequestCommitStatus). */
         WebRequestCommitStatusPromotionStrategyContextStatus: {
-            /** @description LastRequestTime is when the last HTTP request was made. */
-            lastRequestTime?: components["schemas"]["Time"];
             /**
-             * Format: int32
-             * @description LastResponseStatusCode is the HTTP status code from the last request.
+             * @description LastRequest captures metadata about the most recent HTTP request for this PromotionStrategy context. Populated on the first request; values carry forward on reconciles that skip the request.
+             * @default {}
              */
-            lastResponseStatusCode?: number;
+            lastRequest?: components["schemas"]["WebRequestCommitStatusLastRequest"];
             /** @description LastSuccessfulShas tracks the last SHA that achieved success for each branch. Used with reportOn "proposed" + polling to skip HTTP requests when all environments have already succeeded for their current SHAs. */
             lastSuccessfulShas?: components["schemas"]["WebRequestCommitStatusLastSuccessfulShaItem"][];
             /** @description PhasePerBranch holds the resolved phase for each applicable branch. Every applicable branch is always present after reconciliation. */
@@ -1873,6 +2191,8 @@ export type components = {
              *     Additional template variables (not in HTTPRequestSpec):
              *       - {{ index .TriggerVariables "key" }}: result of trigger.when.variables.expression this reconcile (nil if not configured)
              *       - {{ index .SuccessVariables "key" }}: result of success.when.variables.expression this reconcile (nil if not configured)
+             *
+             *     In polling mode with reportOn: proposed, a reconcile for a SHA that already succeeded skips the HTTP request and evaluates success.when.variables.expression with Response nil. Guard reads of Response with Response != nil and fall back to SuccessOutput, so .SuccessVariables keeps the values from the request. A fixed fallback value replaces them, and an expression that fails without a Response leaves .SuccessVariables unset.
              *
              *     Examples: "External approval for {{ .Branch }}", "{{ .Phase }} - waiting for external approval".
              *
@@ -1903,6 +2223,8 @@ export type components = {
              * @default {}
              */
             promotionStrategyRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+            /** @description PublishTo is copied to spec.publishTo on each CommitStatus this controller creates. - "scm": the CommitStatus controller posts them to the SCM provider The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM. Omitting the field uses the default. Promotion gates use the phase in every case. */
+            publishTo?: string[];
             /**
              * @description ReportOn specifies which commit SHA to report the CommitStatus on. - "proposed": Reports on the proposed hydrated commit SHA (default) - "active": Reports on the active hydrated commit SHA
              *
@@ -1954,6 +2276,7 @@ export type components = {
              *       - TriggerOutput (map[string]any): custom data from the previous when.output.expression evaluation
              *       - ResponseOutput (map[string]any): response data from the previous HTTP request (if any)
              *       - SuccessOutput (map[string]any): custom data from the previous success.when.output.expression evaluation
+             *       - NamespaceMetadata (object): labels and annotations of the WebRequestCommitStatus's namespace (NamespaceMetadata.Labels, NamespaceMetadata.Annotations)
              *       - Variables (map[string]any): when spec.variables is set, the map returned by variables.expression this reconcile; omitted otherwise
              *
              *     Note: PromotionStrategy.Status.Environments is an ordered array representing the promotion sequence. Use Branch + filter/find to look up environment-specific data:

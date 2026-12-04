@@ -68,6 +68,11 @@ type WebRequestCommitStatusSpec struct {
 	//   - {{ index .TriggerVariables "key" }}: result of trigger.when.variables.expression this reconcile (nil if not configured)
 	//   - {{ index .SuccessVariables "key" }}: result of success.when.variables.expression this reconcile (nil if not configured)
 	//
+	// In polling mode with reportOn: proposed, a reconcile for a SHA that already succeeded skips the HTTP request and
+	// evaluates success.when.variables.expression with Response nil. Guard reads of Response with Response != nil and
+	// fall back to SuccessOutput, so .SuccessVariables keeps the values from the request. A fixed fallback value replaces
+	// them, and an expression that fails without a Response leaves .SuccessVariables unset.
+	//
 	// Examples: "External approval for {{ .Branch }}", "{{ .Phase }} - waiting for external approval".
 	//
 	// If not specified, defaults to empty string.
@@ -83,6 +88,16 @@ type WebRequestCommitStatusSpec struct {
 	// If not specified, defaults to empty string (no URL shown).
 	// +optional
 	UrlTemplate string `json:"urlTemplate,omitempty"`
+
+	// PublishTo is copied to spec.publishTo on each CommitStatus this controller creates.
+	// - "scm": the CommitStatus controller posts them to the SCM provider
+	// The default is ["scm"]. An empty list keeps them in Kubernetes and does not post them to the SCM.
+	// Omitting the field uses the default. Promotion gates use the phase in every case.
+	// +optional
+	// +kubebuilder:default={scm}
+	// +listType=set
+	// +kubebuilder:validation:items:Enum=scm
+	PublishTo *[]CommitStatusPublishTo `json:"publishTo,omitempty"`
 
 	// ReportOn specifies which commit SHA to report the CommitStatus on.
 	// - "proposed": Reports on the proposed hydrated commit SHA (default)
@@ -192,7 +207,7 @@ type OutputSpec struct {
 //
 // Delivery semantics: the controller dedupes HTTP requests by comparing fresh state
 // against state it persisted in WebRequestCommitStatus.status on the PREVIOUS reconcile
-// (TriggerOutput, ResponseOutput, SuccessOutput, LastRequestTime, LastSuccessfulShas).
+// (TriggerOutput, ResponseOutput, SuccessOutput, LastRequest.Time, LastSuccessfulShas).
 // That state is written via Server-Side Apply at the END of a reconcile and read from
 // the controller's informer cache at the START of the next reconcile. Under cache-
 // propagation lag, controller restarts, or status-write retries, a reconcile may not
@@ -243,6 +258,7 @@ type WhenWithOutputSpec struct {
 	//   - TriggerOutput (map[string]any): custom data from the previous when.output.expression evaluation
 	//   - ResponseOutput (map[string]any): response data from the previous HTTP request (if any)
 	//   - SuccessOutput (map[string]any): custom data from the previous success.when.output.expression evaluation
+	//   - NamespaceMetadata (object): labels and annotations of the WebRequestCommitStatus's namespace (NamespaceMetadata.Labels, NamespaceMetadata.Annotations)
 	//   - Variables (map[string]any): when spec.variables is set, the map returned by variables.expression this reconcile; omitted otherwise
 	//
 	// Note: PromotionStrategy.Status.Environments is an ordered array representing the promotion sequence.
@@ -316,6 +332,7 @@ type ResponseOutputSpec struct {
 //   - {{ index .TriggerOutput "key" }}, {{ index .ResponseOutput "key" }}: (trigger mode only) from previous reconcile
 //   - {{ index .SuccessOutput "key" }}: custom data from the previous success.when.output.expression evaluation
 //   - {{ index .TriggerVariables "key" }}: (trigger mode only) result of trigger.when.variables.expression for this reconcile
+//   - {{ index .HTTPRequestVariables "key" }}: result of httpRequest.httpRequestVariables.expression for this reconcile (nil when not configured)
 //
 // Example: "https://api.example.com/validate/{{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha }}{{ end }}{{ end }}"
 //
@@ -357,6 +374,14 @@ type HTTPRequestSpec struct {
 	// Supports Go templates (see HTTPRequestSpec for available variables).
 	// +optional
 	BodyTemplate string `json:"bodyTemplate,omitempty"`
+
+	// HTTPRequestVariables optionally holds an expr expression that produces a free-form map of
+	// variables made available to URLTemplate, MethodTemplate, HeaderTemplates, and BodyTemplate
+	// as {{ index .HTTPRequestVariables "key" }}.
+	// Evaluated before the HTTP request (same timing as the templates above). Available in both
+	// polling and trigger modes. See HTTPRequestVariablesSpec for details.
+	// +optional
+	HTTPRequestVariables *HTTPRequestVariablesSpec `json:"httpRequestVariables,omitempty"`
 
 	// Timeout is the maximum time to wait for the HTTP request to complete.
 	// +optional
@@ -407,6 +432,26 @@ type HTTPRequestSpec struct {
 	//
 	// +optional
 	Authentication *HTTPAuthentication `json:"authentication,omitempty"`
+}
+
+// HTTPRequestVariablesSpec holds an expr expression that computes a free-form map of variables
+// made available to all httpRequest templates as .HTTPRequestVariables.
+//
+// The expression is evaluated before the HTTP request is made — the same timing as the templates
+// above — so it shares their variable set (see HTTPRequestSpec for the full list). It is available
+// in both polling and trigger modes, unlike TriggerVariables which require trigger mode.
+//
+// The expression must return a map/object. Every key is then accessible in templates via
+// {{ index .HTTPRequestVariables "key" }}.
+//
+// The built-in expr function urlValuesEncode(map) URL-encodes a map of query-parameter key/value
+// pairs and returns a percent-encoded key=value&… string suitable for appending to a URL.
+type HTTPRequestVariablesSpec struct {
+	// Expression is an expr expression that must return a map/object.
+	// The result is exposed to all httpRequest Go templates as .HTTPRequestVariables.
+	// Available variables match those documented on HTTPRequestSpec.
+	// +required
+	Expression string `json:"expression"`
 }
 
 // WebRequestCommitStatusStatus defines the observed state of WebRequestCommitStatus.
@@ -480,13 +525,10 @@ type WebRequestCommitStatusPromotionStrategyContextStatus struct {
 	// +optional
 	PhasePerBranch []WebRequestCommitStatusPhasePerBranchItem `json:"phasePerBranch,omitempty"`
 
-	// LastRequestTime is when the last HTTP request was made.
+	// LastRequest captures metadata about the most recent HTTP request for this PromotionStrategy context.
+	// Populated on the first request; values carry forward on reconciles that skip the request.
 	// +optional
-	LastRequestTime *metav1.Time `json:"lastRequestTime,omitempty"`
-
-	// LastResponseStatusCode is the HTTP status code from the last request.
-	// +optional
-	LastResponseStatusCode *int `json:"lastResponseStatusCode,omitempty"`
+	LastRequest WebRequestCommitStatusLastRequest `json:"lastRequest,omitempty"`
 
 	// TriggerOutput: same semantics as WebRequestCommitStatusEnvironmentStatus.TriggerOutput, one shared map for context=promotionstrategy.
 	// +optional
@@ -516,6 +558,32 @@ type WebRequestCommitStatusPromotionStrategyContextStatus struct {
 	// +listMapKey=branch
 	// +optional
 	LastSuccessfulShas []WebRequestCommitStatusLastSuccessfulShaItem `json:"lastSuccessfulShas,omitempty"`
+}
+
+// WebRequestCommitStatusLastRequest captures metadata about the most recent HTTP request made
+// by the controller for this environment or PromotionStrategy context.
+// It is populated the first time an HTTP request is sent and its values carry forward on every
+// reconcile that skips the request (polling interval not elapsed, trigger expression false, or
+// already-successful SHA fast path). All fields are empty until the first request is made.
+type WebRequestCommitStatusLastRequest struct {
+	// Method is the resolved HTTP method (rendered from spec.httpRequest.methodTemplate or copied from spec.httpRequest.method).
+	// +optional
+	Method string `json:"method,omitempty"`
+
+	// URL is the fully rendered HTTP request URL from spec.httpRequest.urlTemplate
+	// for the last HTTP request attempt (empty when no request has been made yet).
+	// It carries forward the previous value when a reconcile skips the HTTP request
+	// (polling interval, trigger false, or already-successful SHA fast path).
+	// +optional
+	URL string `json:"url,omitempty"`
+
+	// Time is when the last HTTP request was made.
+	// +optional
+	Time *metav1.Time `json:"time,omitempty"`
+
+	// ResponseStatusCode is the HTTP status code from the last request.
+	// +optional
+	ResponseStatusCode *int `json:"responseStatusCode,omitempty"`
 }
 
 // WebRequestCommitStatusEnvironmentStatus defines the observed status for a specific environment.
@@ -550,13 +618,10 @@ type WebRequestCommitStatusEnvironmentStatus struct {
 	// +required
 	Phase CommitStatusPhase `json:"phase"`
 
-	// LastRequestTime is when the last HTTP request was made.
+	// LastRequest captures metadata about the most recent HTTP request for this environment.
+	// Populated on the first request; values carry forward on reconciles that skip the request.
 	// +optional
-	LastRequestTime *metav1.Time `json:"lastRequestTime,omitempty"`
-
-	// LastResponseStatusCode is the HTTP status code from the last request.
-	// +optional
-	LastResponseStatusCode *int `json:"lastResponseStatusCode,omitempty"`
+	LastRequest WebRequestCommitStatusLastRequest `json:"lastRequest,omitempty"`
 
 	// TriggerOutput is the map from spec.mode.trigger.when.output.expression (arbitrary JSON keys).
 	// +optional

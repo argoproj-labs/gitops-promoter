@@ -61,6 +61,11 @@ func (in AzureDevOpsRepo) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AzureWorkloadIdentity) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.AzureWorkloadIdentity"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in BasicAuth) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.BasicAuth"
 }
@@ -78,6 +83,16 @@ func (in BitbucketCloud) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in BitbucketCloudRepo) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.BitbucketCloudRepo"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in BitbucketDataCenter) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.BitbucketDataCenter"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in BitbucketDataCenterRepo) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.BitbucketDataCenterRepo"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -101,6 +116,31 @@ func (in ChangeTransferPolicyConfiguration) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ChangeTransferPolicyHistory) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicyHistory"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ChangeTransferPolicyHistoryConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicyHistoryConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ChangeTransferPolicyHistoryList) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicyHistoryList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ChangeTransferPolicyHistorySpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicyHistorySpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ChangeTransferPolicyHistoryStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicyHistoryStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ChangeTransferPolicyList) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicyList"
 }
@@ -116,13 +156,28 @@ func (in ChangeTransferPolicyStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClusterAzureDevOps) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ClusterAzureDevOps"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ClusterScmProvider) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ClusterScmProvider"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClusterScmProviderConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ClusterScmProviderConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ClusterScmProviderList) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ClusterScmProviderList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClusterScmProviderSpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ClusterScmProviderSpec"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -206,6 +261,46 @@ func (in CronWindow) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentEnvironment) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentEnvironment"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentsSuccessfulCommitStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentsSuccessfulCommitStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentsSuccessfulCommitStatusConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentsSuccessfulCommitStatusConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentsSuccessfulCommitStatusEnvironmentStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentsSuccessfulCommitStatusEnvironmentStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentsSuccessfulCommitStatusList) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentsSuccessfulCommitStatusList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentsSuccessfulCommitStatusSpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentsSuccessfulCommitStatusSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentsSuccessfulCommitStatusStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentsSuccessfulCommitStatusStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DependentsSuccessfulCommitStatusUpstreamStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.DependentsSuccessfulCommitStatusUpstreamStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Environment) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.Environment"
 }
@@ -243,6 +338,11 @@ func (in Forgejo) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ForgejoRepo) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ForgejoRepo"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in GateEnvironmentCommitStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.GateEnvironmentCommitStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -336,6 +436,11 @@ func (in HTTPRequestSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HTTPRequestVariablesSpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.HTTPRequestVariablesSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HealthyDryShas) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.HealthyDryShas"
 }
@@ -351,6 +456,16 @@ func (in HydratorMetadata) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MetricsConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.MetricsConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MetricsLabelsConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.MetricsLabelsConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ModeSpec) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ModeSpec"
 }
@@ -363,6 +478,11 @@ func (in OAuth2Auth) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ObjectReference) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ObjectReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in OrderCommitStatusRef) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.OrderCommitStatusRef"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -456,23 +576,28 @@ func (in ResponseOutputSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in RevertCommit) OpenAPIModelName() string {
-	return "io.argoproj.promoter.v1alpha1.RevertCommit"
+func (in RestoreActiveCommit) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.RestoreActiveCommit"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in RevertCommitList) OpenAPIModelName() string {
-	return "io.argoproj.promoter.v1alpha1.RevertCommitList"
+func (in RestoreActiveCommitConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.RestoreActiveCommitConfiguration"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in RevertCommitSpec) OpenAPIModelName() string {
-	return "io.argoproj.promoter.v1alpha1.RevertCommitSpec"
+func (in RestoreActiveCommitList) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.RestoreActiveCommitList"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in RevertCommitStatus) OpenAPIModelName() string {
-	return "io.argoproj.promoter.v1alpha1.RevertCommitStatus"
+func (in RestoreActiveCommitSpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.RestoreActiveCommitSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in RestoreActiveCommitStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.RestoreActiveCommitStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -543,6 +668,11 @@ func (in ScmProviderObjectReference) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ScmProviderSpec) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ScmProviderSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ScmProviderSpecCommon) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ScmProviderSpecCommon"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -618,6 +748,11 @@ func (in WebRequestCommitStatusConfiguration) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in WebRequestCommitStatusEnvironmentStatus) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.WebRequestCommitStatusEnvironmentStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in WebRequestCommitStatusLastRequest) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.WebRequestCommitStatusLastRequest"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

@@ -1,19 +1,64 @@
 import React, { useEffect, useState } from 'react';
 import Select, { SingleValue } from 'react-select';
-import Card from '@components-lib/components/Card';
-import HistoryView from '@components-lib/components/HistoryView/HistoryView';
-import type { CellSelection } from '@components-lib/components/HistoryView/HistoryView';
+import PromotionExplorer from '@components-lib/components/PromotionExplorer/PromotionExplorer';
+import type { CellSelection } from '@components-lib/components/PromotionExplorer/PromotionExplorer';
+import {
+  formatEnvSelection,
+  parseEnvSelection,
+} from '@components-lib/components/PromotionExplorer/helpers';
 import { PromotionStrategy } from '@shared/types/promotion';
+import type { PromotionStrategyDetails, ScmProviderSpec } from '@shared/types/view';
+import { mergeCommitStatusManagers } from '@shared/utils/PSData';
+import { environmentsFromBundle } from '@shared/utils/environments';
+import type { CommitStatusManagerBundle } from '@shared/utils/PSData';
 import { AppViewComponentProps } from '@shared/types/extension';
-import { sortStrategyCommitStatuses } from '@shared/utils/util';
+import { scmProviderSpecFromBundle, sortStrategyCommitStatuses } from '@shared/utils/util';
 import './StrategyDropdown.scss';
 
-type ViewMode = 'card' | 'history';
-
-const GROUP = 'promoter.argoproj.io';
-const KIND = 'PromotionStrategy';
+const GROUP = 'view.promoter.argoproj.io';
+const KIND = 'PromotionStrategyDetails';
 const PARAM = 'promotionstrategy';
 const STORAGE_PREFIX = 'gitops-promoter:lastStrategy:';
+
+interface StrategyItem {
+  promotionStrategy: PromotionStrategy;
+  scmProvider?: ScmProviderSpec;
+}
+
+function managersFromBundle(bundle: PromotionStrategyDetails): CommitStatusManagerBundle {
+  return {
+    timedCommitStatuses: bundle.timedCommitStatuses,
+    gitCommitStatuses: bundle.gitCommitStatuses,
+    scheduledCommitStatuses: bundle.scheduledCommitStatuses,
+    argoCDCommitStatuses: bundle.argoCDCommitStatuses,
+    webRequestCommitStatuses: bundle.webRequestCommitStatuses,
+    dependentsSuccessfulCommitStatuses: bundle.dependentsSuccessfulCommitStatuses,
+  };
+}
+
+function bundleToItem(bundle: PromotionStrategyDetails): StrategyItem {
+  const ps = bundle.promotionStrategy;
+  const environments = environmentsFromBundle(
+    ps.spec,
+    bundle.changeTransferPolicies ?? [],
+    bundle.changeTransferPolicyHistories ?? [],
+    bundle.restoreActiveCommits ?? [],
+  );
+  const promotionStrategy = {
+    ...ps,
+    metadata: {
+      ...ps.metadata,
+      name: bundle.metadata.name,
+      namespace: bundle.metadata.namespace,
+    },
+    status: { ...ps.status, environments },
+  } as PromotionStrategy;
+  sortStrategyCommitStatuses(promotionStrategy);
+  return {
+    promotionStrategy: mergeCommitStatusManagers(promotionStrategy, managersFromBundle(bundle)),
+    scmProvider: scmProviderSpecFromBundle(bundle),
+  };
+}
 
 interface SelectOption {
   value: string;
@@ -37,6 +82,7 @@ const setParam = (name: string) => {
 
 const COMMIT_PARAM = 'psCommit';
 const ENV_PARAM = 'psEnv';
+const NODE_PARAM = 'psNode';
 
 const getSelectionFromUrl = (): CellSelection | null => {
   const params = new URLSearchParams(window.location.search);
@@ -53,6 +99,20 @@ const setSelectionInUrl = (selection: CellSelection | null) => {
   } else {
     url.searchParams.delete(COMMIT_PARAM);
     url.searchParams.delete(ENV_PARAM);
+  }
+  window.history.replaceState(null, '', url.toString());
+};
+
+const getSelectedEnvsFromUrl = (): string[] =>
+  parseEnvSelection(new URLSearchParams(window.location.search).get(NODE_PARAM));
+
+const setSelectedEnvsInUrl = (branches: string[]) => {
+  const url = new URL(window.location.href);
+  const value = formatEnvSelection(branches);
+  if (value) {
+    url.searchParams.set(NODE_PARAM, value);
+  } else {
+    url.searchParams.delete(NODE_PARAM);
   }
   window.history.replaceState(null, '', url.toString());
 };
@@ -84,12 +144,11 @@ const setStored = (appNamespace: string, appName: string, name: string) => {
 const strategyKey = (s: PromotionStrategy) => `${s.metadata.namespace}/${s.metadata.name}`;
 
 const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
-  const [strategies, setStrategies] = useState<PromotionStrategy[]>([]);
+  const [strategies, setStrategies] = useState<StrategyItem[]>([]);
   const [selectedKey, setSelectedKey] = useState<string>(
     () => getParam() || getStored(application.metadata.namespace, application.metadata.name),
   );
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [view, setView] = useState<ViewMode>(() => (getSelectionFromUrl() ? 'history' : 'card'));
 
   useEffect(() => {
     const appName = application.metadata.name;
@@ -100,7 +159,10 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
     );
 
     if (strategyNodes.length === 0) {
-      setFetchError('No PromotionStrategy resources found');
+      setFetchError(
+        `No ${KIND} resources found. Make sure this Application manages a PromotionStrategy ` +
+          `and the GitOps Promoter apiserver (${GROUP}) is installed.`,
+      );
       setStrategies([]);
       setSelectedKey('');
       setParam('');
@@ -134,12 +196,12 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
           throw new Error(messageParts.join(' - '));
         }
         const data: { manifest: string } = await response.json();
-        return sortStrategyCommitStatuses(JSON.parse(data.manifest) as PromotionStrategy);
+        return bundleToItem(JSON.parse(data.manifest) as PromotionStrategyDetails);
       }),
     )
       .then((parsed) => {
         setStrategies(parsed);
-        const keys = parsed.map(strategyKey);
+        const keys = parsed.map((item) => strategyKey(item.promotionStrategy));
         const fromUrl = getParam();
         const fromStored = getStored(appNamespace, appName);
         const initial =
@@ -167,20 +229,22 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
     return <div>Loading...</div>;
   }
 
-  const selected = strategies.find((s) => strategyKey(s) === selectedKey);
+  const selected = strategies.find((s) => strategyKey(s.promotionStrategy) === selectedKey);
 
   const hasDuplicateNames =
-    new Set(strategies.map((s) => s.metadata.name)).size < strategies.length;
+    new Set(strategies.map((s) => s.promotionStrategy.metadata.name)).size < strategies.length;
 
   const options: SelectOption[] = strategies.map((s) => ({
-    value: strategyKey(s),
-    label: hasDuplicateNames ? `${s.metadata.name} (${s.metadata.namespace})` : s.metadata.name,
+    value: strategyKey(s.promotionStrategy),
+    label: hasDuplicateNames
+      ? `${s.promotionStrategy.metadata.name} (${s.promotionStrategy.metadata.namespace})`
+      : s.promotionStrategy.metadata.name,
   }));
 
   return (
     <div className="extension-container">
-      <div className="gp-controls">
-        {strategies.length > 1 && (
+      {strategies.length > 1 && (
+        <div className="gp-controls">
           <div className="strategy-dropdown-wrapper">
             <Select<SelectOption>
               classNamePrefix="strategy-dropdown"
@@ -193,41 +257,24 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
                 const key = option ? option.value : '';
                 setSelectedKey(key);
                 setParam(key);
+                setSelectionInUrl(null);
+                setSelectedEnvsInUrl([]);
                 setStored(application.metadata.namespace, application.metadata.name, key);
               }}
             />
           </div>
-        )}
-        {selected && (
-          <div className="gp-view-toggle" role="tablist" aria-label="View">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === 'card'}
-              className={`gp-view-toggle__btn ${view === 'card' ? 'gp-view-toggle__btn--active' : ''}`}
-              onClick={() => setView('card')}
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === 'history'}
-              className={`gp-view-toggle__btn ${view === 'history' ? 'gp-view-toggle__btn--active' : ''}`}
-              onClick={() => setView('history')}
-            >
-              History
-            </button>
-          </div>
-        )}
-      </div>
-      {selected && view === 'card' && <Card environments={selected.status?.environments || []} />}
-      {selected && view === 'history' && (
-        <div className="gp-history-wrapper">
-          <HistoryView
-            strategy={selected}
+        </div>
+      )}
+      {selected && (
+        <div className="gp-explorer-wrapper">
+          <PromotionExplorer
+            key={selectedKey}
+            strategy={selected.promotionStrategy}
+            scmProvider={selected.scmProvider}
             initialSelection={getSelectionFromUrl()}
             onSelectionChange={setSelectionInUrl}
+            initialSelectedEnvs={getSelectedEnvsFromUrl()}
+            onSelectedEnvsChange={setSelectedEnvsInUrl}
           />
         </div>
       )}

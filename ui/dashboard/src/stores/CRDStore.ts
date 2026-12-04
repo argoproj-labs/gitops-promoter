@@ -1,44 +1,33 @@
 import { create } from 'zustand';
-import { enrichFromCRD } from '@shared/utils/PSData';
-import { sortStrategyCommitStatuses } from '@shared/utils/util';
-import type { PromotionStrategy } from '@shared/utils/PSData';
-import type { Environment } from '@shared/types/promotion';
-import type { ChangeTransferPolicy, PromotionStrategyDetails } from '@shared/types/view';
+import { enrichFromCRD, mergeCommitStatusManagers } from '@shared/utils/PSData';
+import { environmentsFromBundle } from '@shared/utils/environments';
+import { scmProviderSpecFromBundle, sortStrategyCommitStatuses } from '@shared/utils/util';
+import type { PromotionStrategy, CommitStatusManagerBundle } from '@shared/utils/PSData';
+import type { PromotionStrategyDetails, ScmProviderSpec } from '@shared/types/view';
 
 interface CRDItem extends PromotionStrategy {
   enriched?: unknown;
 }
 
-// Reconstruct the per-environment status the UI renders. The bundle no longer carries
-// the PromotionStrategy status (it was a duplicate aggregation); instead we build the
-// environment list from the embedded ChangeTransferPolicies, one per environment keyed
-// by spec.activeBranch, in the order declared by the PromotionStrategy spec.
-function environmentsFromCTPs(
-  spec: PromotionStrategy['spec'],
-  ctps: ChangeTransferPolicy[],
-): Environment[] {
-  const byBranch = new Map<string, ChangeTransferPolicy>();
-  for (const ctp of ctps) {
-    const branch = ctp.spec?.activeBranch;
-    if (branch) byBranch.set(branch, ctp);
-  }
-
-  return spec.environments.map((env) => {
-    const status = byBranch.get(env.branch)?.status ?? {};
-    return {
-      branch: env.branch,
-      active: status.active ?? { dry: {}, hydrated: {} },
-      proposed: status.proposed ?? { dry: {}, hydrated: {} },
-      pullRequest: status.pullRequest,
-      history: status.history,
-      lastHealthyDryShas: [],
-    };
-  });
+function managersFromBundle(bundle: PromotionStrategyDetails): CommitStatusManagerBundle {
+  return {
+    timedCommitStatuses: bundle.timedCommitStatuses,
+    gitCommitStatuses: bundle.gitCommitStatuses,
+    scheduledCommitStatuses: bundle.scheduledCommitStatuses,
+    argoCDCommitStatuses: bundle.argoCDCommitStatuses,
+    webRequestCommitStatuses: bundle.webRequestCommitStatuses,
+    dependentsSuccessfulCommitStatuses: bundle.dependentsSuccessfulCommitStatuses,
+  };
 }
 
 function bundleToItem<T extends CRDItem>(bundle: PromotionStrategyDetails): T {
   const ps = bundle.promotionStrategy;
-  const environments = environmentsFromCTPs(ps.spec, bundle.changeTransferPolicies ?? []);
+  const environments = environmentsFromBundle(
+    ps.spec,
+    bundle.changeTransferPolicies ?? [],
+    bundle.changeTransferPolicyHistories ?? [],
+    bundle.restoreActiveCommits ?? [],
+  );
   const psWithEnvironments = {
     ...ps,
     metadata: {
@@ -49,10 +38,15 @@ function bundleToItem<T extends CRDItem>(bundle: PromotionStrategyDetails): T {
     status: { ...ps.status, environments },
   } as PromotionStrategy;
   sortStrategyCommitStatuses(psWithEnvironments);
+  const merged = mergeCommitStatusManagers(psWithEnvironments, managersFromBundle(bundle));
   return {
-    ...psWithEnvironments,
-    enriched: enrichFromCRD(psWithEnvironments),
+    ...merged,
+    enriched: enrichFromCRD(merged),
   } as T;
+}
+
+function itemKey(item: { metadata: { namespace?: string; name?: string } }): string {
+  return `${item.metadata.namespace}/${item.metadata.name}`;
 }
 
 export function createCRDStore<T extends CRDItem>(kind: string, eventName: string) {
@@ -60,6 +54,9 @@ export function createCRDStore<T extends CRDItem>(kind: string, eventName: strin
 
   return create<{
     items: T[];
+    // The SCM provider spec of each item's bundle, keyed by namespace/name. Kept off the items so
+    // they stay the PromotionStrategy the manifest view shows.
+    scmProviders: Record<string, ScmProviderSpec | undefined>;
     loading: boolean;
     error: string | null;
     connectionStatus?: 'connecting' | 'open' | 'error';
@@ -69,6 +66,7 @@ export function createCRDStore<T extends CRDItem>(kind: string, eventName: strin
     reset: () => void;
   }>((set) => ({
     items: [],
+    scmProviders: {},
     loading: false,
     error: null,
     connectionStatus: 'connecting',
@@ -82,7 +80,14 @@ export function createCRDStore<T extends CRDItem>(kind: string, eventName: strin
         if (!res.ok) throw new Error(`Error: ${res.status}`);
         const data = (await res.json()) as PromotionStrategyDetails[] | null;
 
-        set({ items: (data ?? []).map((b) => bundleToItem<T>(b)), loading: false });
+        const bundles = data ?? [];
+        set({
+          items: bundles.map((b) => bundleToItem<T>(b)),
+          scmProviders: Object.fromEntries(
+            bundles.map((b) => [itemKey(b), scmProviderSpecFromBundle(b)]),
+          ),
+          loading: false,
+        });
       } catch (err: unknown) {
         const errorMessage = err instanceof Error ? err.message : 'Unknown error';
         set({ error: errorMessage, loading: false });
@@ -111,7 +116,13 @@ export function createCRDStore<T extends CRDItem>(kind: string, eventName: strin
             } else {
               newItems = [...state.items, updated];
             }
-            return { items: newItems };
+            return {
+              items: newItems,
+              scmProviders: {
+                ...state.scmProviders,
+                [itemKey(bundle)]: scmProviderSpecFromBundle(bundle),
+              },
+            };
           });
         } catch {
           set({ error: 'Failed to parse real-time update' });
@@ -126,6 +137,6 @@ export function createCRDStore<T extends CRDItem>(kind: string, eventName: strin
       }
     },
 
-    reset: () => set({ items: [] }),
+    reset: () => set({ items: [], scmProviders: {} }),
   }));
 }

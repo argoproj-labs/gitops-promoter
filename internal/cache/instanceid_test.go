@@ -6,10 +6,13 @@ import (
 	promotercache "github.com/argoproj-labs/gitops-promoter/internal/cache"
 	"github.com/argoproj-labs/gitops-promoter/internal/kinds"
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
+	"github.com/argoproj-labs/gitops-promoter/internal/types/argocd"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 )
 
@@ -22,10 +25,21 @@ func TestCache(t *testing.T) {
 
 const testControllerNamespace = "gitops-promoter"
 
+var _ = Describe("ClientOptions", func() {
+	It("caches unstructured Gets so out-of-tree orderCommitStatusRef gates are instance-id filtered", func() {
+		opts := promotercache.ClientOptions()
+		Expect(opts.Cache).NotTo(BeNil())
+		Expect(opts.Cache.Unstructured).To(BeTrue())
+		Expect(opts.Cache.EnableReadYourWritesConsistency).NotTo(BeNil())
+		Expect(*opts.Cache.EnableReadYourWritesConsistency).To(BeTrue())
+	})
+})
+
 var _ = Describe("OptionsForInstanceID", func() {
 	It("scopes all partitioned types to resources without instance-id when nil", func() {
 		opts := promotercache.OptionsForInstanceID(nil, testControllerNamespace)
-		Expect(opts.ByObject).To(HaveLen(len(promotercache.PartitionedObjects()) + 1))
+		Expect(opts.ByObject).To(HaveLen(len(promotercache.PartitionedObjects()) + len(promotercache.UnpartitionedObjects()) + 1))
+		Expect(opts.DefaultLabelSelector.String()).To(Equal("!promoter.argoproj.io/instance-id"))
 		for _, obj := range promotercache.PartitionedObjects() {
 			byObj, ok := opts.ByObject[obj]
 			Expect(ok).To(BeTrue(), "missing ByObject for %T", obj)
@@ -36,7 +50,8 @@ var _ = Describe("OptionsForInstanceID", func() {
 	It("scopes all partitioned types to matching instance-id when set", func() {
 		instanceID := "wave-0"
 		opts := promotercache.OptionsForInstanceID(&instanceID, testControllerNamespace)
-		Expect(opts.ByObject).To(HaveLen(len(promotercache.PartitionedObjects()) + 1))
+		Expect(opts.ByObject).To(HaveLen(len(promotercache.PartitionedObjects()) + len(promotercache.UnpartitionedObjects()) + 1))
+		Expect(opts.DefaultLabelSelector.String()).To(Equal("promoter.argoproj.io/instance-id=wave-0"))
 		for _, obj := range promotercache.PartitionedObjects() {
 			byObj, ok := opts.ByObject[obj]
 			Expect(ok).To(BeTrue(), "missing ByObject for %T", obj)
@@ -72,8 +87,49 @@ var _ = Describe("OptionsForInstanceID", func() {
 		Expect(ok).To(BeTrue())
 		Expect(byObj.Namespaces).To(HaveLen(1))
 		Expect(byObj.Namespaces).To(HaveKey(testControllerNamespace))
-		Expect(byObj.Label).To(BeNil())
+		Expect(byObj.Label.String()).To(Equal(labels.Everything().String()))
 		Expect(byObj.Field.String()).To(Equal("metadata.name=" + settings.ControllerConfigurationName))
+	})
+
+	It("keeps unlabeled types unfiltered so DefaultLabelSelector does not hide them", func() {
+		opts := promotercache.OptionsForInstanceID(nil, testControllerNamespace)
+		for _, obj := range promotercache.UnpartitionedObjects() {
+			byObj, ok := opts.ByObject[obj]
+			Expect(ok).To(BeTrue(), "missing ByObject opt-out for %T", obj)
+			Expect(byObj.Label.String()).To(Equal(labels.Everything().String()), "%T must not be instance-id filtered", obj)
+		}
+	})
+
+	It("omits Argo CD Application so host CRD discovery cannot leak onto provider ClusterOptions", func() {
+		opts := promotercache.OptionsForInstanceID(nil, testControllerNamespace)
+		Expect(opts.ByObject).NotTo(HaveKey(promotercache.UnpartitionedApplicationObject()))
+		Expect(opts.ByObject).To(HaveKey(promotercache.PartitionedSecretObject()))
+	})
+})
+
+var _ = Describe("ProviderClusterCacheOptions", func() {
+	It("disables deep copy for Argo CD Application Get/List on provider clusters", func() {
+		opts := promotercache.ProviderClusterCacheOptions()
+		Expect(opts.ByObject).To(HaveLen(1))
+		byObj, ok := opts.ByObject[promotercache.UnpartitionedApplicationObject()]
+		Expect(ok).To(BeTrue())
+		Expect(byObj.UnsafeDisableDeepCopy).NotTo(BeNil())
+		Expect(*byObj.UnsafeDisableDeepCopy).To(BeTrue())
+		Expect(byObj.Label).To(BeNil(), "provider Application must stay unfiltered (no DefaultLabelSelector)")
+	})
+
+	It("strips managedFields from provider Applications", func() {
+		opts := promotercache.ProviderClusterCacheOptions()
+		byObj := opts.ByObject[promotercache.UnpartitionedApplicationObject()]
+		Expect(byObj.Transform).NotTo(BeNil())
+
+		app := &argocd.Application{}
+		app.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "argocd-application-controller"}}
+		out, err := byObj.Transform(app)
+		Expect(err).NotTo(HaveOccurred())
+		stripped, ok := out.(*argocd.Application)
+		Expect(ok).To(BeTrue())
+		Expect(stripped.ManagedFields).To(BeEmpty())
 	})
 })
 

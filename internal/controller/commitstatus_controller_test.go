@@ -26,8 +26,11 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
+	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 )
 
@@ -47,10 +50,8 @@ var _ = Describe("CommitStatus Controller", func() {
 
 		It("should reject a CommitStatus with an empty sha", func() {
 			invalidCommitStatus := &promoterv1alpha1.CommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "invalid-commit-status",
-					Namespace: "default",
-				},
+				Name:      "invalid-commit-status",
+				Namespace: "default",
 				Spec: promoterv1alpha1.CommitStatusSpec{
 					Phase: promoterv1alpha1.CommitPhasePending,
 					RepositoryReference: promoterv1alpha1.ObjectReference{
@@ -68,10 +69,8 @@ var _ = Describe("CommitStatus Controller", func() {
 
 		It("should reject a CommitStatus with a sha that is too long", func() {
 			invalidCommitStatus := &promoterv1alpha1.CommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "invalid-commit-status-long",
-					Namespace: "default",
-				},
+				Name:      "invalid-commit-status-long",
+				Namespace: "default",
 				Spec: promoterv1alpha1.CommitStatusSpec{
 					Phase: promoterv1alpha1.CommitPhasePending,
 					RepositoryReference: promoterv1alpha1.ObjectReference{
@@ -89,10 +88,8 @@ var _ = Describe("CommitStatus Controller", func() {
 
 		It("should reject a CommitStatus with a sha that contains invalid characters", func() {
 			invalidCommitStatus := &promoterv1alpha1.CommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "invalid-commit-status-chars",
-					Namespace: "default",
-				},
+				Name:      "invalid-commit-status-chars",
+				Namespace: "default",
 				Spec: promoterv1alpha1.CommitStatusSpec{
 					Phase: promoterv1alpha1.CommitPhasePending,
 					RepositoryReference: promoterv1alpha1.ObjectReference{
@@ -110,10 +107,8 @@ var _ = Describe("CommitStatus Controller", func() {
 
 		It("should accept a CommitStatus with a valid sha", func() {
 			validCommitStatus := &promoterv1alpha1.CommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "valid-commit-status",
-					Namespace: "default",
-				},
+				Name:      "valid-commit-status",
+				Namespace: "default",
 				Spec: promoterv1alpha1.CommitStatusSpec{
 					Phase: promoterv1alpha1.CommitPhasePending,
 					RepositoryReference: promoterv1alpha1.ObjectReference{
@@ -149,50 +144,35 @@ var _ = Describe("CommitStatus Controller", func() {
 		BeforeEach(func() {
 			By("creating the custom resource for the Kind CommitStatus")
 
+			repo := scmTarget.newRepo(ctx, typeNamespacedName.Name)
+
 			scmSecret = &v1.Secret{
-				TypeMeta: metav1.TypeMeta{},
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      typeNamespacedName.Name,
-					Namespace: typeNamespacedName.Namespace,
-				},
-				Data: nil,
+				TypeMeta:  metav1.TypeMeta{},
+				Name:      typeNamespacedName.Name,
+				Namespace: typeNamespacedName.Namespace,
+				Data:      scmTarget.secretData(repo),
 			}
 
 			scmProvider = &promoterv1alpha1.ScmProvider{
-				TypeMeta: metav1.TypeMeta{},
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      typeNamespacedName.Name,
-					Namespace: typeNamespacedName.Namespace,
-				},
-				Spec: promoterv1alpha1.ScmProviderSpec{
-					SecretRef: &v1.LocalObjectReference{Name: resourceName},
-					Fake:      &promoterv1alpha1.Fake{},
-				},
-				Status: promoterv1alpha1.ScmProviderStatus{},
+				TypeMeta:  metav1.TypeMeta{},
+				Name:      typeNamespacedName.Name,
+				Namespace: typeNamespacedName.Namespace,
+				Spec:      scmTarget.scmProviderSpec(repo, resourceName),
+				Status:    promoterv1alpha1.ScmProviderStatus{},
 			}
 
 			gitRepo = &promoterv1alpha1.GitRepository{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      typeNamespacedName.Name,
-					Namespace: typeNamespacedName.Namespace,
-				},
-				Spec: promoterv1alpha1.GitRepositorySpec{
-					Fake: &promoterv1alpha1.FakeRepo{
-						Owner: typeNamespacedName.Name,
-						Name:  typeNamespacedName.Name,
-					},
-					ScmProviderRef: promoterv1alpha1.ScmProviderObjectReference{
-						Kind: promoterv1alpha1.ScmProviderKind,
-						Name: typeNamespacedName.Name,
-					},
-				},
+				Name:      typeNamespacedName.Name,
+				Namespace: typeNamespacedName.Namespace,
+				Spec: scmTarget.gitRepositorySpec(repo, promoterv1alpha1.ScmProviderObjectReference{
+					Kind: promoterv1alpha1.ScmProviderKind,
+					Name: typeNamespacedName.Name,
+				}),
 			}
 
 			commitStatus = &promoterv1alpha1.CommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      typeNamespacedName.Name,
-					Namespace: typeNamespacedName.Namespace,
-				},
+				Name:      typeNamespacedName.Name,
+				Namespace: typeNamespacedName.Namespace,
 				Spec: promoterv1alpha1.CommitStatusSpec{
 					Phase: promoterv1alpha1.CommitPhasePending,
 					RepositoryReference: promoterv1alpha1.ObjectReference{
@@ -222,6 +202,79 @@ var _ = Describe("CommitStatus Controller", func() {
 
 			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
 			// Example: If you expect a certain status condition after reconciliation, verify it here.
+		})
+	})
+
+	Context("When publishTo is not set", func() {
+		It("should default to scm", func() {
+			ctx := context.Background()
+			cs := &promoterv1alpha1.CommitStatus{
+				Name:      "default-publishto-commit-status",
+				Namespace: "default",
+				Spec: promoterv1alpha1.CommitStatusSpec{
+					Phase:               promoterv1alpha1.CommitPhasePending,
+					RepositoryReference: promoterv1alpha1.ObjectReference{Name: "does-not-exist"},
+					Sha:                 "abcdef1234567890abcdef1234567890abcdef12",
+					Name:                "test-commit-status",
+					Description:         "Test commit status",
+				},
+			}
+			Expect(k8sClient.Create(ctx, cs)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, cs) })
+
+			// The CRD default fills spec.publishTo on create.
+			Expect(cs.Spec.PublishTo).To(HaveValue(Equal([]promoterv1alpha1.CommitStatusPublishTo{promoterv1alpha1.CommitStatusPublishToSCM})))
+		})
+	})
+
+	Context("When publishTo is empty", func() {
+		It("should record status without needing an SCM provider", func() {
+			ctx := context.Background()
+			// The GitRepository does not exist. A reconcile that called the SCM provider would fail.
+			cs := &promoterv1alpha1.CommitStatus{
+				Name:      "skip-scm-commit-status",
+				Namespace: "default",
+				Spec: promoterv1alpha1.CommitStatusSpec{
+					Phase:               promoterv1alpha1.CommitPhaseSuccess,
+					RepositoryReference: promoterv1alpha1.ObjectReference{Name: "does-not-exist"},
+					Sha:                 "abcdef1234567890abcdef1234567890abcdef12",
+					Name:                "test-commit-status",
+					Description:         "Test commit status",
+					PublishTo:           &[]promoterv1alpha1.CommitStatusPublishTo{},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cs)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, cs) })
+
+			Eventually(func(g Gomega) {
+				got := &promoterv1alpha1.CommitStatus{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "skip-scm-commit-status"}, got)).To(Succeed())
+				g.Expect(got.Spec.PublishTo).To(HaveValue(BeEmpty()))
+				g.Expect(got.Status.Sha).To(Equal(got.Spec.Sha))
+				g.Expect(got.Status.Phase).To(Equal(promoterv1alpha1.CommitPhaseSuccess))
+				g.Expect(got.Status.Id).To(BeEmpty())
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+	})
+
+	Context("When publishTo is invalid", func() {
+		It("should reject an unknown destination", func() {
+			ctx := context.Background()
+			cs := &promoterv1alpha1.CommitStatus{
+				Name:      "invalid-publishto-commit-status",
+				Namespace: "default",
+				Spec: promoterv1alpha1.CommitStatusSpec{
+					Phase:               promoterv1alpha1.CommitPhasePending,
+					RepositoryReference: promoterv1alpha1.ObjectReference{Name: "does-not-exist"},
+					Sha:                 "abcdef1234567890abcdef1234567890abcdef12",
+					Name:                "test-commit-status",
+					Description:         "Test commit status",
+					PublishTo:           &[]promoterv1alpha1.CommitStatusPublishTo{"promoter"},
+				},
+			}
+			err := k8sClient.Create(ctx, cs)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.publishTo"))
 		})
 	})
 
@@ -374,48 +427,32 @@ var _ = Describe("CommitStatus Controller", func() {
 // Note: URL is set to empty by default and can be customized in tests
 func commitStatusResources(name string) (*v1.Secret, *promoterv1alpha1.ScmProvider, *promoterv1alpha1.GitRepository, *promoterv1alpha1.CommitStatus) {
 	name = name + "-" + utils.KubeSafeUniqueName(randomString(15))
+	repo := scmTarget.newRepo(ctx, name)
 
 	scmSecret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-		},
-		Data: nil,
+		Name:      name,
+		Namespace: "default",
+		Data:      scmTarget.secretData(repo),
 	}
 
 	scmProvider := &promoterv1alpha1.ScmProvider{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-		},
-		Spec: promoterv1alpha1.ScmProviderSpec{
-			SecretRef: &v1.LocalObjectReference{Name: name},
-			Fake:      &promoterv1alpha1.Fake{},
-		},
+		Name:      name,
+		Namespace: "default",
+		Spec:      scmTarget.scmProviderSpec(repo, name),
 	}
 
 	gitRepo := &promoterv1alpha1.GitRepository{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-		},
-		Spec: promoterv1alpha1.GitRepositorySpec{
-			Fake: &promoterv1alpha1.FakeRepo{
-				Owner: "test-owner",
-				Name:  "test-repo",
-			},
-			ScmProviderRef: promoterv1alpha1.ScmProviderObjectReference{
-				Kind: promoterv1alpha1.ScmProviderKind,
-				Name: name,
-			},
-		},
+		Name:      name,
+		Namespace: "default",
+		Spec: scmTarget.gitRepositorySpec(repo, promoterv1alpha1.ScmProviderObjectReference{
+			Kind: promoterv1alpha1.ScmProviderKind,
+			Name: name,
+		}),
 	}
 
 	commitStatus := &promoterv1alpha1.CommitStatus{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-		},
+		Name:      name,
+		Namespace: "default",
 		Spec: promoterv1alpha1.CommitStatusSpec{
 			RepositoryReference: promoterv1alpha1.ObjectReference{
 				Name: name,
@@ -429,3 +466,47 @@ func commitStatusResources(name string) (*v1.Secret, *promoterv1alpha1.ScmProvid
 
 	return scmSecret, scmProvider, gitRepo, commitStatus
 }
+
+var _ = Describe("commitStatusAlreadyPublished", func() {
+	published := func() *promoterv1alpha1.CommitStatus {
+		cs := &promoterv1alpha1.CommitStatus{}
+		cs.Generation = 3
+		cs.Spec.Sha = "abc"
+		cs.Spec.Phase = promoterv1alpha1.CommitPhaseSuccess
+		cs.Status.ObservedGeneration = 3
+		cs.Status.Sha = "abc"
+		cs.Status.Phase = promoterv1alpha1.CommitPhaseSuccess
+		cs.Status.Conditions = []metav1.Condition{{
+			Type: string(promoterConditions.Ready), Status: metav1.ConditionTrue,
+			Reason: string(promoterConditions.ReconciliationSuccess),
+		}}
+		return cs
+	}
+
+	It("is true when the current generation was published and ended Ready", func() {
+		Expect(commitStatusAlreadyPublished(published())).To(BeTrue())
+	})
+
+	It("is false after a spec edit, even one that leaves sha and phase alone", func() {
+		cs := published()
+		cs.Generation = 4 // e.g. description or url changed
+		Expect(commitStatusAlreadyPublished(cs)).To(BeFalse())
+	})
+
+	It("is false when the sha or phase moved", func() {
+		cs := published()
+		cs.Spec.Sha = "def"
+		Expect(commitStatusAlreadyPublished(cs)).To(BeFalse())
+		cs = published()
+		cs.Spec.Phase = promoterv1alpha1.CommitPhasePending
+		Expect(commitStatusAlreadyPublished(cs)).To(BeFalse())
+	})
+
+	It("is false when the last reconcile of this generation failed", func() {
+		cs := published()
+		cs.Status.Conditions[0].Status = metav1.ConditionFalse
+		Expect(commitStatusAlreadyPublished(cs)).To(BeFalse())
+		cs.Status.Conditions = nil
+		Expect(commitStatusAlreadyPublished(cs)).To(BeFalse())
+	})
+})

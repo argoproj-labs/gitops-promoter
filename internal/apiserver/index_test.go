@@ -25,7 +25,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -59,8 +59,12 @@ func (f *flakyReader) Get(ctx context.Context, key client.ObjectKey, obj client.
 func mappingSeed() []client.Object {
 	return []client.Object{
 		&promoterv1alpha1.PromotionStrategy{
-			ObjectMeta: metav1.ObjectMeta{Name: testPSName, Namespace: testNamespace},
-			Spec:       promoterv1alpha1.PromotionStrategySpec{RepositoryReference: promoterv1alpha1.ObjectReference{Name: "my-repo"}},
+			Name: testPSName, Namespace: testNamespace,
+			Spec: promoterv1alpha1.PromotionStrategySpec{
+				RepositoryReference:  promoterv1alpha1.ObjectReference{Name: "my-repo"},
+				OrderCommitStatusRef: testOrderCommitStatusRef(testPSName),
+				Environments:         []promoterv1alpha1.Environment{{Branch: "environment/dev"}},
+			},
 		},
 		&promoterv1alpha1.GitRepository{
 			ObjectMeta: objectMeta("my-repo"),
@@ -90,7 +94,7 @@ var _ = Describe("mapObjectToPromotionStrategies", func() {
 			}
 		},
 		Entry("PromotionStrategy identity",
-			&promoterv1alpha1.PromotionStrategy{ObjectMeta: metav1.ObjectMeta{Name: testPSName, Namespace: testNamespace}},
+			&promoterv1alpha1.PromotionStrategy{Name: testPSName, Namespace: testNamespace},
 			[]types.NamespacedName{psKey}),
 		Entry("ChangeTransferPolicy by label",
 			&promoterv1alpha1.ChangeTransferPolicy{ObjectMeta: psLabeledMeta("ctp")},
@@ -138,7 +142,7 @@ var _ = Describe("mapObjectToPromotionStrategies", func() {
 			&promoterv1alpha1.ScmProvider{ObjectMeta: objectMeta("my-scm")},
 			[]types.NamespacedName{psKey}),
 		Entry("ClusterScmProvider with no referencing PS",
-			&promoterv1alpha1.ClusterScmProvider{ObjectMeta: metav1.ObjectMeta{Name: "cluster-scm"}},
+			&promoterv1alpha1.ClusterScmProvider{Name: "cluster-scm"},
 			nil),
 	)
 })
@@ -164,5 +168,23 @@ var _ = Describe("BundleProvider processNext", func() {
 			provider.processNext(context.Background())
 			Expect(provider.queue.Len()).To(BeZero())
 		})
+	})
+})
+
+var _ = Describe("BundleProvider namespace scope", func() {
+	It("returns nothing for namespaces outside the cached namespace", func() {
+		provider := newProviderWithReader(newFakeReader(seedObjects()...))
+		provider.namespace = testNamespace
+
+		_, err := provider.Get(context.Background(), "other-ns", testPSName)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		list, err := provider.List(context.Background(), "other-ns", "", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(list.Items).To(BeEmpty())
+
+		list, err = provider.List(context.Background(), testNamespace, "", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(list.Items).To(HaveLen(1))
 	})
 })

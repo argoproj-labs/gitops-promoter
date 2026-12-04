@@ -91,6 +91,10 @@ metadata:
 spec:
   gitRepositoryRef:
     name: webservice-tier-1
+  orderCommitStatusRef:
+    group: promoter.argoproj.io
+    kind: DependentsSuccessfulCommitStatus
+    name: webservice-tier-1
   proposedCommitStatuses:
     - key: commit-format  # Must match GitCommitStatus.spec.key
   environments:
@@ -110,6 +114,10 @@ metadata:
   name: webservice-tier-1
 spec:
   gitRepositoryRef:
+    name: webservice-tier-1
+  orderCommitStatusRef:
+    group: promoter.argoproj.io
+    kind: DependentsSuccessfulCommitStatus
     name: webservice-tier-1
   environments:
     - branch: environment/development
@@ -180,6 +188,12 @@ Human-readable description shown in the SCM provider (GitHub, GitLab, etc.) as t
 Expression evaluated against commit data. Must return boolean.
 
 **Required**
+
+### spec.publishTo
+
+Destinations for the generated CommitStatus. `[scm]` (default) posts it to the SCM. `[]` keeps it in Kubernetes only. Omitting the field uses the default. See [Where a status is published](../index.md#where-a-status-is-published-publishto).
+
+**Optional**
 
 ### Status Fields
 

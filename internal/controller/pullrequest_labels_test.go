@@ -41,7 +41,6 @@ var _ = Describe("PullRequest SCM labels", func() {
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		fake.ResetLabelCallCount()
 	})
 
 	AfterEach(func() {
@@ -59,7 +58,7 @@ var _ = Describe("PullRequest SCM labels", func() {
 		}
 	})
 
-	It("applies and retracts SCM labels via the fake provider", func() {
+	It("applies and retracts SCM labels via the fake provider", Label(fakeSCMOnlyLabel), func() {
 		var name string
 		name, scmSecret, scmProvider, gitRepo, pullRequest = pullRequestResources(ctx, "scm-labels-apply")
 		resourceName = types.NamespacedName{Name: name, Namespace: "default"}
@@ -75,7 +74,7 @@ var _ = Describe("PullRequest SCM labels", func() {
 			g.Expect(pullRequest.Status.ID).NotTo(BeEmpty())
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		fake.ResetLabelCallCount()
+		fake.ResetPullRequestCallCounts(pullRequest.UID)
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, resourceName, pullRequest)).To(Succeed())
 			pullRequest.Spec.Labels = []string{"lgtm", "approved"}
@@ -91,14 +90,14 @@ var _ = Describe("PullRequest SCM labels", func() {
 		applied, err := provider.GetAppliedLabels(ctx, *pullRequest)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(applied).To(ConsistOf("lgtm", "approved"))
-		Expect(fake.LabelCallCount()).To(BeNumerically(">", 0))
+		Expect(fake.LabelCallCount(pullRequest.UID)).To(BeNumerically(">", 0))
 
-		callsAfterApply := fake.LabelCallCount()
+		callsAfterApply := fake.LabelCallCount(pullRequest.UID)
 		Consistently(func(g Gomega) {
-			g.Expect(fake.LabelCallCount()).To(Equal(callsAfterApply))
+			g.Expect(fake.LabelCallCount(pullRequest.UID)).To(Equal(callsAfterApply))
 		}, "2s", "200ms").Should(Succeed())
 
-		fake.ResetLabelCallCount()
+		fake.ResetPullRequestCallCounts(pullRequest.UID)
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, resourceName, pullRequest)).To(Succeed())
 			pullRequest.Spec.Labels = nil
@@ -115,7 +114,7 @@ var _ = Describe("PullRequest SCM labels", func() {
 		Expect(applied).To(BeEmpty())
 	})
 
-	It("re-applies labels removed externally on the SCM", func() {
+	It("re-applies labels removed externally on the SCM", Label(fakeSCMOnlyLabel), func() {
 		var name string
 		name, scmSecret, scmProvider, gitRepo, pullRequest = pullRequestResources(ctx, "scm-labels-drift")
 		resourceName = types.NamespacedName{Name: name, Namespace: "default"}
@@ -144,7 +143,7 @@ var _ = Describe("PullRequest SCM labels", func() {
 
 		Expect(fake.SetScmLabels(ctx, k8sClient, *pullRequest, []string{"approved"})).To(Succeed())
 
-		fake.ResetLabelCallCount()
+		fake.ResetPullRequestCallCounts(pullRequest.UID)
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, resourceName, pullRequest)).To(Succeed())
 			pullRequest.Spec.Title = pullRequest.Spec.Title + " "
@@ -160,10 +159,10 @@ var _ = Describe("PullRequest SCM labels", func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(applied).To(ConsistOf("lgtm", "approved"))
 		}, constants.EventuallyTimeout).Should(Succeed())
-		Expect(fake.LabelCallCount()).To(BeNumerically(">", 0))
+		Expect(fake.LabelCallCount(pullRequest.UID)).To(BeNumerically(">", 0))
 	})
 
-	It("leaves third-party SCM labels alone during reconcile", func() {
+	It("leaves third-party SCM labels alone during reconcile", Label(fakeSCMOnlyLabel), func() {
 		const thirdPartyLabel = "tide/merge"
 
 		var name string
@@ -194,7 +193,7 @@ var _ = Describe("PullRequest SCM labels", func() {
 
 		Expect(fake.SetScmLabels(ctx, k8sClient, *pullRequest, []string{"lgtm", "approved", thirdPartyLabel})).To(Succeed())
 
-		fake.ResetLabelCallCount()
+		fake.ResetPullRequestCallCounts(pullRequest.UID)
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, resourceName, pullRequest)).To(Succeed())
 			pullRequest.Spec.Title = pullRequest.Spec.Title + " "
@@ -212,10 +211,10 @@ var _ = Describe("PullRequest SCM labels", func() {
 			g.Expect(applied).To(ConsistOf("lgtm", "approved", thirdPartyLabel))
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		Expect(fake.LabelCallCount()).To(BeZero())
+		Expect(fake.LabelCallCount(pullRequest.UID)).To(BeZero())
 	})
 
-	It("removes retracted promoter labels but leaves third-party labels on the SCM", func() {
+	It("removes retracted promoter labels but leaves third-party labels on the SCM", Label(fakeSCMOnlyLabel), func() {
 		const thirdPartyLabel = "tide/merge"
 
 		var name string
@@ -246,7 +245,7 @@ var _ = Describe("PullRequest SCM labels", func() {
 
 		Expect(fake.SetScmLabels(ctx, k8sClient, *pullRequest, []string{"lgtm", "approved", thirdPartyLabel})).To(Succeed())
 
-		fake.ResetLabelCallCount()
+		fake.ResetPullRequestCallCounts(pullRequest.UID)
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, resourceName, pullRequest)).To(Succeed())
 			pullRequest.Spec.Labels = []string{"lgtm"}
@@ -264,7 +263,7 @@ var _ = Describe("PullRequest SCM labels", func() {
 			g.Expect(applied).NotTo(ContainElement("approved"))
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		Expect(fake.LabelCallCount()).To(BeNumerically(">", 0))
+		Expect(fake.LabelCallCount(pullRequest.UID)).To(BeNumerically(">", 0))
 	})
 })
 
@@ -306,7 +305,9 @@ var _ = Describe("PromotionStrategy pullRequest propagation", func() {
 		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+		declareDependentsSuccessfulGate(promotionStrategy)
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+		createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 
 		Eventually(func(g Gomega) {
 			var ctpList promoterv1alpha1.ChangeTransferPolicyList

@@ -27,19 +27,27 @@ import (
 )
 
 // GetScmProviderFromGitRepository retrieves the ScmProvider from the GitRepository reference.
-func GetScmProviderFromGitRepository(ctx context.Context, k8sClient client.Client, repositoryRef *promoterv1alpha1.GitRepository, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, error) {
+func GetScmProviderFromGitRepository(ctx context.Context, k8sClient client.Client, settingsMgr *settings.Manager, repositoryRef *promoterv1alpha1.GitRepository, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, error) {
 	logger := log.FromContext(ctx)
 
 	var provider promoterv1alpha1.GenericScmProvider
 	kind := repositoryRef.Spec.ScmProviderRef.Kind
 	switch kind {
 	case promoterv1alpha1.ClusterScmProviderKind:
+		mode, err := settingsMgr.GetClusterScmProviderMode(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get ClusterScmProvider mode: %w", err)
+		}
+		if mode == promoterv1alpha1.FeatureModeDisabled {
+			return nil, fmt.Errorf("GitRepository %q references ClusterScmProvider %q, but ClusterScmProvider support is disabled (ControllerConfiguration spec.clusterScmProvider.mode)",
+				repositoryRef.Name, repositoryRef.Spec.ScmProviderRef.Name)
+		}
 		var scmProvider promoterv1alpha1.ClusterScmProvider
 		objectKey := client.ObjectKey{
 			Name: repositoryRef.Spec.ScmProviderRef.Name,
 		}
 
-		err := k8sClient.Get(ctx, objectKey, &scmProvider, &client.GetOptions{})
+		err = k8sClient.Get(ctx, objectKey, &scmProvider, &client.GetOptions{})
 		if err != nil {
 			logger.Error(err, "failed to get ClusterScmProvider", "name", objectKey.Name)
 			return nil, fmt.Errorf("failed to get ClusterScmProvider: %w", err)
@@ -67,6 +75,7 @@ func GetScmProviderFromGitRepository(ctx context.Context, k8sClient client.Clien
 		(repositoryRef.Spec.Forgejo != nil && provider.GetSpec().Forgejo == nil) ||
 		(repositoryRef.Spec.Gitea != nil && provider.GetSpec().Gitea == nil) ||
 		(repositoryRef.Spec.BitbucketCloud != nil && provider.GetSpec().BitbucketCloud == nil) ||
+		(repositoryRef.Spec.BitbucketDataCenter != nil && provider.GetSpec().BitbucketDataCenter == nil) ||
 		(repositoryRef.Spec.AzureDevOps != nil && provider.GetSpec().AzureDevOps == nil) ||
 		(repositoryRef.Spec.Fake != nil && provider.GetSpec().Fake == nil) {
 		return nil, errors.New("wrong ScmProvider configured for Repository")
@@ -88,18 +97,27 @@ func GetGitRepositoryFromObjectKey(ctx context.Context, k8sClient client.Client,
 
 // getScmProviderAndSecretFromGitRepository returns the ScmProvider and Secret for the given GitRepository.
 // Used by GetScmProviderAndSecretFromRepositoryReference and GetScmProviderSecretAndGitRepositoryFromRepositoryReference.
-func getScmProviderAndSecretFromGitRepository(ctx context.Context, k8sClient client.Client, controllerNamespace string, gitRepo *promoterv1alpha1.GitRepository, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, *v1.Secret, error) {
+func getScmProviderAndSecretFromGitRepository(ctx context.Context, k8sClient client.Client, settingsMgr *settings.Manager, gitRepo *promoterv1alpha1.GitRepository, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, *v1.Secret, error) {
 	logger := log.FromContext(ctx)
-	scmProvider, err := GetScmProviderFromGitRepository(ctx, k8sClient, gitRepo, obj)
+	scmProvider, err := GetScmProviderFromGitRepository(ctx, k8sClient, settingsMgr, gitRepo, obj)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	var secretNamespace string
 	if scmProvider.GetObjectKind().GroupVersionKind().Kind == promoterv1alpha1.ClusterScmProviderKind {
-		secretNamespace = controllerNamespace
+		secretNamespace = settingsMgr.GetControllerNamespace()
 	} else {
 		secretNamespace = scmProvider.GetNamespace()
+	}
+
+	if scmProvider.GetSpec().SecretRef == nil {
+		kind := scmProvider.GetObjectKind().GroupVersionKind().Kind
+		if azdo := scmProvider.GetSpec().AzureDevOps; azdo != nil && azdo.WorkloadIdentity != nil {
+			// Azure DevOps workload identity authenticates with the controller's identity, not a secret.
+			return scmProvider, &v1.Secret{}, nil
+		}
+		return nil, nil, fmt.Errorf("%s %q has no secretRef", kind, scmProvider.GetName())
 	}
 
 	var secret v1.Secret
@@ -123,23 +141,23 @@ func getScmProviderAndSecretFromGitRepository(ctx context.Context, k8sClient cli
 }
 
 // GetScmProviderAndSecretFromRepositoryReference retrieves the ScmProvider and its associated Secret from a GitRepository reference.
-func GetScmProviderAndSecretFromRepositoryReference(ctx context.Context, k8sClient client.Client, controllerNamespace string, repositoryRef promoterv1alpha1.ObjectReference, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, *v1.Secret, error) {
+func GetScmProviderAndSecretFromRepositoryReference(ctx context.Context, k8sClient client.Client, settingsMgr *settings.Manager, repositoryRef promoterv1alpha1.ObjectReference, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, *v1.Secret, error) {
 	gitRepo, err := GetGitRepositoryFromObjectKey(ctx, k8sClient, client.ObjectKey{Namespace: obj.GetNamespace(), Name: repositoryRef.Name})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
-	return getScmProviderAndSecretFromGitRepository(ctx, k8sClient, controllerNamespace, gitRepo, obj)
+	return getScmProviderAndSecretFromGitRepository(ctx, k8sClient, settingsMgr, gitRepo, obj)
 }
 
 // GetScmProviderSecretAndGitRepositoryFromRepositoryReference retrieves the ScmProvider, its Secret, and the GitRepository
 // from a repository reference in a single GitRepository GET. Use when the GitRepository is also needed (e.g. scm
 // that requires repo owner for GitHub installation resolution).
-func GetScmProviderSecretAndGitRepositoryFromRepositoryReference(ctx context.Context, k8sClient client.Client, controllerNamespace string, repositoryRef promoterv1alpha1.ObjectReference, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, *v1.Secret, *promoterv1alpha1.GitRepository, error) {
+func GetScmProviderSecretAndGitRepositoryFromRepositoryReference(ctx context.Context, k8sClient client.Client, settingsMgr *settings.Manager, repositoryRef promoterv1alpha1.ObjectReference, obj metav1.Object) (promoterv1alpha1.GenericScmProvider, *v1.Secret, *promoterv1alpha1.GitRepository, error) {
 	gitRepo, err := GetGitRepositoryFromObjectKey(ctx, k8sClient, client.ObjectKey{Namespace: obj.GetNamespace(), Name: repositoryRef.Name})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
-	scmProvider, secret, err := getScmProviderAndSecretFromGitRepository(ctx, k8sClient, controllerNamespace, gitRepo, obj)
+	scmProvider, secret, err := getScmProviderAndSecretFromGitRepository(ctx, k8sClient, settingsMgr, gitRepo, obj)
 	if err != nil {
 		return nil, nil, nil, err //nolint:wrapcheck // err is already contextualized by getScmProviderAndSecretFromGitRepository
 	}
@@ -192,37 +210,30 @@ func GetChangeTransferPolicyName(promotionStrategyName, environmentBranch string
 	return fmt.Sprintf("%s-%s", promotionStrategyName, environmentBranch)
 }
 
-// EnqueueChangeTransferPolicies triggers reconciliation of the ChangeTransferPolicies for each
-// environment branch in transitionedBranches. enqueueCTP may be nil (it is nil-checked before
-// calling). logReason describes why the transition occurred and is included in the log message
-// (e.g. "validation transition", "time gate transition").
-func EnqueueChangeTransferPolicies(
-	ctx context.Context,
-	enqueueCTP func(namespace, name string),
-	ps *promoterv1alpha1.PromotionStrategy,
-	transitionedBranches []string,
-	logReason string,
-) {
-	logger := log.FromContext(ctx)
+// ChangeTransferPolicyNameForEnvironment is the object name the PromotionStrategy controller
+// assigns to the ChangeTransferPolicy for one environment branch.
+func ChangeTransferPolicyNameForEnvironment(promotionStrategyName, environmentBranch string) string {
+	return KubeSafeUniqueName(GetChangeTransferPolicyName(promotionStrategyName, environmentBranch))
+}
 
-	for _, envBranch := range transitionedBranches {
-		ctpName := KubeSafeUniqueName(GetChangeTransferPolicyName(ps.Name, envBranch))
+const changeTransferPolicyHistoryNameSuffix = "-history"
 
-		if enqueueCTP == nil {
-			logger.Info("Skipping ChangeTransferPolicy reconciliation enqueue because enqueue function is nil",
-				"changeTransferPolicy", ctpName,
-				"branch", envBranch,
-				"reason", logReason)
-			continue
-		}
-
-		logger.Info("Triggering ChangeTransferPolicy reconciliation",
-			"changeTransferPolicy", ctpName,
-			"branch", envBranch,
-			"reason", logReason)
-
-		enqueueCTP(ps.Namespace, ctpName)
+// GetChangeTransferPolicyHistoryName returns the name of the ChangeTransferPolicyHistory owned by
+// the given ChangeTransferPolicy. CTP and CTPH are 1:1, and ctpName is already a
+// KubeSafeUniqueName, so uniqueness is inherited; we only append "-history". If that would exceed
+// DNS-1123 subdomain length, the CTP name is truncated from the beginning so the unique hash suffix
+// and "-history" are preserved.
+func GetChangeTransferPolicyHistoryName(ctpName string) string {
+	limit := validation.DNS1123SubdomainMaxLength
+	stemBudget := limit - len(changeTransferPolicyHistoryNameSuffix)
+	stem := TruncateStringFromBeginning(ctpName, stemBudget)
+	for len(stem) > 0 && stem[0] == '-' {
+		stem = stem[1:]
 	}
+	if stem == "" {
+		stem = "x"
+	}
+	return stem + changeTransferPolicyHistoryNameSuffix
 }
 
 // KubeSafeUniqueName returns a DNS-1123 subdomain-safe unique name: lowercase, non-alphanumerics become '-',
@@ -272,7 +283,7 @@ func KubeSafeLabel(name string) string {
 }
 
 // GetEnvironmentByBranch returns the index and the Environment object for a given branch in the PromotionStrategy.
-func GetEnvironmentByBranch(promotionStrategy promoterv1alpha1.PromotionStrategy, branch string) (int, *promoterv1alpha1.Environment) {
+func GetEnvironmentByBranch(promotionStrategy *promoterv1alpha1.PromotionStrategy, branch string) (int, *promoterv1alpha1.Environment) {
 	for i, environment := range promotionStrategy.Spec.Environments {
 		if environment.Branch == branch {
 			return i, &environment
@@ -291,14 +302,16 @@ func UpsertChangeTransferPolicyList(slice []promoterv1alpha1.ChangeTransferPolic
 	return slice
 }
 
-// UpsertChangeTransferPolicy adds or updates a ChangeTransferPolicy in the slice.
+// UpsertChangeTransferPolicy adds or updates a ChangeTransferPolicy in the slice, keyed by namespace and name.
+// The callers merge cluster-wide lookups (a CommitStatus gates policies in any namespace), so two policies
+// that share a name across namespaces are distinct entries, not one.
 func UpsertChangeTransferPolicy(policies []promoterv1alpha1.ChangeTransferPolicy, policy promoterv1alpha1.ChangeTransferPolicy) []promoterv1alpha1.ChangeTransferPolicy {
 	if len(policies) == 0 {
 		policies = append(policies, policy)
 		return policies
 	}
 	for index, ele := range policies {
-		if ele.Name == policy.Name {
+		if ele.Namespace == policy.Namespace && ele.Name == policy.Name {
 			return slices.Replace(policies, index, index+1, policy)
 		}
 	}
@@ -337,6 +350,25 @@ func RemoveReadyCondition(obj PromoterResource) *metav1.Condition {
 	}
 	meta.RemoveStatusCondition(conditions, string(promoterConditions.Ready))
 	return prev
+}
+
+// withPreservedTransitionTime returns current with previous's lastTransitionTime when the Ready status did
+// not change, so the timestamp records the last transition rather than the last reconcile. A nil or
+// zero-timed previous condition leaves current untouched.
+func withPreservedTransitionTime(current metav1.Condition, previous *metav1.Condition) *metav1.Condition {
+	if previous != nil && previous.Status == current.Status && !previous.LastTransitionTime.IsZero() {
+		current.LastTransitionTime = previous.LastTransitionTime
+	}
+	return &current
+}
+
+// setReadyCondition replaces the Ready condition with cond exactly as given. meta.SetStatusCondition keeps
+// an existing entry's lastTransitionTime when the status matches, which would discard the time chosen by
+// withPreservedTransitionTime whenever a caller such as InheritNotReadyConditionFromObjects already set a
+// Ready condition during this reconcile.
+func setReadyCondition(conditions *[]metav1.Condition, cond metav1.Condition) {
+	meta.RemoveStatusCondition(conditions, string(promoterConditions.Ready))
+	meta.SetStatusCondition(conditions, cond)
 }
 
 // readyConditionTransitioned reports whether the Ready condition changed status or reason compared
@@ -437,7 +469,17 @@ func HandleReconciliationResult(
 			ObservedGeneration: obj.GetGeneration(),
 		}
 	}
-	meta.SetStatusCondition(conditions, *readyCondition)
+
+	var prevReadyCondition *metav1.Condition
+	if previousReady != nil {
+		prevReadyCondition = *previousReady
+	}
+	// RemoveReadyCondition cleared the previous condition at the top of the reconcile, so
+	// meta.SetStatusCondition cannot carry its lastTransitionTime forward on its own; left alone, every
+	// reconcile stamps the current time, and a status write that changes nothing else still bumps the
+	// resourceVersion and wakes every watcher of this object.
+	readyCondition = withPreservedTransitionTime(*readyCondition, prevReadyCondition)
+	setReadyCondition(conditions, *readyCondition)
 
 	// Ready-condition events are emitted only when the condition transitions relative to the
 	// previous reconcile's condition (captured by RemoveReadyCondition); emitting on every
@@ -453,10 +495,6 @@ func HandleReconciliationResult(
 	// computed in memory. persistedReady is set only on the paths where a status patch
 	// succeeded; when nothing was persisted (object deleted, both applies failed) no event is
 	// emitted and the next reconcile, still seeing the old persisted condition, retries.
-	var prevReadyCondition *metav1.Condition
-	if previousReady != nil {
-		prevReadyCondition = *previousReady
-	}
 	var persistedReady *metav1.Condition
 	defer func() {
 		if persistedReady == nil {
@@ -548,7 +586,8 @@ func HandleReconciliationResult(
 	} else {
 		fallbackCondition.Message = fmt.Sprintf("Reconciliation succeeded but failed to apply status: %s", patchErr)
 	}
-	meta.SetStatusCondition(conditions, fallbackCondition)
+	fallbackCondition = *withPreservedTransitionTime(fallbackCondition, prevReadyCondition)
+	setReadyCondition(conditions, fallbackCondition)
 
 	condCfg, buildErr := statusApplyConfig(obj, true)
 	if buildErr != nil {

@@ -58,12 +58,17 @@ type TemplateData struct {
 	// SuccessVariables is the result of success.when.variables.expression evaluated this reconcile.
 	// Nil when success.when.variables is not set or in the skipped-SHA fast-path.
 	SuccessVariables map[string]any
-	Branch           string
-	Phase            string
+	// HTTPRequestVariables is the result of httpRequest.httpRequestVariables.expression evaluated just
+	// before the HTTP request is made. Nil when httpRequestVariables is not configured.
+	// Accessible in all httpRequest Go templates as {{ index .HTTPRequestVariables "key" }}.
+	HTTPRequestVariables map[string]any
+	Branch               string
+	Phase                string
 }
 
 // NamespaceMetadata holds the labels and annotations of the WebRequestCommitStatus's namespace.
-// It is included in TemplateData so URL, header, body, and description templates can reference them.
+// It is included in TemplateData so URL, header, body, and description templates can reference them,
+// and is exposed to trigger/success expr programs as NamespaceMetadata.
 type NamespaceMetadata struct {
 	Labels      map[string]string
 	Annotations map[string]string
@@ -115,13 +120,17 @@ type reconcileOutcome struct {
 	PhasePerBranch         map[string]promoterv1alpha1.CommitStatusPhase
 	SuccessVariables       map[string]any
 	Phase                  promoterv1alpha1.CommitStatusPhase
+	RenderedURL            string
+	Method                 string
 }
 
-// HTTPEXecutor performs the WebRequestCommitStatus HTTP round-trip for the given template data
-// (render, auth, transport). The simulator supplies an implementation that returns a mock response
-// or ErrHTTPResponseRequiredWhenTriggerFires when none is set.
+// HTTPEXecutor performs the WebRequestCommitStatus HTTP round-trip for a pre-rendered request
+// (auth, transport). The caller is responsible for rendering templates before calling Execute so
+// that rendering happens exactly once and status.lastRequest.url reflects the URL that was actually
+// requested. The simulator supplies an implementation that returns a mock response or
+// ErrHTTPResponseRequiredWhenTriggerFires when none is set.
 type HTTPEXecutor interface {
-	Execute(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, td TemplateData) (HTTPResponse, error)
+	Execute(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, rendered RenderedHTTPRequest) (HTTPResponse, error)
 }
 
 // triggerExprData builds the expression data map for trigger and trigger output expressions.
@@ -134,7 +143,19 @@ func (td TemplateData) triggerExprData() map[string]any {
 		"TriggerOutput":          td.TriggerOutput,
 		"ResponseOutput":         td.ResponseOutput,
 		"SuccessOutput":          td.SuccessOutput,
+		"NamespaceMetadata":      td.NamespaceMetadata,
 	}
+}
+
+// httpRequestVariablesExprData builds the expression data map for httpRequest.httpRequestVariables.expression.
+// It extends triggerExprData with TriggerVariables (already computed this reconcile, before the HTTP request
+// fires) and registers urlValuesEncode for percent-encoding query-parameter maps.
+// The variable set mirrors what the httpRequest Go templates expose — see HTTPRequestSpec.
+func (td TemplateData) httpRequestVariablesExprData() map[string]any {
+	env := td.triggerExprData()
+	env["TriggerVariables"] = td.TriggerVariables
+	env["urlValuesEncode"] = urlValuesEncode
+	return env
 }
 
 // successWhenExprData builds the expression data map for success.when expressions.

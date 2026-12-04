@@ -33,16 +33,18 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 	var (
-		ctx               context.Context
-		name              string
-		scmSecret         *v1.Secret
-		scmProvider       *promoterv1alpha1.ScmProvider
-		gitRepo           *promoterv1alpha1.GitRepository
-		promotionStrategy *promoterv1alpha1.PromotionStrategy
+		ctx                              context.Context
+		name                             string
+		scmSecret                        *v1.Secret
+		scmProvider                      *promoterv1alpha1.ScmProvider
+		gitRepo                          *promoterv1alpha1.GitRepository
+		promotionStrategy                *promoterv1alpha1.PromotionStrategy
+		dependentsSuccessfulCommitStatus *promoterv1alpha1.DependentsSuccessfulCommitStatus
 	)
 
 	BeforeAll(func() {
@@ -62,10 +64,26 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
 		Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+
+		// The DependentsSuccessfulCommitStatus produces the ordering gate CommitStatus declared above.
+		dependentsSuccessfulCommitStatus = &promoterv1alpha1.DependentsSuccessfulCommitStatus{
+			Name:      name,
+			Namespace: "default",
+			Spec: promoterv1alpha1.DependentsSuccessfulCommitStatusSpec{
+				PromotionStrategyRef: promoterv1alpha1.ObjectReference{
+					Name: name,
+				},
+				Key: promoterv1alpha1.DependentsSuccessfulCommitStatusKey,
+			},
+		}
+		Expect(k8sClient.Create(ctx, dependentsSuccessfulCommitStatus)).To(Succeed())
 	})
 
 	AfterAll(func() {
 		By("Cleaning up test resources")
+		if dependentsSuccessfulCommitStatus != nil {
+			_ = k8sClient.Delete(ctx, dependentsSuccessfulCommitStatus)
+		}
 		if promotionStrategy != nil {
 			_ = k8sClient.Delete(ctx, promotionStrategy)
 		}
@@ -86,10 +104,8 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 		BeforeEach(func() {
 			By("Creating a TimedCommitStatus resource with 1 hour requirement")
 			timedCommitStatus = &promoterv1alpha1.TimedCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-pending",
-					Namespace: "default",
-				},
+				Name:      name + "-pending",
+				Namespace: "default",
 				Spec: promoterv1alpha1.TimedCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -153,10 +169,8 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 		BeforeEach(func() {
 			By("Creating a TimedCommitStatus resource with very short duration requirement")
 			timedCommitStatus = &promoterv1alpha1.TimedCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-time-met",
-					Namespace: "default",
-				},
+				Name:      name + "-time-met",
+				Namespace: "default",
 				Spec: promoterv1alpha1.TimedCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -257,10 +271,8 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 		BeforeEach(func() {
 			By("Creating a TimedCommitStatus resource with very long duration requirement")
 			timedCommitStatus = &promoterv1alpha1.TimedCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-time-not-met",
-					Namespace: "default",
-				},
+				Name:      name + "-time-not-met",
+				Namespace: "default",
 				Spec: promoterv1alpha1.TimedCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -305,6 +317,14 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 				// Verify the duration requirement has NOT been met (time remaining should be > 0)
 				g.Expect(tcs.Status.Environments[0].AtMostDurationRemaining.Duration).To(BeNumerically(">", 0),
 					"AtMostDurationRemaining must be > 0 for pending phase")
+
+				// The status can land before the CommitStatus when a write to the CommitStatus fails, so wait for it
+				// too before checking that it stays pending.
+				var cs promoterv1alpha1.CommitStatus
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      utils.CommitStatusResourceName(ctx, &tcs, testBranchDevelopment),
+					Namespace: "default",
+				}, &cs)).To(Succeed())
 			}, constants.EventuallyTimeout).Should(Succeed())
 
 			By("Verifying phase stays pending for 10 seconds (doesn't incorrectly switch to success)")
@@ -379,10 +399,8 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 
 			By("Creating a TimedCommitStatus resource with duration starting long then shortening to 10s")
 			timedCommitStatus = &promoterv1alpha1.TimedCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-touch-ps",
-					Namespace: "default",
-				},
+				Name:      name + "-touch-ps",
+				Namespace: "default",
 				Spec: promoterv1alpha1.TimedCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -463,7 +481,7 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 			Eventually(func(g Gomega) {
 				var eventList v1.EventList
 				g.Expect(k8sClient.List(ctx, &eventList, ctrlclient.InNamespace("default"))).To(Succeed())
-				g.Expect(hasEventWithReasonAndMessage(eventList, name+"-touch-ps", constants.CommitStatusPhaseChangedReason, "changed from pending to success")).To(BeTrue())
+				expectEventEmitted(g, hasEventWithReasonAndMessage(eventList, name+"-touch-ps", constants.CommitStatusPhaseChangedReason, "changed from pending to success"))
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 	})
@@ -474,10 +492,8 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 		BeforeEach(func() {
 			By("Creating a TimedCommitStatus resource tracking all three environments")
 			timedCommitStatus = &promoterv1alpha1.TimedCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name + "-cleanup",
-					Namespace: "default",
-				},
+				Name:      name + "-cleanup",
+				Namespace: "default",
 				Spec: promoterv1alpha1.TimedCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: name,
@@ -613,13 +629,13 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 			Expect(k8sClient.Create(keyCtx, scmSecret)).To(Succeed())
 			Expect(k8sClient.Create(keyCtx, scmProvider)).To(Succeed())
 			Expect(k8sClient.Create(keyCtx, gitRepo)).To(Succeed())
+			declareDependentsSuccessfulGate(keyPS)
 			Expect(k8sClient.Create(keyCtx, keyPS)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(keyCtx, keyPS)
 
 			tcs := &promoterv1alpha1.TimedCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      keyName + "-custom-key",
-					Namespace: "default",
-				},
+				Name:      keyName + "-custom-key",
+				Namespace: "default",
 				Spec: promoterv1alpha1.TimedCommitStatusSpec{
 					Key: customKey,
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
@@ -654,6 +670,62 @@ var _ = Describe("TimedCommitStatus Controller", Ordered, func() {
 			_ = k8sClient.Delete(keyCtx, scmSecret)
 		})
 	})
+
+	Describe("publishTo: empty", func() {
+		It("should set publishTo on the child CommitStatus", func() {
+			skipCtx := context.Background()
+			skipName, scmSecret, scmProvider, gitRepo, _, _, skipPS := promotionStrategyResource(skipCtx, "timed-commit-status-skip-scm-test", "default")
+			skipPS.Spec.ActiveCommitStatuses = []promoterv1alpha1.CommitStatusSelector{
+				{Key: "timer"},
+			}
+
+			setupInitialTestGitRepoOnServer(skipCtx, gitRepo)
+
+			Expect(k8sClient.Create(skipCtx, scmSecret)).To(Succeed())
+			Expect(k8sClient.Create(skipCtx, scmProvider)).To(Succeed())
+			Expect(k8sClient.Create(skipCtx, gitRepo)).To(Succeed())
+			declareDependentsSuccessfulGate(skipPS)
+			Expect(k8sClient.Create(skipCtx, skipPS)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(skipCtx, skipPS)
+
+			tcs := &promoterv1alpha1.TimedCommitStatus{
+				Name:      skipName + "-skip-scm",
+				Namespace: "default",
+				Spec: promoterv1alpha1.TimedCommitStatusSpec{
+					Key: "timer",
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
+						Name: skipName,
+					},
+					PublishTo: &[]promoterv1alpha1.CommitStatusPublishTo{},
+					Environments: []promoterv1alpha1.TimedCommitStatusEnvironments{
+						{
+							Branch:   testBranchDevelopment,
+							Duration: metav1.Duration{Duration: 1 * time.Second},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(skipCtx, tcs)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(skipCtx, tcs) }()
+
+			commitStatusName := utils.CommitStatusResourceName(skipCtx, tcs, testBranchDevelopment)
+
+			Eventually(func(g Gomega) {
+				var cs promoterv1alpha1.CommitStatus
+				g.Expect(k8sClient.Get(skipCtx, types.NamespacedName{
+					Name:      commitStatusName,
+					Namespace: "default",
+				}, &cs)).To(Succeed())
+				g.Expect(cs.Spec.PublishTo).To(HaveValue(BeEmpty()))
+				g.Expect(cs.Status.Phase).To(Equal(cs.Spec.Phase))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			_ = k8sClient.Delete(skipCtx, skipPS)
+			_ = k8sClient.Delete(skipCtx, gitRepo)
+			_ = k8sClient.Delete(skipCtx, scmProvider)
+			_ = k8sClient.Delete(skipCtx, scmSecret)
+		})
+	})
 })
 
 // Separate Describe block for the test that doesn't need infrastructure
@@ -668,10 +740,8 @@ var _ = Describe("TimedCommitStatus Controller - Missing PromotionStrategy", fun
 		BeforeEach(func() {
 			By("Creating only a TimedCommitStatus resource without PromotionStrategy")
 			timedCommitStatus = &promoterv1alpha1.TimedCommitStatus{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      resourceName,
-					Namespace: "default",
-				},
+				Name:      resourceName,
+				Namespace: "default",
 				Spec: promoterv1alpha1.TimedCommitStatusSpec{
 					PromotionStrategyRef: promoterv1alpha1.ObjectReference{
 						Name: "non-existent",
@@ -705,5 +775,67 @@ var _ = Describe("TimedCommitStatus Controller - Missing PromotionStrategy", fun
 				g.Expect(tcs.Status.Environments).To(BeEmpty())
 			}, 2*time.Second, 500*time.Millisecond).Should(Succeed())
 		})
+	})
+})
+
+var _ = Describe("timedCommitStatusPromotionStrategyPredicate", func() {
+	pred := timedCommitStatusPromotionStrategyPredicate()
+	base := func() *promoterv1alpha1.PromotionStrategy {
+		ps := &promoterv1alpha1.PromotionStrategy{}
+		ps.Generation = 1
+		ps.Status.Environments = []promoterv1alpha1.EnvironmentStatus{{
+			Branch:   "environment/development",
+			Active:   promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-a"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-a"}},
+			Proposed: promoterv1alpha1.CommitBranchState{Dry: promoterv1alpha1.CommitShaState{Sha: "dry-p"}, Hydrated: promoterv1alpha1.CommitShaState{Sha: "hyd-p"}},
+		}}
+		return ps
+	}
+	update := func(mutate func(ps *promoterv1alpha1.PromotionStrategy)) event.UpdateEvent {
+		oldPS, newPS := base(), base()
+		mutate(newPS)
+		return event.UpdateEvent{ObjectOld: oldPS, ObjectNew: newPS}
+	}
+	mutations := map[string]func(ps *promoterv1alpha1.PromotionStrategy){
+		"active hydrated":   func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Hydrated.Sha = "x" },
+		"proposed hydrated": func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Proposed.Hydrated.Sha = "x" },
+		"active dry":        func(ps *promoterv1alpha1.PromotionStrategy) { ps.Status.Environments[0].Active.Dry.Sha = "x" },
+		"pull request": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments[0].PullRequest = &promoterv1alpha1.PullRequestCommonStatus{ID: "7"}
+		},
+		"conditions": func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
+		},
+	}
+
+	It("passes creates, deletes and generic events", func() {
+		Expect(pred.Create(event.CreateEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Delete(event.DeleteEvent{Object: base()})).To(BeTrue())
+		Expect(pred.Generic(event.GenericEvent{Object: base()})).To(BeTrue())
+	})
+	It("drops an update that changes nothing", func() {
+		Expect(pred.Update(update(func(*promoterv1alpha1.PromotionStrategy) {}))).To(BeFalse())
+	})
+	It("reacts to a spec change", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) { ps.Generation++ }))).To(BeTrue())
+	})
+	It("reacts to an environment being added", func() {
+		Expect(pred.Update(update(func(ps *promoterv1alpha1.PromotionStrategy) {
+			ps.Status.Environments = append(ps.Status.Environments, promoterv1alpha1.EnvironmentStatus{Branch: "environment/staging"})
+		}))).To(BeTrue())
+	})
+	It("reacts to a change to active hydrated", func() {
+		Expect(pred.Update(update(mutations["active hydrated"]))).To(BeTrue())
+	})
+	It("drops a change to proposed hydrated", func() {
+		Expect(pred.Update(update(mutations["proposed hydrated"]))).To(BeFalse())
+	})
+	It("drops a change to active dry", func() {
+		Expect(pred.Update(update(mutations["active dry"]))).To(BeFalse())
+	})
+	It("drops a change to pull request", func() {
+		Expect(pred.Update(update(mutations["pull request"]))).To(BeFalse())
+	})
+	It("drops a change to conditions", func() {
+		Expect(pred.Update(update(mutations["conditions"]))).To(BeFalse())
 	})
 })

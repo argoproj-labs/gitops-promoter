@@ -3,6 +3,7 @@ package utils_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
@@ -100,16 +101,16 @@ var _ = Describe("InheritNotReadyConditionFromObjects", func() {
 
 	BeforeEach(func() {
 		parent = &promoterv1alpha1.PromotionStrategy{
-			TypeMeta:   metav1.TypeMeta{Kind: "PromotionStrategy"},
-			ObjectMeta: metav1.ObjectMeta{Name: "parent", Generation: 1},
+			Kind: "PromotionStrategy",
+			Name: "parent", Generation: 1,
 		}
 		child1 = &promoterv1alpha1.CommitStatus{
-			TypeMeta:   metav1.TypeMeta{Kind: "CommitStatus"},
-			ObjectMeta: metav1.ObjectMeta{Name: "child1", Generation: 1},
+			Kind: "CommitStatus",
+			Name: "child1", Generation: 1,
 		}
 		child2 = &promoterv1alpha1.CommitStatus{
-			TypeMeta:   metav1.TypeMeta{Kind: "CommitStatus"},
-			ObjectMeta: metav1.ObjectMeta{Name: "child2", Generation: 1},
+			Kind: "CommitStatus",
+			Name: "child2", Generation: 1,
 		}
 		childObjs = []*promoterv1alpha1.CommitStatus{child2, child1} // Intentionally out of order to test sorting
 	})
@@ -227,15 +228,11 @@ var _ = Describe("HandleReconciliationResult panic recovery", func() {
 	BeforeEach(func() {
 		ctx = context.Background()
 		obj = &promoterv1alpha1.PromotionStrategy{
-			TypeMeta: metav1.TypeMeta{
-				Kind:       "PromotionStrategy",
-				APIVersion: "promoter.argoproj.io/v1alpha1",
-			},
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       "test-strategy",
-				Namespace:  "default",
-				Generation: 1,
-			},
+			Kind:       "PromotionStrategy",
+			APIVersion: "promoter.argoproj.io/v1alpha1",
+			Name:       "test-strategy",
+			Namespace:  "default",
+			Generation: 1,
 		}
 		scheme = runtime.NewScheme()
 		_ = promoterv1alpha1.AddToScheme(scheme)
@@ -321,7 +318,7 @@ var _ = Describe("HandleReconciliationResult panic recovery", func() {
 
 	It("should clear result when panic occurs with a non-nil result", func() {
 		var err error
-		result := reconcile.Result{Requeue: true, RequeueAfter: 5 * time.Second}
+		result := reconcile.Result{RequeueAfter: 5 * time.Second}
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(obj).Build()
 
 		func() {
@@ -337,7 +334,7 @@ var _ = Describe("HandleReconciliationResult panic recovery", func() {
 
 	It("should clear result when status apply fails", func() {
 		var err error
-		result := reconcile.Result{Requeue: true, RequeueAfter: 5 * time.Second}
+		result := reconcile.Result{RequeueAfter: 5 * time.Second}
 		// Intercept all status patches to force them to fail. Mirrors an apiserver rejecting
 		// the SSA patch (e.g. schema validation, RBAC, or similar terminal failure).
 		fakeClient := fake.NewClientBuilder().
@@ -415,15 +412,11 @@ var _ = Describe("HandleReconciliationResult event emission", func() {
 	BeforeEach(func() {
 		ctx = context.Background()
 		obj = &promoterv1alpha1.PromotionStrategy{
-			TypeMeta: metav1.TypeMeta{
-				Kind:       "PromotionStrategy",
-				APIVersion: "promoter.argoproj.io/v1alpha1",
-			},
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       "test-strategy",
-				Namespace:  "default",
-				Generation: 1,
-			},
+			Kind:       "PromotionStrategy",
+			APIVersion: "promoter.argoproj.io/v1alpha1",
+			Name:       "test-strategy",
+			Namespace:  "default",
+			Generation: 1,
 		}
 		scheme = runtime.NewScheme()
 		_ = promoterv1alpha1.AddToScheme(scheme)
@@ -638,15 +631,11 @@ var _ = Describe("HandleReconciliationResult fallback status apply", func() {
 	BeforeEach(func() {
 		ctx = context.Background()
 		obj = &promoterv1alpha1.ArgoCDCommitStatus{
-			TypeMeta: metav1.TypeMeta{
-				Kind:       "ArgoCDCommitStatus",
-				APIVersion: "promoter.argoproj.io/v1alpha1",
-			},
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       "test-commit-status",
-				Namespace:  "default",
-				Generation: 1,
-			},
+			Kind:       "ArgoCDCommitStatus",
+			APIVersion: "promoter.argoproj.io/v1alpha1",
+			Name:       "test-commit-status",
+			Namespace:  "default",
+			Generation: 1,
 		}
 		scheme = runtime.NewScheme()
 		_ = promoterv1alpha1.AddToScheme(scheme)
@@ -864,58 +853,96 @@ var _ = Describe("HandleReconciliationResult fallback status apply", func() {
 	})
 })
 
-var _ = Describe("EnqueueChangeTransferPolicies", func() {
-	var (
-		ctx      context.Context
-		ps       *promoterv1alpha1.PromotionStrategy
-		enqueued []string // collects "namespace/name" pairs passed to enqueueCTP
-	)
+var _ = Describe("GetChangeTransferPolicyHistoryName", func() {
+	It("appends -history to the CTP name without hashing", func() {
+		ctpName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "environment/dev"))
+		Expect(utils.GetChangeTransferPolicyHistoryName(ctpName)).To(Equal(ctpName + "-history"))
+	})
 
-	BeforeEach(func() {
-		ctx = context.Background()
-		ps = &promoterv1alpha1.PromotionStrategy{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-strategy",
-				Namespace: "my-namespace",
-			},
+	It("stays within DNS-1123 subdomain length when the CTP name is already at the limit", func() {
+		ctpName := utils.KubeSafeUniqueName(strings.Repeat("a", 300) + "-env")
+		name := utils.GetChangeTransferPolicyHistoryName(ctpName)
+		Expect(len(name)).To(BeNumerically("<=", 253))
+		Expect(name).To(HaveSuffix("-history"))
+		Expect(name).To(ContainSubstring(ctpName[len(ctpName)-8:]))
+	})
+})
+
+var _ = Describe("GetScmProviderFromGitRepository", func() {
+	const controllerNamespace = "promoter-system"
+	ctx := context.Background()
+	gitRepo := &promoterv1alpha1.GitRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
+		Spec: promoterv1alpha1.GitRepositorySpec{
+			ScmProviderRef: promoterv1alpha1.ScmProviderObjectReference{Kind: promoterv1alpha1.ClusterScmProviderKind, Name: "cluster-scm"},
+		},
+	}
+
+	controllerConfiguration := func(mode promoterv1alpha1.FeatureMode) *promoterv1alpha1.ControllerConfiguration {
+		cc := &promoterv1alpha1.ControllerConfiguration{
+			ObjectMeta: metav1.ObjectMeta{Name: settings.ControllerConfigurationName, Namespace: controllerNamespace},
 		}
-		enqueued = nil
+		cc.Spec.ClusterScmProvider.Mode = mode
+		return cc
+	}
+
+	It("returns an error without reading the ClusterScmProvider when ClusterScmProvider support is disabled", func() {
+		providerGets := 0
+		fakeClient := fake.NewClientBuilder().WithScheme(utils.GetScheme()).
+			WithObjects(controllerConfiguration(promoterv1alpha1.FeatureModeDisabled)).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*promoterv1alpha1.ClusterScmProvider); ok {
+						providerGets++
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+		settingsMgr := settings.NewManager(fakeClient, fakeClient, settings.ManagerConfig{ControllerNamespace: controllerNamespace})
+
+		_, err := utils.GetScmProviderFromGitRepository(ctx, fakeClient, settingsMgr, gitRepo, gitRepo)
+		Expect(err).To(MatchError(ContainSubstring("ClusterScmProvider support is disabled")))
+		Expect(providerGets).To(Equal(0))
 	})
 
-	It("enqueues the expected CTP names for each transitioned branch", func() {
-		branches := []string{"main", "staging"}
-		utils.EnqueueChangeTransferPolicies(ctx, func(namespace, name string) {
-			enqueued = append(enqueued, namespace+"/"+name)
-		}, ps, branches, "validation transition")
+	It("reads the ClusterScmProvider when ClusterScmProvider support is enabled", func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(utils.GetScheme()).
+			WithObjects(
+				controllerConfiguration(promoterv1alpha1.FeatureModeEnabled),
+				&promoterv1alpha1.ClusterScmProvider{ObjectMeta: metav1.ObjectMeta{Name: "cluster-scm"}},
+			).Build()
+		settingsMgr := settings.NewManager(fakeClient, fakeClient, settings.ManagerConfig{ControllerNamespace: controllerNamespace})
 
-		expected := []string{
-			"my-namespace/" + utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "main")),
-			"my-namespace/" + utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "staging")),
-		}
-		Expect(enqueued).To(Equal(expected))
+		provider, err := utils.GetScmProviderFromGitRepository(ctx, fakeClient, settingsMgr, gitRepo, gitRepo)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(provider.GetName()).To(Equal("cluster-scm"))
+	})
+})
+
+var _ = Describe("UpsertChangeTransferPolicyList", func() {
+	const name = "app-environment-development"
+	ctp := func(namespace, sha string) promoterv1alpha1.ChangeTransferPolicy {
+		c := promoterv1alpha1.ChangeTransferPolicy{}
+		c.Namespace = namespace
+		c.Name = name
+		c.Status.Active.Hydrated.Sha = sha
+		return c
+	}
+
+	It("keeps same-named policies from different namespaces as separate entries", func() {
+		merged := utils.UpsertChangeTransferPolicyList(nil,
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-a", "x")},
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-b", "x")},
+		)
+		Expect(merged).To(HaveLen(2))
 	})
 
-	It("does nothing when transitionedBranches is empty", func() {
-		utils.EnqueueChangeTransferPolicies(ctx, func(namespace, name string) {
-			enqueued = append(enqueued, namespace+"/"+name)
-		}, ps, nil, "validation transition")
-
-		Expect(enqueued).To(BeEmpty())
-	})
-
-	It("does not panic when enqueueCTP is nil", func() {
-		Expect(func() {
-			utils.EnqueueChangeTransferPolicies(ctx, nil, ps, []string{"main"}, "validation transition")
-		}).NotTo(Panic())
-	})
-
-	It("uses the CTP name derived from the promotion strategy name and branch", func() {
-		var capturedName string
-		utils.EnqueueChangeTransferPolicies(ctx, func(namespace, name string) {
-			capturedName = name
-		}, ps, []string{"main"}, "validation transition")
-
-		expected := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "main"))
-		Expect(capturedName).To(Equal(expected))
+	It("replaces a policy seen again with the later copy", func() {
+		merged := utils.UpsertChangeTransferPolicyList(nil,
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-a", "old")},
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-a", "new")},
+		)
+		Expect(merged).To(HaveLen(1))
+		Expect(merged[0].Status.Active.Hydrated.Sha).To(Equal("new"))
 	})
 })

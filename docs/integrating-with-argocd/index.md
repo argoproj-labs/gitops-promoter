@@ -26,14 +26,14 @@ spec:
     spec:
       initContainers:
         - name: extension-gitops-promoter
-          image: quay.io/argoprojlabs/argocd-extension-installer:v0.0.9@sha256:d2b43c18ac1401f579f6d27878f45e253d1e3f30287471ae74e6a4315ceb0611
+          image: quay.io/argoprojlabs/argocd-extension-installer:v1.1.0@sha256:6cc786ba4dc96ba81d5010fbf92adabef15aff89753a55e22b8d829cd8b6e2a8
           env:
             - name: EXTENSION_NAME
               value: gitops-promoter
             - name: EXTENSION_URL
-              value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/gitops-promoter-argocd-extension.tar.gz
+              value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/gitops-promoter-argocd-extension.tar.gz
             - name: EXTENSION_CHECKSUM_URL
-              value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/gitops-promoter_0.37.1_checksums.txt
+              value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/gitops-promoter_0.51.0_checksums.txt
           volumeMounts:
             - name: extensions
               mountPath: /tmp/extensions/
@@ -64,14 +64,14 @@ following to your `values.yaml`:
 server:
   initContainers:
     - name: extension-gitops-promoter
-      image: quay.io/argoprojlabs/argocd-extension-installer:v0.0.9@sha256:d2b43c18ac1401f579f6d27878f45e253d1e3f30287471ae74e6a4315ceb0611
+      image: quay.io/argoprojlabs/argocd-extension-installer:v1.1.0@sha256:6cc786ba4dc96ba81d5010fbf92adabef15aff89753a55e22b8d829cd8b6e2a8
       env:
         - name: EXTENSION_NAME
           value: gitops-promoter
         - name: EXTENSION_URL
-          value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/gitops-promoter-argocd-extension.tar.gz
+          value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/gitops-promoter-argocd-extension.tar.gz
         - name: EXTENSION_CHECKSUM_URL
-          value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.37.1/gitops-promoter_0.37.1_checksums.txt
+          value: https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/gitops-promoter_0.51.0_checksums.txt
       volumeMounts:
         - name: extensions
           mountPath: /tmp/extensions/
@@ -144,6 +144,8 @@ spec:
         {{- end }}
         {{- end }}
 ```
+
+The extension also persists the selected commit and environment of the promotion explorer in the `psCommit` and `psEnv` query parameters, and the environments the history is filtered to in the `psNode` query parameter (a single branch, or several separated by commas), so a URL copied from the extension reopens the same selection.
 
 ## Deep Links
 

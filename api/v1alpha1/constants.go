@@ -26,13 +26,22 @@ const ArgoCDCommitStatusDefaultKey = "argocd-health"
 // TimedCommitStatusDefaultKey is the default commit status key for TimedCommitStatus when spec.key is omitted.
 const TimedCommitStatusDefaultKey = "timer"
 
-// PreviousEnvironmentCommitStatusKey is the commit status name used to indicate the previous environment health.
-// This value is used as the SCM commit status context (e.g. GitHub check run name) and is part of the public API.
-// Changing it will break branch protection rules and rulesets that reference this name.
-const PreviousEnvironmentCommitStatusKey = "promoter-previous-environment"
+// DependentsSuccessfulCommitStatusKey is the commit status key name used to indicate that an environment's
+// dependent environments are promoted and successful.
+const DependentsSuccessfulCommitStatusKey = "dependents-successful"
 
-// CommitStatusPreviousEnvironmentStatusesAnnotation is the label used to identify commit statuses that make up the aggregated active commit status
-const CommitStatusPreviousEnvironmentStatusesAnnotation = "promoter.argoproj.io/previous-environment-statuses"
+// DefaultOrderCommitStatusGroup is the default API group for PromotionStrategy.spec.orderCommitStatusRef.
+const DefaultOrderCommitStatusGroup = "promoter.argoproj.io"
+
+// DefaultOrderCommitStatusKind is the default kind for PromotionStrategy.spec.orderCommitStatusRef.
+const DefaultOrderCommitStatusKind = "DependentsSuccessfulCommitStatus"
+
+// LegacyPreviousEnvironmentCommitStatusKey is the commit status key used by PromotionStrategy ≤ 0.37 for
+// linear ordering. DependentsSuccessfulCommitStatus deletes orphaned CommitStatuses with this label once
+// the replacement gate is configured.
+//
+// TODO(v1.0): Remove with cleanupLegacyPreviousEnvironmentCommitStatuses.
+const LegacyPreviousEnvironmentCommitStatusKey = "promoter-previous-environment"
 
 // Finalizer constants for preventing premature resource deletion
 
@@ -62,7 +71,28 @@ const ScmProviderSecretFinalizer = "scmprovider.promoter.argoproj.io/secret-fina
 // ClusterScmProviderSecretFinalizer prevents deletion of Secret while ClusterScmProvider references it
 const ClusterScmProviderSecretFinalizer = "clusterscmprovider.promoter.argoproj.io/secret-finalizer"
 
+// RestoreActiveCommitFinalizer holds deletion until, when spec.blockEnvironment is false, the controller
+// has stamped Promoter-restore-unblocked-at on the restore commit. A delete while the field is still
+// true (for example garbage collection after the PromotionStrategy is deleted) removes the finalizer
+// without writing the note.
+const RestoreActiveCommitFinalizer = "restoreactivecommit.promoter.argoproj.io/finalizer"
+
 // InstanceIDLabel partitions resources between multiple controller installs sharing an API server.
 // Each install configures ControllerConfiguration.spec.instanceID (exact label match) or leaves it
 // unset (only unlabeled resources). Labeled and unlabeled resources are never reconciled together.
 const InstanceIDLabel = "promoter.argoproj.io/instance-id"
+
+// WebRequestCommitStatusAccessLabel grants WebRequestCommitStatuses access to the labeled object. Today the
+// controller requires it on Secrets referenced by httpRequest.authentication secretRefs (basic, bearer, oauth2,
+// tls) and refuses to read a Secret without it set to AccessAllowed, because it sends the credentials to a URL
+// the WebRequestCommitStatus author controls.
+const WebRequestCommitStatusAccessLabel = "promoter.argoproj.io/webrequestcommitstatus-access"
+
+// Access is the value of a <kind>-access label or annotation, such as WebRequestCommitStatusAccessLabel, that
+// grants resources of that kind access to the object it is set on.
+type Access string
+
+const (
+	// AccessAllowed lets every resource of the label's kind in the object's namespace use the object.
+	AccessAllowed Access = "allowed"
+)

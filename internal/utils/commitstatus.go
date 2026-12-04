@@ -27,6 +27,7 @@ func CommitStatusResourceName(ctx context.Context, parent client.Object, branch 
 // UpsertCommitStatusParams holds the parameters for creating or updating a CommitStatus via Server-Side Apply.
 type UpsertCommitStatusParams struct {
 	Parent      client.Object
+	PublishTo   *[]promoterv1alpha1.CommitStatusPublishTo
 	RepoRefName string
 	Branch      string
 	Sha         string
@@ -43,6 +44,17 @@ func UpsertCommitStatus(ctx context.Context, c client.Client, p UpsertCommitStat
 	kind := commitStatusGateKind(p.Parent)
 	gvk := promoterv1alpha1.GroupVersion.WithKind(kind)
 
+	commitStatusSpec := acv1alpha1.CommitStatusSpec().
+		WithRepositoryReference(acv1alpha1.ObjectReference().WithName(p.RepoRefName)).
+		WithName(p.Key + "/" + p.Branch).
+		WithDescription(p.Description).
+		WithPhase(p.Phase).
+		WithSha(p.Sha)
+	if p.PublishTo != nil {
+		// A non-nil list, including an empty one, is explicit. Omitting the call leaves the field unset
+		// so the API server applies the [scm] default.
+		commitStatusSpec = commitStatusSpec.WithPublishTo(*p.PublishTo)
+	}
 	commitStatusApply := acv1alpha1.CommitStatus(commitStatusName, p.Parent.GetNamespace()).
 		WithLabels(CommitStatusStandardLabels(p.Parent, p.Branch, p.Key)).
 		WithOwnerReferences(acmetav1.OwnerReference().
@@ -52,12 +64,7 @@ func UpsertCommitStatus(ctx context.Context, c client.Client, p UpsertCommitStat
 			WithUID(p.Parent.GetUID()).
 			WithController(true).
 			WithBlockOwnerDeletion(true)).
-		WithSpec(acv1alpha1.CommitStatusSpec().
-			WithRepositoryReference(acv1alpha1.ObjectReference().WithName(p.RepoRefName)).
-			WithName(p.Key + "/" + p.Branch).
-			WithDescription(p.Description).
-			WithPhase(p.Phase).
-			WithSha(p.Sha))
+		WithSpec(commitStatusSpec)
 
 	commitStatus := &promoterv1alpha1.CommitStatus{}
 	commitStatus.Name = commitStatusName
@@ -71,6 +78,9 @@ func UpsertCommitStatus(ctx context.Context, c client.Client, p UpsertCommitStat
 
 // CleanupOrphanedCommitStatuses deletes CommitStatus resources labeled for the parent gate
 // that are not in validCommitStatuses. The parent gate label key is derived from the owner's Kind.
+//
+// c must be backed by a cache with ControllerOwnerUIDField registered for CommitStatus
+// (see RegisterControllerOwnerUIDFieldIndex).
 func CleanupOrphanedCommitStatuses(
 	ctx context.Context,
 	c client.Client,
@@ -88,10 +98,14 @@ func CleanupOrphanedCommitStatuses(
 		}
 	}
 
+	// Only CommitStatuses this owner controls can be deleted below, so list by the controller-owner
+	// index rather than scanning every CommitStatus in the namespace for the label.
 	var commitStatusList promoterv1alpha1.CommitStatusList
-	err := c.List(ctx, &commitStatusList, client.InNamespace(owner.GetNamespace()), client.MatchingLabels{
-		parentLabelKey: KubeSafeLabel(owner.GetName()),
-	})
+	err := c.List(ctx, &commitStatusList,
+		client.InNamespace(owner.GetNamespace()),
+		client.MatchingFields{ControllerOwnerUIDField: string(owner.GetUID())},
+		client.MatchingLabels{parentLabelKey: KubeSafeLabel(owner.GetName())},
+	)
 	if err != nil {
 		return fmt.Errorf("failed to list CommitStatus resources: %w", err)
 	}
@@ -125,4 +139,27 @@ func CleanupOrphanedCommitStatuses(
 	}
 
 	return nil
+}
+
+// GateEnvironmentCommitStatusFromCommitStatus copies child CommitStatus spec fields onto the gate
+// status.environments[] embed.
+func GateEnvironmentCommitStatusFromCommitStatus(cs *promoterv1alpha1.CommitStatus) promoterv1alpha1.GateEnvironmentCommitStatus {
+	return promoterv1alpha1.GateEnvironmentCommitStatus{
+		Phase:       cs.Spec.Phase,
+		Description: cs.Spec.Description,
+		Url:         cs.Spec.Url,
+		ReportedSha: cs.Spec.Sha,
+	}
+}
+
+// GateEnvironmentCommitStatusDescription returns the CommitStatus description for a gate
+// environment report. When pending, pendingReason is used when non-empty.
+func GateEnvironmentCommitStatusDescription(branch string, phase promoterv1alpha1.CommitStatusPhase, pendingReason string) string {
+	if phase == promoterv1alpha1.CommitPhasePending {
+		if pendingReason != "" {
+			return pendingReason
+		}
+		return branch + " - waiting for upstream environments"
+	}
+	return branch + " - all dependent environments promoted and successful"
 }

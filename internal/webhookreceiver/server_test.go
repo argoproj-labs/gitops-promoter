@@ -16,7 +16,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -74,6 +73,13 @@ var _ = Describe("DetectProvider", func() {
 				"X-Hook-UUID": "12345-abcde",
 			},
 			expectedResult: ProviderBitbucketCloud,
+		},
+		"Bitbucket DataCenter webhook with X-Event-Key": {
+			headers: map[string]string{
+				"X-Event-Key":  "repo:refs_changed",
+				"X-Request-Id": "abcde-12345",
+			},
+			expectedResult: ProviderBitbucketDataCenter,
 		},
 		"Unknown provider - no headers": {
 			headers:        map[string]string{},
@@ -137,10 +143,8 @@ func githubPushPayload(beforeSha string) []byte {
 
 func newCTP(name string) *promoterv1alpha1.ChangeTransferPolicy {
 	return &promoterv1alpha1.ChangeTransferPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: testNamespace,
-		},
+		Name:      name,
+		Namespace: testNamespace,
 		Status: promoterv1alpha1.ChangeTransferPolicyStatus{
 			Proposed: promoterv1alpha1.CommitBranchState{
 				Hydrated: promoterv1alpha1.CommitShaState{Sha: testShaA},

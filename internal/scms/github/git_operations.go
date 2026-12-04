@@ -5,22 +5,39 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"github.com/argoproj-labs/gitops-promoter/internal/metrics"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	"github.com/bradleyfalzon/ghinstallation/v2"
-	"github.com/google/go-github/v91/github"
+	"github.com/google/go-github/v93/github"
+	"golang.org/x/sync/singleflight"
 	v1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-
-	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 )
 
 const (
 	// githubAppPrivateKeySecretKey is the key in the secret that contains the private key for the GitHub App.
 	githubAppPrivateKeySecretKey = "githubAppPrivateKey"
+
+	// defaultInstallationHitCacheTTL is how long a found installation ID is reused before it is looked up again.
+	defaultInstallationHitCacheTTL = 30 * time.Minute
+	// defaultInstallationMissCacheTTL is how long an account without the app installed is remembered before it is looked up again.
+	defaultInstallationMissCacheTTL = 1 * time.Minute
+	// defaultFindInstallationTimeout bounds one installation lookup, including the user fallback.
+	// A hung request fails that attempt for every caller waiting on it. Nothing is cached, so the failed reconcile retries later.
+	defaultFindInstallationTimeout = time.Minute
+)
+
+// installationHitCacheTTL, installationMissCacheTTL, and findInstallationTimeout are vars so tests can shorten them.
+var (
+	installationHitCacheTTL  = defaultInstallationHitCacheTTL
+	installationMissCacheTTL = defaultInstallationMissCacheTTL
+	findInstallationTimeout  = defaultFindInstallationTimeout
 )
 
 // GitAuthenticationProvider provides methods to authenticate with GitHub using a GitHub App.
@@ -148,17 +165,123 @@ func getUrls(domain string) (enterprise bool, baseUrl, uploadUrl string) {
 	return true, baseUrl, uploadUrl
 }
 
-// installationIds caches installation IDs for organizations to avoid redundant API calls.
-var installationIds = make(map[orgAppId]int64)
-
-// orgAppId is a composite key of organization and app ID for caching installation IDs.
-type orgAppId struct {
-	org string
-	id  int64
+// installationKey identifies one account's installation of a GitHub App on one host. App IDs are only unique per
+// GitHub instance, and GitHub logins are case-insensitive.
+type installationKey struct {
+	domain string
+	owner  string
+	appID  int64
 }
 
-// appInstallationIdCacheMutex protects access to the installationIds map.
-var appInstallationIdCacheMutex sync.RWMutex
+func newInstallationKey(scmProvider v1alpha1.GenericScmProvider, owner string) installationKey {
+	return installationKey{domain: scmProvider.GetSpec().GitHub.Domain, appID: scmProvider.GetSpec().GitHub.AppID, owner: strings.ToLower(owner)}
+}
+
+func (k installationKey) flightKey() string {
+	return fmt.Sprintf("%s/%d/%s", k.domain, k.appID, k.owner)
+}
+
+// cachedInstallation is the result of one finished installation lookup. An id of 0 means the app is not installed
+// on the account. It serves the ID until installationHitCacheTTL, and the miss until installationMissCacheTTL.
+type cachedInstallation struct {
+	fetched time.Time
+	id      int64
+}
+
+// installationCache stores the latest installation lookup for each account and GitHub App on a host.
+var installationCache = make(map[installationKey]cachedInstallation)
+
+// installationCacheMu protects installationCache.
+var installationCacheMu sync.RWMutex
+
+// findInstallationGroup coalesces concurrent installation lookups per GitHub host, app ID, and account.
+var findInstallationGroup singleflight.Group
+
+func lookupCachedInstallationID(key installationKey, now time.Time) (int64, bool, error) {
+	installationCacheMu.RLock()
+	defer installationCacheMu.RUnlock()
+
+	cached, ok := installationCache[key]
+	if !ok {
+		return 0, false, nil
+	}
+	age := now.Sub(cached.fetched)
+	if cached.id != 0 {
+		if age < installationHitCacheTTL {
+			return cached.id, true, nil
+		}
+		return 0, false, nil
+	}
+	if age < installationMissCacheTTL {
+		return 0, false, fmt.Errorf("installation of app %d not found for org: %s", key.appID, key.owner)
+	}
+	return 0, false, nil
+}
+
+// storeInstallation caches a finished lookup. id is 0 when the app is not installed on the account.
+func storeInstallation(key installationKey, id int64) {
+	installationCacheMu.Lock()
+	defer installationCacheMu.Unlock()
+	installationCache[key] = cachedInstallation{id: id, fetched: time.Now()}
+}
+
+// findInstallation fetches the app's installation on owner, trying the organization endpoint first and the user
+// endpoint when the owner is not an organization. It returns 0 without an error when the app is not installed.
+func findInstallation(ctx context.Context, client *github.Client, scmProvider v1alpha1.GenericScmProvider, owner string) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, findInstallationTimeout)
+	defer cancel()
+
+	lookups := []struct {
+		find      func(context.Context, string) (*github.Installation, *github.Response, error)
+		operation metrics.GitHubSCMProviderOperation
+	}{
+		{client.Apps.GetOrganizationInstallation, metrics.GitHubSCMProviderOperationGetOrgInstallation},
+		{client.Apps.GetUserInstallation, metrics.GitHubSCMProviderOperationGetUserInstallation},
+	}
+	for _, lookup := range lookups {
+		startTime := time.Now()
+		installation, resp, err := lookup.find(ctx, owner)
+		statusCode := 500
+		if resp != nil {
+			statusCode = resp.StatusCode
+		}
+		// Provider api: Nil rate limit: the app JWT budget must not overwrite the installation-token gauges.
+		metrics.RecordSCMCall(ctx, scmProvider, metrics.SCMAPIProvider, lookup.operation, statusCode, time.Since(startTime), nil)
+		if statusCode == http.StatusNotFound {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("failed to get installation of app %d for %s: %w", scmProvider.GetSpec().GitHub.AppID, owner, err)
+		}
+		return installation.GetID(), nil
+	}
+	return 0, nil
+}
+
+func resolveInstallationID(ctx context.Context, client *github.Client, scmProvider v1alpha1.GenericScmProvider, org string) (int64, error) {
+	key := newInstallationKey(scmProvider, org)
+	if id, found, err := lookupCachedInstallationID(key, time.Now()); found || err != nil {
+		return id, err
+	}
+
+	_, err, _ := findInstallationGroup.Do(key.flightKey(), func() (any, error) {
+		id, err := findInstallation(ctx, client, scmProvider, org)
+		if err != nil {
+			return nil, err
+		}
+		log.FromContext(ctx).V(4).Info("cached installation ID", "org", org, "id", id, "scmProvider", scmProvider.GetName())
+		storeInstallation(key, id)
+		return nil, nil
+	})
+	if err != nil {
+		return 0, err //nolint:wrapcheck // singleflight.Do returns the fn error unchanged
+	}
+
+	if id, found, err := lookupCachedInstallationID(key, time.Now()); found || err != nil {
+		return id, err
+	}
+	return 0, fmt.Errorf("installation of app %d not found for org: %s", key.appID, org)
+}
 
 // GetClient retrieves a GitHub client for the specified organization using the provided SCM provider and secret.
 // We return a client for API calls and a transport that gets used for git operations via GitAuthenticationProvider.
@@ -195,52 +318,33 @@ func GetClient(ctx context.Context, scmProvider v1alpha1.GenericScmProvider, sec
 		return getInstallationClient(scmProvider, secret, scmProvider.GetSpec().GitHub.InstallationID)
 	}
 
-	appInstallationIdCacheMutex.RLock()
-	if id, found := installationIds[orgAppId{org: org, id: scmProvider.GetSpec().GitHub.AppID}]; found {
-		appInstallationIdCacheMutex.RUnlock()
+	if id, found, err := lookupCachedInstallationID(newInstallationKey(scmProvider, org), time.Now()); found {
 		logger.V(4).Info("found cached installation ID", "org", org, "id", id, "scmProvider", scmProvider.GetName())
 		return getInstallationClient(scmProvider, secret, id)
-	}
-	appInstallationIdCacheMutex.RUnlock()
-
-	var allInstallations []*github.Installation
-	opts := &github.ListOptions{PerPage: 100}
-
-	startTime := time.Now()
-	// Cache the installation IDs, we take out a lock for the entire loop to avoid locking/unlocking repeatedly. We also include the single
-	// read within the write lock.
-	// This lock should also help with the fact that on restart we won't slam the GitHub API with multiple requests to list installations.
-	appInstallationIdCacheMutex.Lock()
-	for {
-		installations, resp, err := client.Apps.ListInstallations(ctx, opts)
-		if err != nil {
-			appInstallationIdCacheMutex.Unlock()
-			return nil, nil, fmt.Errorf("failed to list installations: %w", err)
-		}
-
-		allInstallations = append(allInstallations, installations...)
-
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
-	}
-	// We are logging this metric vs using prometheus because this is a provider specific metric that, and we want to try and keep prometheus metrics
-	// generic.
-	logger.Info("github list installations time", "duration", time.Since(startTime), "count", len(allInstallations))
-
-	for _, installation := range allInstallations {
-		if installation.Account != nil && installation.Account.Login != nil && installation.ID != nil {
-			installationIds[orgAppId{org: *installation.Account.Login, id: scmProvider.GetSpec().GitHub.AppID}] = *installation.ID
-			logger.V(4).Info("cached installation ID", "org", *installation.Account.Login, "id", *installation.ID, "scmProvider", scmProvider.GetName())
-		}
+	} else if err != nil {
+		return nil, nil, err
 	}
 
-	if id, found := installationIds[orgAppId{org: org, id: scmProvider.GetSpec().GitHub.AppID}]; found {
-		appInstallationIdCacheMutex.Unlock()
-		logger.V(4).Info("found cached installation ID after listing installations", "org", org, "id", id, "scmProvider", scmProvider.GetName())
-		return getInstallationClient(scmProvider, secret, id)
+	id, err := resolveInstallationID(ctx, client, scmProvider, org)
+	if err != nil {
+		return nil, nil, err
 	}
-	appInstallationIdCacheMutex.Unlock()
-	return nil, nil, fmt.Errorf("installation of app %d not found for org: %s", scmProvider.GetSpec().GitHub.AppID, org)
+	logger.V(4).Info("found installation ID after looking it up", "org", org, "id", id, "scmProvider", scmProvider.GetName())
+	return getInstallationClient(scmProvider, secret, id)
+}
+
+// resetInstallationCachesForTest clears installation lookup caches between tests.
+func resetInstallationCachesForTest() {
+	installationCacheMu.Lock()
+	clear(installationCache)
+	installationCacheMu.Unlock()
+
+	clientCacheMu.Lock()
+	clear(clientCache)
+	clientCacheMu.Unlock()
+
+	findInstallationGroup = singleflight.Group{}
+	installationHitCacheTTL = defaultInstallationHitCacheTTL
+	installationMissCacheTTL = defaultInstallationMissCacheTTL
+	findInstallationTimeout = defaultFindInstallationTimeout
 }
