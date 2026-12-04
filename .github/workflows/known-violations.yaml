@@ -1,0 +1,110 @@
+name: known-violations
+# Runs only the specs labelled known-violation: each one reproduces a violation listed under Known
+# violations in INVARIANTS.md and fails until that violation is fixed. The required test workflow leaves
+# these specs out (make test-parallel), so this check tracks them without blocking a pull request.
+# The spec step continues on error, so the check stays green while violations are open. The job
+# summary is where to read the result. Keep the check out of the branch protection's required checks.
+#
+# A known-violation spec that passes means its fix has landed: remove the label from the spec, so it
+# joins the required run, and update INVARIANTS.md.
+on:
+  push:
+    branches: [ main, 'release-*' ]
+  pull_request:
+    branches: [ main, 'release-*' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  known-violations:
+    name: Known invariant violations
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.2"
+          # The module and build caches are restored by the next step under a per-job key.
+          cache: false
+      - name: Cache Go modules and build output
+        uses: $/.github/actions/cache-go-modules
+      - name: Cache Makefile tools
+        uses: $/.github/actions/cache-make-tools
+      - name: Get dependencies
+        run: |
+          for attempt in 1 2 3; do
+            if go mod download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "go mod download failed; retrying in 5 seconds (attempt $((attempt + 1))/3)"
+              sleep 5
+            fi
+          done
+          exit 1
+      - name: Run known-violation specs
+        # These specs fail until their violation is fixed. Report through the summary, not the check.
+        continue-on-error: true
+        run: make test-known-violations
+      - name: Report a run that produced no results
+        if: ${{ !cancelled() && hashFiles('known-violations-junit.xml') == '' }}
+        run: |
+          echo "::warning title=Known invariant violations::The specs did not run (no JUnit report). See the 'Run known-violation specs' step."
+          {
+            echo "## Known invariant violations"
+            echo
+            echo "The specs did not run, so there is no result. See the log of the 'Run known-violation specs' step."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize
+        if: ${{ !cancelled() && hashFiles('known-violations-junit.xml') != '' }}
+        run: |
+          python3 - known-violations-junit.xml <<'EOF'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          failing, passing = [], []
+          for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              # Suite setup and cleanup nodes are reported too. Only specs ([It]) count here.
+              if not case.get("name", "").startswith("[It]"):
+                  continue
+              status = case.get("status", "")
+              if status in ("failed", "panicked", "timedout", "interrupted", "aborted"):
+                  failing.append(case.get("name", ""))
+              elif status == "passed":
+                  passing.append(case.get("name", ""))
+
+          lines = ["## Known invariant violations", ""]
+          lines.append(f"{len(failing)} still reproduce, {len(passing)} now pass. See INVARIANTS.md.")
+          lines.append("")
+          if passing:
+              lines += ["### Now passing", ""]
+              lines += ["Remove the known-violation label from these specs and update INVARIANTS.md.", ""]
+              lines += [f"- {name}" for name in sorted(passing)]
+              lines.append("")
+          if failing:
+              lines += ["### Still reproducing", ""]
+              lines += [f"- {name}" for name in sorted(failing)]
+
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(summary)
+          if passing:
+              print(f"::notice title=Known invariant violations::{len(passing)} known-violation spec(s) now pass. Remove their label and update INVARIANTS.md.")
+          EOF
+      - name: Upload JUnit report
+        if: ${{ !cancelled() && hashFiles('known-violations-junit.xml') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: known-violations-junit
+          path: known-violations-junit.xml
+          retention-days: 14

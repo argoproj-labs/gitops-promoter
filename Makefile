@@ -193,13 +193,21 @@ test-e2e:
 .PHONY: test-deps
 test-deps: ginkgo manifests generate fmt vet envtest
 
+# Specs labelled known-violation reproduce a violation listed in INVARIANTS.md and fail until it is
+# fixed. The required test runs leave them out. test-known-violations runs only them.
+KNOWN_VIOLATION_LABEL ?= known-violation
+
 .PHONY: test-parallel
-test-parallel: test-deps ## Run tests in parallel
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml internal/ webrequestsimulator/ test/scmserver/
+test-parallel: test-deps ## Run tests in parallel, except the known-violation specs
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml --label-filter='!$(KNOWN_VIOLATION_LABEL)' internal/ webrequestsimulator/ test/scmserver/
+
+.PHONY: test-known-violations
+test-known-violations: test-deps ## Run only the specs for violations listed in INVARIANTS.md (expected to fail until fixed)
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v --keep-going --junit-report=known-violations-junit.xml --label-filter='$(KNOWN_VIOLATION_LABEL)' internal/ webrequestsimulator/ test/scmserver/
 
 .PHONY: test-parallel-repeat3
 test-parallel-repeat3: test-deps ## Run tests in parallel 3 times to check for flakiness --repeat does not count the first run
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml --repeat=2 internal/ webrequestsimulator/ test/scmserver/
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go tool ginkgo -p -procs=4 -r -v -cover -coverprofile=cover.out -coverpkg=./... --junit-report=junit.xml --repeat=2 --label-filter='!$(KNOWN_VIOLATION_LABEL)' internal/ webrequestsimulator/ test/scmserver/
 
 # Run controller integration tests against an externally running scmserver provider.
 # Requires `make run-scm-server` in another terminal (or `make start-scm-server`). The weekly
@@ -224,7 +232,7 @@ test-scm-provider: test-deps ## Run controller tests against scmserver (see docs
 	PROMOTER_TEST_SCM_CA_FILE="$${PROMOTER_TEST_SCM_CA_FILE:-$(LOCALBIN)/scm-server-ca.pem}" \
 	PROMOTER_TEST_SCM_TOKEN="$${PROMOTER_TEST_SCM_TOKEN:-dev-token}" \
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
-	go tool ginkgo -p -procs=4 -r -v --label-filter='!fake-scm-only' --timeout $(SCM_PROVIDER_TEST_TIMEOUT) --junit-report=junit.xml internal/controller/
+	go tool ginkgo -p -procs=4 -r -v --label-filter='!fake-scm-only && !$(KNOWN_VIOLATION_LABEL)' --timeout $(SCM_PROVIDER_TEST_TIMEOUT) --junit-report=junit.xml internal/controller/
 
 ##@ Fuzzing
 
