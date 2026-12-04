@@ -431,6 +431,43 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		_, err := g.GetBranchSha(ctx, "does-not-exist", "some-sha")
 		Expect(err).To(MatchError(ContainSubstring("couldn't find remote ref")))
 	})
+
+	// git resolves origin/<branch> to a tag named origin/<branch> before the remote-tracking ref, and anyone
+	// who can push a tag can create one. A branch is read by its full remote-tracking name, and fetches bring
+	// no tags.
+	It("reads the branch tip, not a tag named origin/<branch>", func() {
+		ctx := GinkgoT().Context()
+		first := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "tag", "origin/"+branch, first)
+		mustGit(workDir, "push", "origin", "refs/tags/origin/"+branch)
+
+		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha": "dry-sha-2"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "commit", "-am", "Second commit")
+		second := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "origin", branch)
+
+		sha, err := g.GetBranchSha(ctx, branch, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sha).To(Equal(second))
+		history, err := g.GetRevListFirstParent(ctx, git.TrackingRef(branch), 10)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(history).To(Equal([]string{second, first}))
+	})
+
+	It("does not fetch a tag named origin/<branch> into the clone", func() {
+		ctx := GinkgoT().Context()
+		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha": "dry-sha-2"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "commit", "-am", "Second commit")
+		second := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "origin", branch)
+		mustGit(workDir, "tag", "origin/"+branch, second)
+		mustGit(workDir, "push", "origin", "refs/tags/origin/"+branch)
+
+		sha, err := g.GetBranchSha(ctx, branch, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sha).To(Equal(second))
+		Expect(strings.TrimSpace(mustGit(g.ClonePath(), "for-each-ref", "refs/tags"))).To(BeEmpty())
+	})
 })
 
 var _ = Describe("LsRemote", func() {
@@ -865,6 +902,31 @@ var _ = Describe("HasConflict", func() {
 		hasConflict, err := g.HasConflict(GinkgoT().Context(), "second", "active")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hasConflict).To(BeTrue())
+	})
+
+	// Tags named origin/<branch> must not change which commit a conflict is resolved against.
+	It("resolves the conflict on the proposed branch, not on a tag named origin/<branch>", func() {
+		createBranch("active", map[string]string{
+			"apps/app-one/config.yaml": "version: active\n",
+		}, "active app-one")
+		createBranch("proposed", map[string]string{
+			"apps/app-one/config.yaml": "version: proposed\n",
+		}, "proposed app-one")
+		mustGit(workDir, "tag", "origin/proposed", "HEAD")
+		mustGit(workDir, "push", "origin", "refs/tags/origin/proposed")
+
+		prepareEnvOps()
+		proposed := strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/proposed"))
+
+		hasConflict, err := g.HasConflict(GinkgoT().Context(), "proposed", "active")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hasConflict).To(BeTrue())
+
+		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed", "active")).To(Succeed())
+
+		resolved := strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/proposed"))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", resolved+"^1"))).To(Equal(proposed))
+		Expect(mustGit(tempRepoDir, "show", resolved+":apps/app-one/config.yaml")).To(Equal("version: proposed\n"))
 	})
 })
 
