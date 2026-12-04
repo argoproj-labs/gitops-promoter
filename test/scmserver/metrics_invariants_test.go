@@ -3,6 +3,7 @@ package scmserver_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"github.com/argoproj-labs/gitops-promoter/internal/utils/httpauth"
 	"github.com/argoproj-labs/gitops-promoter/test/scmserver"
 )
 
@@ -20,7 +22,8 @@ import (
 // test SCM server received with what the providers recorded in scm_calls_total. Every fixture has a ScmProvider
 // of its own, so the series of one spec are told apart by their scm_provider label.
 //
-// M1 is about the requests that count against an SCM's rate limit. INVARIANTS.md lists what counts for each SCM.
+// M5 is about the requests that lower the rate limit the gauges report: on GitHub, every request made with the
+// installation token. INVARIANTS.md lists what lowers each SCM's rate limit.
 
 const (
 	apiPullRequest  = "PullRequest"
@@ -155,12 +158,17 @@ func (w *callWindow) requests() []scmserver.RequestRecord {
 	return requests
 }
 
-// rateLimited returns the requests of the window that count against the SCM's rate limit: every API request the
-// SCM answered. The exceptions the SCMs document are requests no provider sends: on GitHub a conditional request
-// answered with 304, and GET /rate_limit. A request made as a GitHub App counts against the App's own budget.
-// Gitea and Forgejo have no limit of their own, so for them this is what a limit in front of the instance counts.
-func (w *callWindow) rateLimited() []scmserver.RequestRecord {
-	return w.answered()
+// installationRequests returns the GitHub requests of the window that were answered and made with the
+// installation token, which are the ones that lower the installation's rate limit. The test server charges each
+// of them against the limit, unless a fault answered it. Requests made as the App, with a JWT, are left out.
+func (w *callWindow) installationRequests() []scmserver.RequestRecord {
+	var requests []scmserver.RequestRecord
+	for _, request := range w.answered() {
+		if !request.Fault && !strings.HasPrefix(request.Principal, "app:") {
+			requests = append(requests, request)
+		}
+	}
+	return requests
 }
 
 // answered returns the requests of the window that got a response.
@@ -241,8 +249,8 @@ type meteredStep struct {
 	// prepare runs before the window opens.
 	prepare func(ctx context.Context, f *fixture, pr *v1alpha1.PullRequest)
 	name    string
-	// uncounted lists the providers that send a request in this step that counts against the rate limit and
-	// that scm_calls_total does not count: INVARIANTS.md V26.
+	// uncounted lists the providers that send a request in this step that scm_calls_total does not count:
+	// INVARIANTS.md V26.
 	uncounted []scmserver.Provider
 	// unsupported lists the providers that do not have the operation.
 	unsupported []scmserver.Provider
@@ -419,6 +427,18 @@ func successfulCallEntries() []TableEntry {
 		Label(knownViolationLabel), scmserver.AzureDevOps, removeLabelStep))
 }
 
+// gaugeStepEntries returns one entry for each step GitHub has, after the providers have made their first call.
+func gaugeStepEntries() []TableEntry {
+	var entries []TableEntry
+	for _, step := range meteredSteps {
+		if step.cold || slices.Contains(step.unsupported, scmserver.GitHub) {
+			continue
+		}
+		entries = append(entries, Entry(step.name, step))
+	}
+	return entries
+}
+
 func providerEntries(violating ...scmserver.Provider) []TableEntry {
 	entries := make([]TableEntry, 0, len(scmserver.AllProviders))
 	for _, p := range scmserver.AllProviders {
@@ -454,7 +474,7 @@ var _ = Describe("SCM call metrics invariants", func() {
 	})
 
 	// INVARIANTS.md M1.
-	DescribeTable("counts every request that counts against the SCM's rate limit",
+	DescribeTable("counts every request the SCM answered",
 		func(ctx SpecContext, p scmserver.Provider, step meteredStep) {
 			f := newFixture(ctx, p)
 			if !step.cold {
@@ -468,16 +488,15 @@ var _ = Describe("SCM call metrics invariants", func() {
 			window := f.watchCalls()
 			step.run(ctx, f, &pr)
 
-			rateLimited, calls := window.rateLimited(), window.calls()
-			Expect(rateLimited).NotTo(BeEmpty(), "the step sent no request")
-			Expect(totalCalls(calls)).To(Equal(len(rateLimited)), describeWindow(rateLimited, calls))
+			answered, calls := window.answered(), window.calls()
+			Expect(answered).NotTo(BeEmpty(), "the step sent no request")
+			Expect(totalCalls(calls)).To(Equal(len(answered)), describeWindow(answered, calls))
 			Expect(window.observations()).To(Equal(calls), "scm_calls_duration_seconds and scm_calls_total disagree")
 		},
 		meteredStepEntries(),
 	)
 
-	// INVARIANTS.md M1, V23. createCheckRun and updateCheckRun return before they record when the call fails. A
-	// request GitHub refuses counts against the installation's limit like any other.
+	// INVARIANTS.md M1, V23. createCheckRun and updateCheckRun return before they record when the call fails.
 	It("counts a GitHub check run call that fails", Label(knownViolationLabel), func(ctx SpecContext) {
 		f := newFixture(ctx, scmserver.GitHub)
 		f.warmUp(ctx)
@@ -495,8 +514,7 @@ var _ = Describe("SCM call metrics invariants", func() {
 			describeWindow(window.requests(), calls))
 	})
 
-	// INVARIANTS.md M1, V25. The client sends the request again, and only the last answer is recorded. Each attempt
-	// is an API request that counts against the limit.
+	// INVARIANTS.md M1, V25. The client sends the request again, and only the last answer is recorded.
 	DescribeTable("counts a request the GitLab client retries",
 		func(ctx SpecContext, status int) {
 			f := newFixture(ctx, scmserver.GitLab)
@@ -507,9 +525,9 @@ var _ = Describe("SCM call metrics invariants", func() {
 			_, err := f.prs.FindOpen(ctx, f.pullRequest("retried"))
 			Expect(err).NotTo(HaveOccurred())
 
-			rateLimited, calls := window.rateLimited(), window.calls()
-			Expect(rateLimited).To(HaveLen(2), "the client was expected to send the request twice")
-			Expect(callCodes(calls)).To(Equal(requestCodes(rateLimited)), describeWindow(rateLimited, calls))
+			answered, calls := window.answered(), window.calls()
+			Expect(answered).To(HaveLen(2), "the client was expected to send the request twice")
+			Expect(callCodes(calls)).To(Equal(requestCodes(answered)), describeWindow(answered, calls))
 		},
 		Entry("429", Label(knownViolationLabel), 429),
 		Entry("500", Label(knownViolationLabel), 500),
@@ -614,6 +632,57 @@ var _ = Describe("SCM call metrics invariants", func() {
 		requests, calls := window.requests(), window.calls()
 		Expect(requests).To(BeEmpty())
 		Expect(calls).To(BeEmpty(), describeWindow(requests, calls))
+	})
+
+	// INVARIANTS.md M5. The gauges are a snapshot of the last response, so after a step they must have dropped by
+	// the number of requests the step made with the installation token.
+	DescribeTable("updates the rate limit gauges from every request that lowers GitHub's rate limit",
+		func(ctx SpecContext, step meteredStep) {
+			f := newFixture(ctx, scmserver.GitHub)
+			f.warmUp(ctx)
+			pr := f.pullRequest("metered")
+			if step.prepare != nil {
+				step.prepare(ctx, f, &pr)
+			}
+			before := f.rateLimitGauge("remaining")
+
+			window := f.watchCalls()
+			step.run(ctx, f, &pr)
+
+			requests := window.installationRequests()
+			Expect(requests).NotTo(BeEmpty(), "the step sent no request")
+			Expect(before-f.rateLimitGauge("remaining")).To(BeNumerically("==", len(requests)),
+				describeWindow(requests, window.calls()))
+		},
+		gaugeStepEntries(),
+	)
+
+	// INVARIANTS.md M5, V32. The web request gate builds its client from the same installation transport
+	// (httpauth.ApplySCMAuth) and records its requests only in webrequest_commit_status_http_requests_total.
+	It("updates the rate limit gauges from a GitHub request the web request gate sends", Label(knownViolationLabel), func(ctx SpecContext) {
+		f := newFixture(ctx, scmserver.GitHub)
+		f.warmUp(ctx)
+		before := f.rateLimitGauge("remaining")
+
+		url := fmt.Sprintf("https://%s/api/v3/repos/%s/%s/pulls",
+			f.scmProvider.Spec.GitHub.Domain, f.gitRepo.Spec.GitHub.Owner, f.gitRepo.Spec.GitHub.Name)
+		var reported string
+		for range 3 {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			Expect(err).NotTo(HaveOccurred())
+			gate, err := httpauth.ApplySCMAuth(ctx, f.scmProvider, *f.secret, req, f.gitRepo)
+			Expect(err).NotTo(HaveOccurred())
+			resp, err := gate.Do(req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.Body.Close()).To(Succeed())
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			reported = resp.Header.Get("X-Ratelimit-Remaining")
+		}
+		remaining, err := strconv.Atoi(reported)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(remaining).To(BeNumerically("==", int(before)-3), "the gate's requests lowered the installation's limit")
+
+		Expect(f.rateLimitGauge("remaining")).To(BeNumerically("==", remaining))
 	})
 
 	// INVARIANTS.md M5, V23.

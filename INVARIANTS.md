@@ -64,7 +64,7 @@ labelled `known-violation`. An invariant is listed under each controller whose c
 | `internal/utils` | 2026-12-03, repository and SCM provider lookups only | `77c7309` | N2 |
 | `activePath` (shared active branches), wherever the code above uses it | 2026-12-04 | `77c7309` | A1–A5, R9, R10, and L6, H1, H5 and R8 again |
 | Git access: every call into `internal/git` from the controllers above | 2026-12-04 | `77c7309` | F1–F9, X6, X7, and R8 again |
-| SCM call metrics: `internal/metrics`, and every `RecordSCMCall` in the SCM providers in `internal/scms` | 2026-12-04 | `77c7309` | M1–M8, X8 |
+| SCM call metrics: `internal/metrics`, every `RecordSCMCall` in the SCM providers in `internal/scms`, and the web request gate's SCM authentication | 2026-12-04 | `77c7309` | M1–M8, X8 |
 
 ## Terms
 
@@ -376,26 +376,27 @@ the three `scm_calls_rate_limit_*` gauges from the rate limit headers of the res
 network-bound operations", and `response_code` is the HTTP response code. git traffic is counted by
 `git_operations_total` and is not covered here.
 
-`scm_calls_total` is how an operator sees what the controller draws from an SCM's rate limit, so M1
-is about the requests that count against it. What counts, from each SCM's documentation, read on
-2026-12-04:
+Two things are asked of these metrics. `scm_calls_total` counts every request the providers send
+(M1). The rate limit gauges show what is left of the limit those requests use up (M5). The gauges
+report GitHub's limit for each installation and nothing else, as `docs/monitoring/metrics.md` says.
+What lowers each SCM's limit, from its documentation, read on 2026-12-04:
 
-| SCM | What counts against its rate limit |
-|---|---|
-| GitHub | Each REST request made with the installation token counts against that installation's limit. The docs name two exceptions: a conditional request answered with 304, and `GET /rate_limit`. No provider sends either. The docs do not say that a refused request is free, and they say that asking again for a missing resource "wastes your rate limit". Requests made as the App with a JWT, which are the installation lookup and the installation token, do not draw on the installation's limit. GitHub documents no limit for them. The provider's code and the test SCM server both treat them as a budget of the App's own. |
-| GitLab | Each authenticated API request, for each user. Every response carries the `RateLimit-*` headers. On a self-managed instance the limit is off until an administrator sets it. The docs do not say whether a request answered with 429 counts. |
-| Bitbucket Cloud | Each request under `/2.0/repositories`, for each user, in a rolling hour. |
-| Bitbucket Data Center | One token for each authenticated HTTP request, git over HTTP included. An administrator turns it on. |
-| Azure DevOps | Not a number of requests. Each identity's resource consumption is limited, in a sliding five-minute window, and what a request costs depends on the operation. |
-| Gitea, Forgejo | Neither has a rate limit of its own for API requests. A limit that an operator puts in front of an instance counts what it is set to count, normally every request. |
+| SCM | What lowers its rate limit | In the gauges |
+|---|---|---|
+| GitHub | Each REST request made with an installation token lowers that installation's limit, whatever the answer. The docs name two exceptions: a conditional request answered with 304, and `GET /rate_limit`. No provider sends either. Requests made as the App with a JWT, which are the installation lookup and the installation token, do not use the installation's limit. GitHub documents no limit for them. | Yes, one series for each installation |
+| GitLab | Each authenticated API request, for each user. Every response carries `RateLimit-Limit` and `RateLimit-Remaining`. On a self-managed instance the limit is off until an administrator sets it. | No |
+| Bitbucket Cloud | Each request under `/2.0/repositories`, for each user, in a rolling hour. Responses carry the limit and whether it is nearly used up, not what remains. | No |
+| Bitbucket Data Center | One token for each authenticated HTTP request, git over HTTP included. An administrator turns it on. No rate limit headers are documented. | No |
+| Azure DevOps | Not a number of requests. Each identity's resource consumption is limited, in a sliding five-minute window. `X-RateLimit-*` headers are sent once usage nears the limit. | No |
+| Gitea, Forgejo | Neither has a rate limit of its own for API requests. | No |
 
 | ID | Invariant | Status | Where to look |
 |---|---|---|---|
-| M1 | Every request that counts against an SCM's rate limit is counted once in `scm_calls_total` and observed once in `scm_calls_duration_seconds`. | **Violated** | [V23](#v23-github-does-not-count-a-check-run-call-that-fails), [V25](#v25-gitlab-counts-one-call-for-several-requests-when-its-client-retries), [V26](#v26-some-requests-that-count-against-a-rate-limit-are-never-counted). On Gitea and Forgejo only where a limit is put in front of the instance. Spec table "counts every request that counts against the SCM's rate limit": 40 of its 52 entries hold |
+| M1 | Every request that an SCM's API answers is counted once in `scm_calls_total` and observed once in `scm_calls_duration_seconds`, whatever the answer. | **Violated** | [V23](#v23-github-does-not-count-a-check-run-call-that-fails), [V25](#v25-gitlab-counts-one-call-for-several-requests-when-its-client-retries), [V26](#v26-some-requests-are-never-counted). Spec table "counts every request the SCM answered": 40 of its 52 entries hold |
 | M2 | `response_code` is the status code the SCM sent for that request. | **Violated** on Azure DevOps and Bitbucket Cloud | [V24](#v24-azure-devops-and-bitbucket-cloud-record-a-status-code-the-scm-did-not-send). The other five record the code of the response: spec table "records the status code the SCM answered a failed call with" |
 | M3 | A request that gets no response is counted, and not under a status code. Every provider records it the same way. | **Violated** | [V27](#v27-a-call-that-gets-no-response-is-not-counted-or-is-counted-as-a-500) |
 | M4 | A counted call is a request that was sent. | **Violated** on GitHub | [V29](#v29-github-counts-calls-that-were-not-sent-while-a-rate-limit-lasts) |
-| M5 | The rate limit gauges hold what GitHub last reported for the account. Every response that carries the rate limit headers updates them, and nothing else does. | **Violated** | [V23](#v23-github-does-not-count-a-check-run-call-that-fails), [V28](#v28-a-github-response-without-rate-limit-headers-sets-the-rate-limit-gauges-to-zero). An installation lookup does not touch them, as documented: `findInstallation` passes no rate |
+| M5 | The rate limit gauges show what the SCM last reported for the limit they track. Every request that lowers that limit updates them from its response, and nothing else changes them. | **Violated** | [V23](#v23-github-does-not-count-a-check-run-call-that-fails), [V32](#v32-the-web-request-gates-github-requests-do-not-update-the-rate-limit-gauges), [V28](#v28-a-github-response-without-rate-limit-headers-sets-the-rate-limit-gauges-to-zero). The provider's pull request and check run calls that succeed hold: spec table "updates the rate limit gauges from every request that lowers GitHub's rate limit". The installation lookup leaves them alone, as it should: it uses the App's budget, and `findInstallation` passes no rate |
 | M6 | A call is labelled with the GitRepository and the ScmProvider it was made for. Where `spec.metrics.labels.gitRepository` hides the repository, its labels are blank. | Holds | `SCMCallScope` in `api/v1alpha1`, `RecordSCMCall` and `withRepositoryLabels` in `internal/metrics`; spec table "labels a call with the GitRepository and the ScmProvider it was made for", and in `internal/metrics` the specs "keeps same-named namespaced resources on separate series" and "aggregates counters and histograms with None" |
 | M7 | The `api` and `operation` labels have the values `docs/monitoring/metrics.md` lists. | **Violated** on GitHub | [V30](#v30-github-records-commit-status-updates-under-an-operation-the-docs-do-not-list) |
 | M8 | Every metric the controller records is registered, so that it is exposed, and is listed in `docs/monitoring/metrics.md`. | **Violated** | [V31](#v31-webhook_calls_total-is-recorded-but-never-exposed). Every other metric in `internal/metrics` is registered and listed |
@@ -405,13 +406,16 @@ Limits.
 - Everything here was run against the test SCM server in `test/scmserver`, not against a real SCM.
   Each spec compares that server's request log with the metric. Where a result rests on what the
   test server answers, the entry says so.
-- What counts against a rate limit was read from the documentation and tried against no SCM. The
-  specs for M1 take every API request the test server answered as one that counts. The test server
-  has a rate limiter of its own, which the specs do not read.
-- For Azure DevOps a count of requests is not the consumption that is limited. M1 can only ask
-  that no request is left out.
-- On Bitbucket Data Center a git command over HTTP takes tokens from the same bucket as the API
-  requests. `git_operations_total` counts it as one operation, and it is several HTTP requests.
+- M1 covers the requests the providers in `internal/scms` send. The web request gate also sends
+  requests to the SCM with `authentication.scm`. It counts them in
+  `webrequest_commit_status_http_requests_total`, by WebRequestCommitStatus, not by ScmProvider.
+- What lowers a rate limit was read from each SCM's documentation and tried against no SCM. The M5
+  specs rest on the test server, which charges every request made with the installation token
+  against the installation's limit and reports what remains on each response.
+- The gauges track GitHub only. GitLab reports what remains of its limit on every response, and
+  Azure DevOps reports it as usage nears the limit. The gauges read neither, as documented.
+- Whether git over HTTPS with the installation token lowers GitHub's REST API limit was not
+  checked.
 - Only the first page of a list was run. GitHub and Bitbucket Data Center record each page of a
   pull request list, which was read. Whether Bitbucket Cloud's client library fetches further pages
   on its own was not checked.
@@ -587,7 +591,7 @@ Each one has a failing spec. The specs for V1, V2, V3, V4 and V6 are in
 `internal/controller/changetransferpolicy_gating_invariants_test.go`, and the spec for V5 is in
 `test/scmserver/invariants_test.go`. From V7 on, each entry names its file. V15 to V18 are about
 [shared active branches](#shared-active-branches), V19 to V22 about [git access](#git-access), and
-V23 to V31 about [SCM call metrics](#scm-call-metrics).
+V23 to V32 about [SCM call metrics](#scm-call-metrics).
 
 ### V1: a merge request carries over to newer commits
 
@@ -1081,8 +1085,8 @@ M1, M5. `createCheckRun` and `updateCheckRun` return on an error before they rea
 GitHub answers with a 4xx or a 5xx is not counted, its duration is not observed, and the rate limit
 gauges are not updated from it. That includes the 403 that says the rate limit is used up, and the
 404 on an update that makes the controller create the check run again. Each of these requests
-counts against the installation's limit like any other. GitHub's pull request calls record before
-they look at the error, so they are not affected.
+lowers the installation's limit like any other, so the gauges miss them. GitHub's pull request calls
+record before they look at the error, so they are not affected.
 
 Every gate reports through a CommitStatus, and on GitHub each of those is a check run call. While
 GitHub rejects them, `scm_calls_total` shows no failed `CommitStatus` call. The successes just stop.
@@ -1128,8 +1132,6 @@ the request context, which not every client library passes along.
 M1. The GitLab client library sends a request again after a 429 or a 5xx, up to five more times,
 and waits between the attempts. The provider records once, when the library returns, with the last
 answer. A 429 or a 503 followed by a success is recorded as one call with `response_code="200"`.
-Each attempt is an authenticated API request, which is what GitLab's limit counts. Its docs do not
-say whether an attempt that is answered with 429 is left out.
 
 So GitLab's rate limiting and its server errors do not show in `scm_calls_total` until they outlast
 the retries. The count is low by the number of retries, and `scm_calls_duration_seconds` includes
@@ -1142,30 +1144,26 @@ Specs: the three entries of "counts a request the GitLab client retries".
 Fix direction: build the client with `gitlab.WithoutRetries()` and leave retrying to the reconcile's
 backoff, or count in the transport (V24).
 
-### V26: some requests that count against a rate limit are never counted
+### V26: some requests are never counted
 
 M1. No code records these.
 
-| Provider | Request | When | Counts against |
-|---|---|---|---|
-| GitLab | List the project's labels (`ensureProjectLabels`) | Adding labels. The label creations that follow are counted. | The user's API limit |
-| Bitbucket Data Center | Read the pull request (`getPR`) | Before every update, merge and close, for its version number | The user's token bucket |
-| Azure DevOps | `GET _apis/ResourceAreas`, and `OPTIONS _apis` | The client library looks up where the API lives: the first for each connection, and a connection is built in every reconcile. The second once for each organization while the process runs. | The identity's consumption. The docs do not say what these two cost. |
-| GitHub | `POST app/installations/<id>/access_tokens` | The installation token, about once an hour for each installation. `ghinstallation` sends it from inside the transport. | The App's own budget, not the installation's. GitHub's docs do not describe that budget. The installation lookup draws on it too, and is counted. |
-| Gitea, Forgejo | `GET /api/v1/version` | Each time a client is built: `NewClient` checks the server version. The PullRequest and CommitStatus controllers build a provider in every reconcile. `NewGiteaGitAuthenticationProvider` and its Forgejo twin build one too, which was read, not run. | Only a limit in front of the instance |
-| Gitea, Forgejo | List the repository's labels (`listAllRepoLabels`), every page | Adding and removing labels | Only a limit in front of the instance |
+| Provider | Request | When |
+|---|---|---|
+| Gitea, Forgejo | `GET /api/v1/version` | Each time a client is built: `NewClient` checks the server version. The PullRequest and CommitStatus controllers build a provider in every reconcile. `NewGiteaGitAuthenticationProvider` and its Forgejo twin build one too, which was read, not run. |
+| Gitea, Forgejo | List the repository's labels (`listAllRepoLabels`), every page | Adding and removing labels |
+| GitLab | List the project's labels (`ensureProjectLabels`) | Adding labels. The label creations that follow are counted. |
+| Bitbucket Data Center | Read the pull request (`getPR`) | Before every update, merge and close, for its version number |
+| Azure DevOps | `GET _apis/ResourceAreas`, and `OPTIONS _apis` | The client library looks up where the API lives: the first for each connection, and a connection is built in every reconcile. The second once for each organization while the process runs. |
+| GitHub | `POST app/installations/<id>/access_tokens` | The installation token, about once an hour for each installation. `ghinstallation` sends it, as the App, from inside the transport. It does not use the installation's limit, so the gauges are not concerned. |
 
-The first two rows are plain: the SCM documents that the request counts, and the metric leaves it
-out. The Azure DevOps and GitHub rows count against a limit whose terms are not documented. The
-Gitea and Forgejo rows count only where an operator has put a limit in front of the instance. There
-a reconcile that makes one counted call sends two requests.
+On Gitea and Forgejo a reconcile that makes one counted call sends two requests. Whoever compares
+`scm_calls_total` with the SCM's own request log or rate limit finds more requests than calls. On
+GitLab and Bitbucket Data Center each of these requests uses up the rate limit. A failure of one of
+these requests is not counted either: in a run that is not kept as a spec, Bitbucket Data Center
+answered the read before an update with 403, the update failed, and nothing was recorded.
 
-Whoever compares `scm_calls_total` with the SCM's own request log or rate limit finds more requests
-than calls. A failure of one of these requests is not counted either: in a run that is not kept as
-a spec, Bitbucket Data Center answered the read before an update with 403, the update failed, and
-nothing was recorded.
-
-Specs: the 12 labelled entries of "counts every request that counts against the SCM's rate limit".
+Specs: the 12 labelled entries of "counts every request the SCM answered".
 
 Fix direction: record the label lists and Bitbucket Data Center's read where they are called. Give
 Gitea and Forgejo the server version (`SetGiteaVersion`) or keep their clients between reconciles.
@@ -1256,3 +1254,28 @@ Spec: "exposes every metric a webhook delivery is recorded in", in
 `internal/metrics/registration_invariants_test.go`.
 
 Fix direction: delete the counter, or register it and list it.
+
+### V32: the web request gate's GitHub requests do not update the rate limit gauges
+
+M5. A WebRequestCommitStatus with `authentication.scm` on a GitHub repository sends its requests
+through the installation transport (`httpauth.ApplySCMAuth`, then `ApplyHTTPAuth` in the GitHub
+provider). They lower the same installation's limit as the provider's calls. `makeHTTPRequest`
+records them only in `webrequest_commit_status_http_requests_total`, so the gauges do not move.
+
+The gauges then show more remaining than GitHub has, until the provider's next call for that
+installation. A gate that polls an API every few seconds can use up the installation's limit while
+the gauges show plenty left, and an alert on a low `scm_calls_rate_limit_remaining` stays quiet
+until a pull request or check run call fails. The gate's author picks the URL and how often it is
+polled, and can be any tenant who may create a WebRequestCommitStatus (see the design point under
+[Security](#security)).
+
+The spec sends three requests through the gate's transport. GitHub reports 3 fewer remaining, and
+the gauge keeps the value from before. That `makeHTTPRequest` records nothing else was read, not
+run.
+
+Spec: "updates the rate limit gauges from a GitHub request the web request gate sends", in
+`test/scmserver/metrics_invariants_test.go`.
+
+Fix direction: update the gauges from the gate's responses when it used the SCM credential, under
+the same `scm_account` as the provider's calls. Counting in the transport (V24) would cover the
+gate as well.
