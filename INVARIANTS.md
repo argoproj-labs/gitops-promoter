@@ -46,22 +46,23 @@ controller whose code it depends on.
 
 | Controller or package | Reviewed | At commit | Invariants |
 |---|---|---|---|
-| ChangeTransferPolicy controller | 2026-12-03 | `77c7309` | G1–G6, L1–L6, R1, R2, R5, H1–H4, T1, T2, N1 |
+| ChangeTransferPolicy controller | 2026-12-03 | `77c7309` | G1–G6, L1–L6, R1, R2, R5, R9, R10, H1–H4, T1, T2, N1 |
 | PullRequest controller | 2026-12-03 | `77c7309` | P1–P6 |
-| PromotionStrategy controller | 2026-12-03 | `77c7309` | O1, O5, O6, L6 |
+| PromotionStrategy controller | 2026-12-03 | `77c7309` | O1, O5, O6, L6, A1 |
 | DependentsSuccessfulCommitStatus controller | 2026-12-03 | `77c7309` | G7, O2–O4 |
 | CommitStatus controller | 2026-12-03 | `77c7309` | C1, C2 |
 | Argo CD gate controller | 2026-12-03 | `77c7309` | C3, C4, C6, C7, X2 |
 | Git gate controller | 2026-12-03 | `77c7309` | C3, C4, C7, C8 |
-| Timed gate controller | 2026-12-03 | `77c7309` | C3, C4, C10 |
+| Timed gate controller | 2026-12-03 | `77c7309` | C3, C4, C10, A2 |
 | Scheduled gate controller | 2026-12-03 | `77c7309` | C3, C4, C9 |
 | Web request gate controller and `internal/webrequest` | 2026-12-03 | `77c7309` | C3, C4, C5, X3, X4 |
-| RestoreActiveCommit controller | 2026-12-03 | `77c7309` | R3, R6–R8 |
+| RestoreActiveCommit controller | 2026-12-03 | `77c7309` | R3, R6–R9 |
 | ChangeTransferPolicyHistory controller | 2026-12-03 | `77c7309` | H5, T1 |
 | Webhook receiver in `internal/webhookreceiver` | 2026-12-03 | `77c7309` | W1, W2, X5 |
 | SCM providers in `internal/scms` | 2026-12-03, `FindOpen`, `Merge` and commit status `Set` only | `77c7309` | G5, S1, C2, X1 |
-| `internal/git` | 2026-12-03, the restore functions and trailer parsing only | `77c7309` | R4, R6, R8, T1 |
+| `internal/git` | 2026-12-03, the restore functions and trailer parsing only. 2026-12-04, every function that takes an `activePath` | `77c7309` | R4, R6, R8–R10, T1, A1, A3, A5 |
 | `internal/utils` | 2026-12-03, repository and SCM provider lookups only | `77c7309` | N2 |
+| `activePath` (shared active branches), wherever the code above uses it | 2026-12-04 | `77c7309` | A1–A5, R9, R10, and L6, H1, H5 and R8 again |
 
 ## Terms
 
@@ -198,11 +199,22 @@ The merge head guard is G5.
 | R6 | A restore target is a commit already in the active branch's history, and is not itself a restore commit. | Holds | `ensureInHistory`, `refuseRestoreTarget`; specs "refuses a target that was never on the active branch" and "refuses a commit that carries Promoter-restored-from" |
 | R7 | A RestoreActiveCommit restores once. `spec.sha`, `spec.branch` and `spec.promotionStrategyRef` cannot change, and once `status.restoredFrom` equals `spec.sha` the controller writes nothing more to git for it except the unblock stamp (R3). | Holds | `Reconcile` in the RestoreActiveCommit controller; spec "rejects changes to spec.sha, spec.promotionStrategyRef, and spec.branch" |
 | R8 | A restore is a new commit on top of the active tip. The push is leased on the tip it was built on, so it never rewrites the branch. With an `activePath`, only that path changes. The restore's history note is pushed before the branch. | Holds | `RestoreActiveBranch`, `createRestoreCommit`, `restoreTree`; spec "replaces only activePath and keeps the rest of the active tree" |
+| R9 | On a [shared active branch](#shared-active-branches), a restore made for one PromotionStrategy does not restore or hold any other PromotionStrategy on the branch. | **Violated** | [V15](#v15-a-restore-on-a-shared-active-branch-restores-every-promotionstrategy-on-it) |
+| R10 | On a shared active branch, a restore holds its own PromotionStrategy until `spec.blockEnvironment` is set to `false` (R3). A commit another PromotionStrategy puts on the branch does not lift it. | **Violated** | [V16](#v16-another-promotionstrategys-commit-lifts-a-restores-hold) |
 
-One limit: a restore made by hand is adopted only if its `Promoter-restored-from` is a full commit
-SHA. For any other value the API server rejects the RestoreActiveCommit the ChangeTransferPolicy
-controller creates for the restore (`ensureRestoreActiveCommitForRestoreTip`), and that
-ChangeTransferPolicy's reconcile fails until the active tip changes.
+Limits:
+
+- A restore made by hand is adopted only if its `Promoter-restored-from` is a full commit SHA. For
+  any other value the API server rejects the RestoreActiveCommit the ChangeTransferPolicy controller
+  creates for the restore (`ensureRestoreActiveCommitForRestoreTip`), and that ChangeTransferPolicy's
+  reconcile fails until the active tip changes.
+- With an `activePath`, restoring to a commit made before the directory existed removes the directory
+  (`overlayPathTree`).
+- On a shared active branch, R6 refuses another PromotionStrategy's restore commit as a target too.
+  The commit before it holds the same content for this PromotionStrategy and is accepted.
+- A restore commit copies the target commit's trailers and history note. On a shared active branch the
+  target can be another PromotionStrategy's promotion, so the restore then carries that one's pull
+  request details.
 
 ## Hydrator metadata and history
 
@@ -229,6 +241,53 @@ Two limits on history:
 |---|---|---|---|
 | T1 | Promoter trailers are the final paragraph of the merge commit message, and `git interpret-trailers` parses that paragraph. | **Violated** for gate keys with `_` or `.` | `assembleCommitMessageWithTrailers`; spec "keeps the trailer block as the final paragraph after a non-empty base". Keys: [V13](#v13-a-gate-key-with-an-underscore-or-a-dot-makes-git-drop-every-trailer) |
 | T2 | No value a user controls can add a trailer line. | **Violated** for gate keys | CommitStatus URLs (CRD pattern and `isURL`) and descriptions (JSON-encoded) hold. Keys: [V4](#v4-gate-keys-accept-any-characters) |
+
+## Shared active branches
+
+`docs/structuring-your-repos.md` recommends one active branch per environment for large monorepos.
+Each PromotionStrategy sets `activePath` to its own directory. Its proposed branch is then
+`<environment branch>-next/<activePath>`, its dry SHA is read from `<activePath>/hydrator.metadata`,
+and conflict resolution and restore replace only that directory. The property this section protects
+is that PromotionStrategies on one branch do not affect each other. Restores are R9 and R10, history
+is H5, and PullRequest names are L6.
+
+| ID | Invariant | Status | Where to look |
+|---|---|---|---|
+| A1 | Every use of an `activePath` names the same directory: the proposed branch, the `hydrator.metadata` read, conflict resolution and restore. | **Violated** for a path with a trailing slash or a leading `./` | [V17](#v17-an-activepath-with-a-trailing-slash-promotes-but-cannot-resolve-a-conflict-or-restore) |
+| A2 | The time a PromotionStrategy's version has been active is not reset when another PromotionStrategy promotes on the same branch. | **Violated** | [V18](#v18-another-promotionstrategys-promotion-restarts-the-timed-gate) |
+| A3 | Conflict resolution for a PromotionStrategy with an `activePath` takes the proposed branch's content inside that directory and the active branch's content everywhere else. The result is a commit on top of the proposed tip, pushed to the proposed branch without force. | Holds | `MergeWithOursStrategyForPath`, `overlayPathTree`; specs "path-scoped merge: proposed wins inside activePath, active wins outside on conflict" and "removes files deleted in the proposed branch from activePath during conflict resolution" |
+| A4 | A PromotionStrategy with nothing new to promote opens no pull request, and its directory on the active branch does not change, while another one promotes. Two that are hydrated at the same time both promote. | Holds | specs "should keep an unchanged app at steady state while the other app receives a change" and "should hydrate and promote each app independently without cross-path interference" |
+| A5 | A proposed commit's hydrator note is never reported for another PromotionStrategy's proposed commit. | Holds | `FindMatchingHydratorNote` reads the proposed tip, then that branch's first-parent ancestors, and takes an ancestor's note only if it names the dry SHA already read from `hydrator.metadata`; spec "should not cross-contaminate proposed note dry SHAs while git notes propagate" |
+
+Limits on a shared active branch. All of these come from reading the code. None was run.
+
+- `activePath` is only required to be non-empty. Nothing checks that the PromotionStrategies on a
+  branch all set one, or that their paths are distinct and not nested.
+  `docs/structuring-your-repos.md` lists these as authoring rules and describes what breaks. The
+  proposed branch is built with `path.Join`, which resolves `.` and `..`: `apps/a/../b` proposes on
+  the same branch as `apps/b`, `.` proposes on `<branch>-next`, and `../x` proposes on a branch
+  outside `<branch>-next/`.
+- Nothing checks that a proposed commit changes only its `activePath`. The hydrator is expected to
+  keep to its directory (`docs/advanced-usage/custom-hydrator.md`). A proposed commit that also
+  changes another directory merges as it is when there is no conflict. Only conflict resolution
+  (A3) drops the changes outside `activePath`.
+- The active commit of every PromotionStrategy on the branch is the branch tip. When one promotes,
+  the active gates of all the others are evaluated again for the new tip and read `pending` until
+  each gate has reported for it (G3). The Argo CD gate reports `success` only once that
+  PromotionStrategy's Applications show the new tip as their synced revision, and a Git gate that
+  targets the active commit evaluates a commit that may be another PromotionStrategy's promotion.
+  A2 is the case where the wait starts over.
+- Gate keys must differ between PromotionStrategies on the branch. The documentation asks for this
+  and nothing enforces it. A CommitStatus is matched by key and commit only (G2), and here every
+  PromotionStrategy's active gates name the same commit. With one key, a PromotionStrategy reads the
+  other's phase until its own gate has reported for the new tip, and reads `pending` from then on
+  (G3). The first half is the unsafe direction and has the same cause as
+  [V2](#v2-a-commitstatus-in-another-namespace-releases-a-gate).
+- Changing a PromotionStrategy's `activePath` renames its proposed branch and so its PullRequest. A
+  PullRequest still open under the old name keeps the ChangeTransferPolicy's labels, so the
+  ChangeTransferPolicy then finds two and fails (L1) until the old one is closed or deleted.
+- Webhooks for pushes to a shared active branch wake no ChangeTransferPolicy. See
+  [Webhooks](#webhooks).
 
 ## Tenancy
 
@@ -345,7 +404,8 @@ receiver only on the leader or make the enqueue non-blocking.
 
 Each one has a failing spec. The specs for V1, V2, V3, V4 and V6 are in
 `internal/controller/changetransferpolicy_gating_invariants_test.go`, and the spec for V5 is in
-`test/scmserver/invariants_test.go`. From V7 on, each entry names its file.
+`test/scmserver/invariants_test.go`. From V7 on, each entry names its file. V15 to V18 are about
+[shared active branches](#shared-active-branches).
 
 ### V1: a merge request carries over to newer commits
 
@@ -395,11 +455,17 @@ therefore give the same name:
 - PromotionStrategy `payments` with branch `api-prod`, and `payments-api` with branch `prod`
 - Branches `env/prod` and `env-prod` in one PromotionStrategy
 - Repositories `acme/web-config` and `acme-web/config` with the same branch pair
+- `activePath` values `apps/payments-api` and `apps/payments/api` on one
+  [shared active branch](#shared-active-branches), which give two proposed branches and one
+  PullRequest name
 
-Both owners apply the object with forced ownership, so each would overwrite the other's. The name
-collisions are tested. Running two colliding PromotionStrategies together is not.
+Both owners apply the object with forced ownership, so each would overwrite the other's. In the
+`activePath` case the two source branches differ and `spec.sourceBranch` on a PullRequest cannot
+change, so the second ChangeTransferPolicy's apply is rejected and it cannot open a pull request while
+the first one's exists. The name collisions are tested. Running two colliding PromotionStrategies
+together is not.
 
-Specs: the three "gives two ..." specs under "ChangeTransferPolicy derived names and validation".
+Specs: the four "gives two ..." specs under "ChangeTransferPolicy derived names and validation".
 
 Fix direction: hash the parts with a separator that cannot appear in them, before sanitizing. This
 changes existing object names, so it needs a migration.
@@ -606,3 +672,106 @@ Spec: "lists only its own promotions when PromotionStrategies share an active br
 
 Fix direction: keep a commit only if its note's `Pull-request-source-branch` is this policy's proposed
 branch, or if the commit changed `activePath`.
+
+### V15: a restore on a shared active branch restores every PromotionStrategy on it
+
+Breaks R9.
+
+A restore commit is marked by its `Promoter-restored-from` trailer. `RestoreBlockState` reads that
+marker from the active tip and does not ask which directory the restore changed. R8 holds: the commit
+itself changes only the `activePath` of the PromotionStrategy it was made for. But every
+ChangeTransferPolicy on the branch then treats the tip as its own restore:
+
+- `evaluateRevertGate` holds auto-merge for all of them (R2).
+- `ensureRestoreActiveCommitForRestoreTip` adopts the tip for each ChangeTransferPolicy that has no
+  RestoreActiveCommit. It creates one for that PromotionStrategy with the same target SHA, and the
+  RestoreActiveCommit controller runs it. That PromotionStrategy's directory is rolled back to what
+  it held at the first restore's target, in a second restore commit.
+
+In the spec two applications are each promoted twice and application one is restored to the first
+version. A moment later application two is back on its first version too. Running the spec also
+showed what follows, which it does not assert: the second restore commit is now the tip, so the
+RestoreActiveCommit the user created is deleted as superseded (R5) and replaced by an adopted one,
+whose `status.blockedDrySha` is the version it restored to, not the one it moved off of.
+
+Read, not run: `spec.blockEnvironment: false` on any of these RestoreActiveCommits stamps the note of
+the tip they share, which releases every PromotionStrategy on the branch.
+
+Specs: "restores one PromotionStrategy and leaves the other one's directory alone" and "does not hold
+application two", in `internal/controller/activepath_invariants_test.go`.
+
+Fix direction: record the restored path on the restore commit and in its note, for example a
+`Promoter-restored-path` trailer, and have `RestoreBlockState` report a restore only to the
+ChangeTransferPolicy whose `activePath` matches. A restore made by hand has no such trailer. For
+those, compare the tip's tree at `activePath` with its parent's.
+
+### V16: another PromotionStrategy's commit lifts a restore's hold
+
+Breaks R10.
+
+The hold is read from the active tip alone. On a shared active branch the next commit from any other
+PromotionStrategy is a tip without the restore marker. `evaluateRevertGate` then reports no hold for
+the restored PromotionStrategy, so its next hydrated commit is auto-merged, and nobody set
+`blockEnvironment` to `false`. `deleteSupersededRestoreActiveCommits` also deletes its
+RestoreActiveCommit, because the restore is now behind the tip (R5), and deleting does not stamp the
+note (R3).
+
+Today the other commit has to be a pull request merged by hand, because V15 holds auto-merge for
+every PromotionStrategy on the branch. Once V15 is fixed, any promotion by a neighbour does it.
+
+The spec builds the branch in a local repository, restores application one with
+`RestoreActiveBranch`, adds a commit for application two, and asks `evaluateRevertGate` for
+application one's hold. The deletion of the RestoreActiveCommit was read, not run.
+
+Spec: "still holds application one after application two is promoted", in
+`internal/controller/activepath_invariants_test.go`.
+
+Fix direction: with an `activePath`, read the restore state from the most recent commit on the branch
+that changed that directory, not from the tip, and treat a RestoreActiveCommit as superseded only
+when a later commit changed that directory.
+
+### V17: an activePath with a trailing slash promotes but cannot resolve a conflict or restore
+
+Breaks A1.
+
+`activePath` is only required to be non-empty. The PromotionStrategy controller builds the proposed
+branch with `path.Join`, and `GetShaMetadataFromFile` builds the `hydrator.metadata` path the same
+way, so `apps/payments/` and `./apps/payments` promote exactly like `apps/payments`.
+`overlayPathTree` passes the value to git as written, and `git read-tree --prefix` rejects both
+spellings. A RestoreActiveCommit for such a PromotionStrategy fails on every reconcile. Conflict
+resolution uses the same function, so the first conflict between the proposed and active branches
+also fails on every reconcile and the promotion stops there. On a shared active branch conflicts are
+routine when each hydrated commit also rewrites the root `hydrator.metadata` (spec "returns true when
+disjoint app paths share modifications to root hydrator.metadata").
+
+Nothing wrong is promoted. Both operations fail before they write anything.
+
+Specs: the "with a trailing slash" and "with a leading ./" entries of "restores the directory an
+activePath names, however the path is spelled", in
+`internal/controller/activepath_invariants_test.go`. They run the restore. Conflict resolution with
+these spellings was not run.
+
+Fix direction: validate `activePath` on the PromotionStrategy, its environments, the
+ChangeTransferPolicy and the ChangeTransferPolicyHistory: no leading or trailing slash, and no empty,
+`.` or `..` segment. That also closes the `path.Join` cases listed under
+[Shared active branches](#shared-active-branches). The specs then become checks that the API rejects
+these values.
+
+### V18: another PromotionStrategy's promotion restarts the Timed gate
+
+Breaks A2.
+
+The Timed gate counts from the commit time of `status.active.hydrated`, which is the tip of the
+active branch. On a shared active branch the tip changes whenever any PromotionStrategy promotes, so
+each promotion sets the timer of every other PromotionStrategy in that environment back to zero.
+It follows that when the PromotionStrategies on a branch promote more often than the gate's duration,
+none of them gets past that environment.
+
+This holds promotions longer than asked, never shorter.
+
+Spec: "keeps one PromotionStrategy's Timed gate running while the other one promotes", in
+`internal/controller/activepath_invariants_test.go`.
+
+Fix direction: the same as [V12](#v12-the-timed-gate-counts-from-the-commit-date), counted for the
+PromotionStrategy and not for the branch: record when this PromotionStrategy's active dry SHA last
+changed and count from that.
