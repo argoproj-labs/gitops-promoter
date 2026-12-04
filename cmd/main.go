@@ -496,6 +496,15 @@ func runController(
 	}).SetupWithManager(runCtx, localManager); err != nil {
 		panic(fmt.Errorf("unable to create ScheduledCommitStatus controller: %w", err))
 	}
+	if err := (&controller.SCMCheckCommitStatusReconciler{
+		Client:      localManager.GetClient(),
+		Scheme:      localManager.GetScheme(),
+		SettingsMgr: settingsMgr,
+		Recorder:    localManager.GetEventRecorder("SCMCheckCommitStatus"),
+	}).SetupWithManager(runCtx, localManager); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "scmcheckcommitstatus")
+		panic(fmt.Errorf("unable to create SCMCheckCommitStatus controller: %w", err))
+	}
 	//+kubebuilder:scaffold:builder
 
 	if err := localManager.AddHealthzCheck("healthz", healthz.Ping); err != nil {
