@@ -407,7 +407,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoredFrom: v1, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restored.ActiveSha, RestoredFrom: v1, BlockedDrySha: activeDry}))
 
 		_, err = g.UnblockRestore(GinkgoT().Context(), restored.ActiveSha, time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC))
 		Expect(err).NotTo(HaveOccurred())
@@ -415,7 +415,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		gate, err = g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoredFrom: v1, Unblocked: true, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restored.ActiveSha, RestoredFrom: v1, Unblocked: true, BlockedDrySha: activeDry}))
 
 		ordinary, err := g.RestoreBlockState(GinkgoT().Context(), v1, "")
 		Expect(err).NotTo(HaveOccurred())
@@ -443,7 +443,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		_, err = g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
 		var released *git.RestoreAlreadyReleasedError
 		Expect(errors.As(err, &released)).To(BeTrue())
-		Expect(released.ActiveTip).To(Equal(restored.ActiveSha))
+		Expect(released.RestoreSha).To(Equal(restored.ActiveSha))
 		Expect(released.TargetSha).To(Equal(v1))
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(restored.ActiveSha))
 
@@ -486,7 +486,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
 		gate, err := g.RestoreBlockState(GinkgoT().Context(), restoreSha, "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoredFrom: v1, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restoreSha, RestoredFrom: v1, BlockedDrySha: activeDry}))
 
 		unblockPayload, err := json.Marshal(map[string][]string{
 			constants.TrailerRestoredFrom:       {v1},
@@ -500,6 +500,6 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
 		gate, err = g.RestoreBlockState(GinkgoT().Context(), restoreSha, "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoredFrom: v1, Unblocked: true, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restoreSha, RestoredFrom: v1, Unblocked: true, BlockedDrySha: activeDry}))
 	})
 })
