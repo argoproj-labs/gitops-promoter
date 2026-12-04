@@ -384,7 +384,7 @@ func calculateHistory(ctx context.Context, activeBranch, activePath string, gitO
 		return nil, fmt.Errorf("failed to fetch git notes: %w", err)
 	}
 
-	shaListActive, err := gitOperations.GetRevListFirstParent(ctx, "origin/"+activeBranch, promoterv1alpha1.MaxPromotionHistory)
+	shaListActive, err := gitOperations.GetRevListFirstParent(ctx, git.TrackingRef(activeBranch), promoterv1alpha1.MaxPromotionHistory)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get rev-list commit history for active branch %q: %w", activeBranch, err)
 	}

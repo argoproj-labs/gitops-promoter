@@ -10,7 +10,7 @@ on:
     branches: [main, 'release-*']
 
 env:
-  ARGOCD_VERSION: v3.6.3
+  ARGOCD_VERSION: v3.6.4
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,7 +33,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
           cache: 'npm'
           cache-dependency-path: |
             ui/dashboard/package-lock.json
