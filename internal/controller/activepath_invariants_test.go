@@ -377,9 +377,10 @@ var _ = Describe("Shared active branch restore state", func() {
 			restoreSha = restored.ActiveSha
 		})
 
+		// The assertions below compare the whole gate, or read unblocked and blockedDrySha, which is set
+		// only when a restore is found. That keeps them independent of what the restore field is called.
 		It("holds application one", func() {
 			gate := restoreGate(policy("app-one", activePathOne, restoreSha))
-			Expect(gate.isRestoreTip).To(BeTrue())
 			Expect(gate.unblocked).To(BeFalse())
 			Expect(gate.blockedDrySha).To(Equal(dryOneV2))
 		})
@@ -387,8 +388,7 @@ var _ = Describe("Shared active branch restore state", func() {
 		// INVARIANTS.md R9.
 		It("does not hold application two", Label(knownViolationLabel), func() {
 			gate := restoreGate(policy("app-two", activePathTwo, restoreSha))
-			Expect(gate.isRestoreTip && !gate.unblocked).To(BeFalse(),
-				"application one's restore blocks auto-merge for application two")
+			Expect(gate).To(Equal(revertGate{}), "application one's restore blocks auto-merge for application two")
 		})
 
 		// INVARIANTS.md R10.
@@ -402,9 +402,9 @@ var _ = Describe("Shared active branch restore state", func() {
 			Expect(gitOps.FetchBranch(localCtx, branch)).To(Succeed())
 
 			gate := restoreGate(policy("app-one", activePathOne, tip))
-			Expect(gate.isRestoreTip && !gate.unblocked).To(BeTrue(),
+			Expect(gate.unblocked).To(BeFalse())
+			Expect(gate.blockedDrySha).To(Equal(dryOneV2),
 				"application two's promotion released application one's restore: nobody set blockEnvironment to false")
-			Expect(gate.blockedDrySha).To(Equal(dryOneV2))
 		})
 	})
 

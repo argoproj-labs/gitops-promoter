@@ -700,10 +700,11 @@ the tip they share, which releases every PromotionStrategy on the branch.
 Specs: "restores one PromotionStrategy and leaves the other one's directory alone" and "does not hold
 application two", in `internal/controller/activepath_invariants_test.go`.
 
-Fix direction: record the restored path on the restore commit and in its note, for example a
-`Promoter-restored-path` trailer, and have `RestoreBlockState` report a restore only to the
-ChangeTransferPolicy whose `activePath` matches. A restore made by hand has no such trailer. For
-those, compare the tip's tree at `activePath` with its parent's.
+Fix: [#2486](https://github.com/argoproj-labs/gitops-promoter/pull/2486) fixes this and V16. With an
+`activePath`, the restore state is read from the most recent commit at or before the tip that changed
+that path, not from the tip. A restore then holds, and is adopted, only for the path it changed. That
+also covers restores made by hand, with no new trailer. When it merges, remove the `known-violation`
+label from the two specs, set R9 back to Holds, and delete this entry.
 
 ### V16: another PromotionStrategy's commit lifts a restore's hold
 
@@ -726,9 +727,11 @@ application one's hold. The deletion of the RestoreActiveCommit was read, not ru
 Spec: "still holds application one after application two is promoted", in
 `internal/controller/activepath_invariants_test.go`.
 
-Fix direction: with an `activePath`, read the restore state from the most recent commit on the branch
-that changed that directory, not from the tip, and treat a RestoreActiveCommit as superseded only
-when a later commit changed that directory.
+Fix: the same pull request as V15,
+[#2486](https://github.com/argoproj-labs/gitops-promoter/pull/2486). The hold is read from the most
+recent commit that changed `activePath`, so other paths' commits leave it in force, and a
+RestoreActiveCommit is superseded only once a later commit changes its `activePath`. When it merges,
+remove the `known-violation` label from the spec, set R10 back to Holds, and delete this entry.
 
 ### V17: an activePath with a trailing slash promotes but cannot resolve a conflict or restore
 
