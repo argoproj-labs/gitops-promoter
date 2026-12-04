@@ -23,9 +23,9 @@ live and you need the previous version back now, before a fix can go through the
 
 The restore runs once. `promotionStrategyRef`, `branch`, and `sha` are immutable; to restore a different version,
 create another RestoreActiveCommit. `spec.blockEnvironment` defaults to true and may be changed. Once
-that new restore is the active tip, the ChangeTransferPolicy deletes the previous one. Deletion does not stamp
-`Promoter-restore-unblocked-at`; the new tip stays blocked until its own `spec.blockEnvironment` is set to false. An object that has not recorded `status.activeSha` is left in place, as is one
-whose restore commit is still the tip or is no longer in the repository. If the active branch already has the chosen version's content, nothing is
+that new restore is in force (see [On a shared active branch](#on-a-shared-active-branch)), the ChangeTransferPolicy deletes the previous one. Deletion does not stamp
+`Promoter-restore-unblocked-at`; the new restore stays blocked until its own `spec.blockEnvironment` is set to false. An object that has not recorded `status.activeSha` is left in place, as is one
+whose restore commit is still in force or is no longer in the repository. If the active branch already has the chosen version's content, nothing is
 written, `status.blockedDrySha` stays empty, and the RestoreActiveCommit emits an `AlreadyRestored` event; the
 auto-merge block still applies while the restore note is blocked (or while the restore is still pending).
 
@@ -35,6 +35,19 @@ auto-merge block still applies while the restore note is blocked (or while the r
 > RestoreActiveCommit stays `Ready=False`. Allow the controller's identity (for example the GitHub App or deploy key) to
 > bypass that protection. When `activePath` is empty, you can make the same git writes yourself; see
 > [Restoring by hand (no activePath)](#restoring-by-hand-no-activepath).
+
+### On a shared active branch
+
+A restore is in force while its restore commit is the active tip. When the ChangeTransferPolicy sets `activePath`, it
+is in force while its restore commit is the latest commit that changed `activePath`, wherever that commit is in the
+branch's history. This matters when several PromotionStrategies share one active branch, each with its own
+`activePath` (see [Structuring your repos](../structuring-your-repos.md)):
+
+- A restore changes only the `activePath` of the PromotionStrategy it was made for, so it restores and blocks only that
+  PromotionStrategy. The others keep promoting.
+- Their promotions land on top of the restore commit without changing its `activePath`, so they do not end the block.
+  The block ends when `spec.blockEnvironment` is set to false, or when a commit changes that `activePath` again, such
+  as a promotion merged by hand.
 
 ## Rolling back
 
@@ -64,7 +77,7 @@ that Argo CD has synced the restore commit (`status.activeSha`) and that the wor
 the promotion block. With auto-sync disabled, a sync window blocking deployment, or a failed rollout, the Git restore
 can succeed while the previous workload is still serving.
 
-The restore also shows up in the environment's promotion history, marked by `restoredFrom`. A `sha` that is not in the active branch's history (for example a commit from another environment's branch or an unmerged pull request) is refused, and the Ready condition is `False` with the reason. A commit that carries `Promoter-restored-from` is itself a restore and is refused. That trailer is written on the restore commit only. The commit the restore moved off does not carry it, so that commit can be restored again. Once the active tip is already the restore of `sha` and its note carries `Promoter-restore-unblocked-at`, another RestoreActiveCommit for that same `sha` deletes itself. Nothing is written and the note is left unchanged, so the unblock stays in history and the object does not stay pending and block promotion. Deleting a RestoreActiveCommit whose restore succeeded does not stamp `Promoter-restore-unblocked-at`.
+The restore also shows up in the environment's promotion history, marked by `restoredFrom`. A `sha` that is not in the active branch's history (for example a commit from another environment's branch or an unmerged pull request) is refused, and the Ready condition is `False` with the reason. A commit that carries `Promoter-restored-from` is itself a restore and is refused. That trailer is written on the restore commit only. The commit the restore moved off does not carry it, so that commit can be restored again. Once the restore of `sha` is already in force and its note carries `Promoter-restore-unblocked-at`, another RestoreActiveCommit for that same `sha` deletes itself. Nothing is written and the note is left unchanged, so the unblock stays in history and the object does not stay pending and block promotion. Deleting a RestoreActiveCommit whose restore succeeded does not stamp `Promoter-restore-unblocked-at`.
 
 > [!NOTE]
 > Creating a RestoreActiveCommit is the authorization boundary: anyone who can create one in the PromotionStrategy's
@@ -86,7 +99,7 @@ The restore also shows up in the environment's promotion history, marked by `res
    the new commit promotes as usual. The unblock time shows up on the restore history entry as `restoreUnblockedAt`.
    If the git repository is unreachable, the RestoreActiveCommit stays until the note can be written. Deleting the
    RestoreActiveCommit while `blockEnvironment` is still true does not stamp the trailer, so deleting the
-   PromotionStrategy leaves the block in place. While the active tip is still that blocked restore, the
+   PromotionStrategy leaves the block in place. While that blocked restore is still in force, the
    ChangeTransferPolicy creates a RestoreActiveCommit (with `blockEnvironment` defaulting to true) if one is missing,
    and setting the field to false on that object is how you release it. A restore done
    [by hand](#restoring-by-hand-no-activepath) gets that object the same way; you can still stamp the trailer with
