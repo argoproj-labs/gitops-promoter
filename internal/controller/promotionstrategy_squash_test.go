@@ -18,8 +18,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -129,10 +131,16 @@ var _ = Describe("PromotionStrategy squash merge", func() {
 			for _, env := range promotionStrategy.Spec.Environments {
 				var ctp promoterv1alpha1.ChangeTransferPolicy
 				Expect(k8sClient.Get(ctx, ctpKey(env.Branch), &ctp)).To(Succeed())
-				_, err := runGitCmd(ctx, gitPath, "merge-base", "--is-ancestor", ctp.Status.Proposed.Hydrated.Sha, ctp.Status.Active.Hydrated.Sha)
-				Expect(err).To(HaveOccurred(),
-					"environment %s: proposed commit %s should not be an ancestor of the squashed tip %s",
-					env.Branch, ctp.Status.Proposed.Hydrated.Sha, ctp.Status.Active.Hydrated.Sha)
+				// git merge-base --is-ancestor exits 0 for an ancestor and 1 for a non-ancestor; any other exit (for example
+				// 128 for an unknown commit) is an error that must fail the test rather than pass it.
+				cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", ctp.Status.Proposed.Hydrated.Sha, ctp.Status.Active.Hydrated.Sha)
+				cmd.Dir = gitPath
+				out, err := cmd.CombinedOutput()
+				var exitErr *exec.ExitError
+				Expect(errors.As(err, &exitErr)).To(BeTrue(),
+					"environment %s: proposed commit %s should not be an ancestor of the squashed tip %s (err: %v, output: %s)",
+					env.Branch, ctp.Status.Proposed.Hydrated.Sha, ctp.Status.Active.Hydrated.Sha, err, out)
+				Expect(exitErr.ExitCode()).To(Equal(1), "git merge-base --is-ancestor failed: %s", out)
 			}
 		}
 	})
