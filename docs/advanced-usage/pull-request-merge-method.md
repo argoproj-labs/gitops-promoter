@@ -4,9 +4,10 @@ GitOps Promoter can merge promotion pull requests with a merge commit (`merge`) 
 (`squash`). Set `spec.pullRequest.merge.method` on the PromotionStrategy to choose; `merge` is the default when you set
 `merge` without a method.
 
-If you leave out `spec.pullRequest.merge` entirely, GitOps Promoter keeps its existing behavior: it does not squash,
-except on Bitbucket Cloud, where it uses the repository's default merge strategy, which may be squash. Set
-`method: merge` to request a merge commit on Bitbucket Cloud too.
+If you leave out `spec.pullRequest.merge` entirely, GitOps Promoter keeps its existing behavior: it does not ask for a
+merge strategy on Bitbucket Cloud or Azure DevOps, so those SCMs may apply the repository's default merge strategy or
+branch policy, which may be squash. Elsewhere it does not squash. Set `method: merge` to request a merge commit on
+Bitbucket Cloud and Azure DevOps too.
 
 ## Configure on PromotionStrategy
 
