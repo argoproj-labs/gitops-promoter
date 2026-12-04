@@ -2,7 +2,8 @@ name: known-violations
 # Runs only the specs labelled known-violation: each one reproduces a violation listed under Known
 # violations in INVARIANTS.md and fails until that violation is fixed. The required test workflow leaves
 # these specs out (make test-parallel), so this check tracks them without blocking a pull request.
-# Keep it out of the branch protection's required checks.
+# The spec step continues on error, so the check stays green while violations are open. The job
+# summary is where to read the result. Keep the check out of the branch protection's required checks.
 #
 # A known-violation spec that passes means its fix has landed: remove the label from the spec, so it
 # joins the required run, and update INVARIANTS.md.
@@ -50,11 +51,23 @@ jobs:
           done
           exit 1
       - name: Run known-violation specs
+        # These specs fail until their violation is fixed. Report through the summary, not the check.
+        continue-on-error: true
         run: make test-known-violations
+      - name: Report a run that produced no results
+        if: ${{ !cancelled() && hashFiles('known-violations-junit.xml') == '' }}
+        run: |
+          echo "::warning title=Known invariant violations::The specs did not run (no JUnit report). See the 'Run known-violation specs' step."
+          {
+            echo "## Known invariant violations"
+            echo
+            echo "The specs did not run, so there is no result. See the log of the 'Run known-violation specs' step."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Summarize
         if: ${{ !cancelled() && hashFiles('known-violations-junit.xml') != '' }}
         run: |
-          python3 - known-violations-junit.xml >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          python3 - known-violations-junit.xml <<'EOF'
+          import os
           import sys
           import xml.etree.ElementTree as ET
 
@@ -69,18 +82,24 @@ jobs:
               elif status == "passed":
                   passing.append(case.get("name", ""))
 
-          print("## Known invariant violations\n")
-          print(f"{len(failing)} still reproduce, {len(passing)} now pass. See INVARIANTS.md.\n")
+          lines = ["## Known invariant violations", ""]
+          lines.append(f"{len(failing)} still reproduce, {len(passing)} now pass. See INVARIANTS.md.")
+          lines.append("")
           if passing:
-              print("### Now passing\n")
-              print("Remove the known-violation label from these specs and update INVARIANTS.md.\n")
-              for name in sorted(passing):
-                  print(f"- {name}")
-              print()
+              lines += ["### Now passing", ""]
+              lines += ["Remove the known-violation label from these specs and update INVARIANTS.md.", ""]
+              lines += [f"- {name}" for name in sorted(passing)]
+              lines.append("")
           if failing:
-              print("### Still reproducing\n")
-              for name in sorted(failing):
-                  print(f"- {name}")
+              lines += ["### Still reproducing", ""]
+              lines += [f"- {name}" for name in sorted(failing)]
+
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(summary)
+          if passing:
+              print(f"::notice title=Known invariant violations::{len(passing)} known-violation spec(s) now pass. Remove their label and update INVARIANTS.md.")
           EOF
       - name: Upload JUnit report
         if: ${{ !cancelled() && hashFiles('known-violations-junit.xml') != '' }}

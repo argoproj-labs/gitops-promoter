@@ -20,9 +20,9 @@ Read this file before changing `internal/controller/`, `internal/git/`, `interna
 
 The required test run (`make test-parallel`, the "Continuous Integration" check) leaves out specs
 labelled `known-violation`. `make test-known-violations` runs only those, and so does the "Known
-invariant violations" check, which is not required. That check fails while any violation is still
-open, and its summary lists a labelled spec that has started to pass, which means its label is due
-to come off.
+invariant violations" check, which is not required. That check stays green: the specs are expected
+to fail, so the result is in its job summary. The summary lists the violations that still reproduce,
+and any labelled spec that has started to pass, which means its label is due to come off.
 - A new invariant takes the next free ID in its section. IDs are not reused.
 - Sections are by property, not by controller. When you review another controller, add its row to
   [Review coverage](#review-coverage) and put each invariant in the section for the property it
