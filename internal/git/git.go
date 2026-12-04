@@ -1648,6 +1648,8 @@ type RestoreResult struct {
 //	# the note unchanged. Equal tree without the marker: Unchanged, return here.
 //	git rev-parse --verify <activeTip>^{tree}
 //	git rev-list -n 1 <activeTip> -- ':(literal)<activePath>'                  # R, with activePath only; cached per commit and path
+//	git rev-list --full-history --ancestry-path <R>..<activeTip> -- ':(literal)<activePath>' # later R hidden by a merge
+//	git ls-tree <activeTip|candidate> -- ':(literal)<activePath>'             # only when that list is non-empty
 //	# activeTip's history note comes from the prefetch above (no notes show)
 //	git notes --ref=refs/notes/promoter.history show <R>                       # only when R is not activeTip
 //	git log --no-walk=unsorted --stdin -z --pretty=format:... <<< <R>          # fallback: message, only when that note is absent
@@ -1954,6 +1956,12 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 // The search uses git's default history simplification. A merge commit that kept activePath
 // unchanged from one of its parents is followed into that parent, so a restore stays found through
 // merges that brought in other paths, whichever parent the restore is on.
+//
+// When both parents match at activePath, git follows the first and drops the second, which can hide
+// a later commit on the second side, such as a restore under a path-scoped conflict resolution
+// (parents [proposed, active]) whose proposed side already had the restored content. So the commits
+// that changed activePath on the ancestry path from that first answer to sha are checked too: the
+// most recent one whose activePath content matches sha's wins.
 func (g *EnvironmentOperations) RestoreStateCommit(ctx context.Context, sha, activePath string) (string, error) {
 	if activePath == "" {
 		return sha, nil
@@ -1962,13 +1970,56 @@ func (g *EnvironmentOperations) RestoreStateCommit(ctx context.Context, sha, act
 	if commit, ok := pathCommits.get(key); ok {
 		return commit, nil
 	}
-	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "-n", "1", sha, "--", ":(literal)"+activePath)
+	pathspec := ":(literal)" + activePath
+	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "-n", "1", sha, "--", pathspec)
 	if err != nil {
 		return "", fmt.Errorf("failed to find the latest commit that changed %q at %q: %w (stderr: %s)", activePath, sha, err, stderr)
 	}
 	commit := strings.TrimSpace(stdout)
+	if commit != "" && commit != sha {
+		commit, err = g.laterPathCommit(ctx, commit, sha, pathspec)
+		if err != nil {
+			return "", err
+		}
+	}
 	pathCommits.put(key, commit)
 	return commit, nil
+}
+
+// laterPathCommit returns the most recent commit that changed pathspec, descends from commit, is an
+// ancestor of sha, and has sha's content at pathspec. It returns commit when there is none.
+func (g *EnvironmentOperations) laterPathCommit(ctx context.Context, commit, sha, pathspec string) (string, error) {
+	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "--full-history", "--ancestry-path", commit+".."+sha, "--", pathspec)
+	if err != nil {
+		return "", fmt.Errorf("failed to list commits that changed %q between %q and %q: %w (stderr: %s)", pathspec, commit, sha, err, stderr)
+	}
+	candidates := strings.Fields(stdout)
+	if len(candidates) == 0 {
+		return commit, nil
+	}
+	want, err := g.pathEntry(ctx, sha, pathspec)
+	if err != nil {
+		return "", err
+	}
+	for _, candidate := range candidates {
+		got, err := g.pathEntry(ctx, candidate, pathspec)
+		if err != nil {
+			return "", err
+		}
+		if got == want {
+			return candidate, nil
+		}
+	}
+	return commit, nil
+}
+
+// pathEntry returns the ls-tree entry for pathspec at sha, or "" when sha has nothing there.
+func (g *EnvironmentOperations) pathEntry(ctx context.Context, sha, pathspec string) (string, error) {
+	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "ls-tree", sha, "--", pathspec)
+	if err != nil {
+		return "", fmt.Errorf("failed to inspect %q at %q: %w (stderr: %s)", pathspec, sha, err, stderr)
+	}
+	return strings.TrimSpace(stdout), nil
 }
 
 // pathCommitKey identifies one RestoreStateCommit lookup: the repository, the commit searched from,

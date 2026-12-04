@@ -656,6 +656,23 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		Expect(state(resolved, appTwo)).To(Equal(git.RestoreBlock{}))
 	})
 
+	It("keeps the restore in force when both parents of a fast-forwarded merge match it at its path", func() {
+		// The proposed branch was cut while application one was still on the version it is restored
+		// to, so the resolution's parents [proposed, restore] agree at appOne. Git's default history
+		// simplification then follows the first parent and never reaches the restore.
+		mustGit(workDir, "checkout", "-q", "-b", "next", first)
+		proposed := commitApp(appTwo, dryTwoV3)
+		mustGit(workDir, "checkout", "-q", branch)
+		writeApp(appTwo, dryTwoV3)
+		tree := strings.TrimSpace(mustGit(workDir, "write-tree"))
+		resolved := strings.TrimSpace(mustGit(workDir, "commit-tree", tree, "-p", proposed, "-p", restored.ActiveSha, "-m", "Resolve conflicts for "+appTwo))
+		Expect(mustGit(workDir, "diff", "--quiet", proposed, restored.ActiveSha, "--", appOne)).To(BeEmpty(), "both parents must match at appOne")
+		pushTip(resolved)
+
+		Expect(state(resolved, appOne)).To(Equal(inForce()))
+		Expect(state(resolved, appTwo)).To(Equal(git.RestoreBlock{}))
+	})
+
 	It("ends the restore when a later commit changes its path", func() {
 		later := commitApp(appTwo, dryTwoV3)
 		own := commitApp(appOne, dryOneV3)
