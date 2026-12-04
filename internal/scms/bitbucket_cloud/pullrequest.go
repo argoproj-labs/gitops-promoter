@@ -192,6 +192,9 @@ func (pr *PullRequest) Merge(ctx context.Context, prObj v1alpha1.PullRequest) (s
 		CloseSourceBranch: false,
 		Message:           prObj.Spec.Commit.Message,
 	}
+	if prObj.Spec.Commit.IsSquash() {
+		options.MergeStrategy = bitbucket.Squash
+	}
 
 	start := time.Now()
 	result, err := pr.client.Repositories.PullRequests.Merge(options)

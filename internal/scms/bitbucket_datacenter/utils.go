@@ -150,6 +150,10 @@ type pullRequestPayload struct {
 // recovers the proposed hydrated SHA from a merge commit's second parent, which squash and rebase strategies lose.
 const mergeStrategyNoFastForward = "no-ff"
 
+// mergeStrategySquash is the Bitbucket DataCenter/Server ID of the "Squash" strategy, used when a pull request's
+// spec.commit.mergeMethod is "squash". The repository must have the strategy enabled.
+const mergeStrategySquash = "squash"
+
 // mergeRequest is the request body for merging a pull request.
 type mergeRequest struct {
 	StrategyID string `json:"strategyId"`

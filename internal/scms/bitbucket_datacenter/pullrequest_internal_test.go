@@ -104,6 +104,16 @@ var _ = Describe("PullRequest version handling", func() {
 		Expect(requests[http.MethodPost]).To(HaveKeyWithValue("message", "Promote\n\nPull-request-id: 1"))
 	})
 
+	It("merges with the squash strategy when the pull request's merge method is squash", func() {
+		prJSON = `{"id":1,"version":0,"fromRef":{"displayId":"env-next","latestCommit":"1111111111111111111111111111111111111111"},"toRef":{"displayId":"env"}}`
+		prObj.Spec.MergeSha = "1111111111111111111111111111111111111111"
+		prObj.Spec.Commit.MergeMethod = v1alpha1.PullRequestMergeMethodSquash
+		_, err := provider.Merge(context.Background(), prObj)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests[http.MethodPost]).To(HaveKeyWithValue("strategyId", "squash"))
+		Expect(requests[http.MethodPost]).To(HaveKeyWithValue("message", "Promote\n\nPull-request-id: 1"))
+	})
+
 	It("refuses to merge when the source branch moved past the expected merge SHA", func() {
 		prJSON = `{"id":1,"version":0,"fromRef":{"displayId":"env-next","latestCommit":"2222222222222222222222222222222222222222"},"toRef":{"displayId":"env"}}`
 		prObj.Spec.MergeSha = "1111111111111111111111111111111111111111"

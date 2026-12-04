@@ -96,6 +96,15 @@ type PullRequestSpec struct {
 type CommitConfiguration struct {
 	// Message is the commit message that will be written for the commit that's made when merging the PR.
 	Message string `json:"message"`
+
+	// MergeMethod is the method used to merge the pull request. Empty means "merge" (a merge commit).
+	// +kubebuilder:validation:Optional
+	MergeMethod PullRequestMergeMethod `json:"mergeMethod,omitempty"`
+}
+
+// IsSquash reports whether the pull request should be squash merged.
+func (c CommitConfiguration) IsSquash() bool {
+	return c.MergeMethod == PullRequestMergeMethodSquash
 }
 
 // PullRequestStatus defines the observed state of PullRequest

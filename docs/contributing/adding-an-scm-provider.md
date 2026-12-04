@@ -7,6 +7,13 @@ GitOps Promoter talks to source control systems through small Go packages under 
 
 You also wire the provider into the controller layer (constructor selection from `ScmProvider` / `ClusterScmProvider` spec, RBAC, and tests). Follow existing providers (for example `internal/scms/github/`) as a template for structure and error handling.
 
+## Honor the pull request merge method
+
+`Merge` must merge with the method in `PullRequest.spec.commit.mergeMethod` (see
+[Pull Request Merge Method](../advanced-usage/pull-request-merge-method.md)). Use `pullRequest.Spec.Commit.IsSquash()`
+to pick the provider's squash option, and otherwise create a merge commit. Either way, the merged target SHA is returned
+in `scms.MergeResult.CommitSHA` (or recovered later by `Get`).
+
 ## Record every SCM API call with `metrics.RecordSCMCall`
 
 Any code path that performs an **SCM HTTP API** request that should show up in operator metrics and optional debug logs **must** call `metrics.RecordSCMCall` in `internal/metrics/metrics.go` once per logical request, after the call completes (success or failure), with the HTTP status code and elapsed time. That keeps [`scm_calls_total`](../monitoring/metrics.md#scm_calls_total) / [`scm_calls_duration_seconds`](../monitoring/metrics.md#scm_calls_duration_seconds) accurate and emits the structured **`SCM API call`** debug line described in [SCM API call logs](../monitoring/logs.md#scm-api-call-logs).

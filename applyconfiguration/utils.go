@@ -215,6 +215,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &apiv1alpha1.PullRequestCommonStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("PullRequestConfiguration"):
 		return &apiv1alpha1.PullRequestConfigurationApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("PullRequestMergeSpec"):
+		return &apiv1alpha1.PullRequestMergeSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("PullRequestPolicySpec"):
 		return &apiv1alpha1.PullRequestPolicySpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("PullRequestSpec"):

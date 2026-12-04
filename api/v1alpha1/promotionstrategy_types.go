@@ -173,6 +173,31 @@ type PullRequestPolicySpec struct {
 	// Labels configures dynamic SCM labels applied to promotion pull requests.
 	// +kubebuilder:validation:Optional
 	Labels *ScmLabelsSpec `json:"labels,omitempty"`
+
+	// Merge configures how the promoter merges promotion pull requests.
+	// +kubebuilder:validation:Optional
+	Merge *PullRequestMergeSpec `json:"merge,omitempty"`
+}
+
+// PullRequestMergeMethod is the method used to merge a pull request in the SCM.
+// +kubebuilder:validation:Enum=merge;squash
+type PullRequestMergeMethod string
+
+const (
+	// PullRequestMergeMethodMerge merges the pull request with a merge commit. This is the default.
+	PullRequestMergeMethodMerge PullRequestMergeMethod = "merge"
+	// PullRequestMergeMethodSquash squashes the pull request's commits into a single commit on the target branch.
+	PullRequestMergeMethodSquash PullRequestMergeMethod = "squash"
+)
+
+// PullRequestMergeSpec configures how promotion pull requests are merged.
+type PullRequestMergeSpec struct {
+	// Method is the merge method used when the promoter merges a promotion pull request.
+	// "merge" creates a merge commit (the default). "squash" squashes the pull request into a single commit;
+	// the SCM repository must allow squash merges.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:default:=merge
+	Method PullRequestMergeMethod `json:"method,omitempty"`
 }
 
 // PromotionStrategyStatus defines the observed state of PromotionStrategy

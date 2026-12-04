@@ -278,9 +278,14 @@ func (pr *PullRequest) Merge(ctx context.Context, prObj v1alpha1.PullRequest) (s
 
 	path := fmt.Sprintf("%s/%d/merge?version=%d", prPath(projectKey, repoSlug), prID, current.Version)
 
+	strategyID := mergeStrategyNoFastForward
+	if prObj.Spec.Commit.IsSquash() {
+		strategyID = mergeStrategySquash
+	}
+
 	start := time.Now()
 	statusCode, body, err := pr.client.do(ctx, http.MethodPost, path, mergeRequest{
-		StrategyID: mergeStrategyNoFastForward,
+		StrategyID: strategyID,
 		Message:    prObj.Spec.Commit.Message,
 	})
 	if err != nil {

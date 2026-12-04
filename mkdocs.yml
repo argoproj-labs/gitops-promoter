@@ -84,6 +84,7 @@ nav:
       - Dashboard Aggregation API: advanced-usage/dashboard-apiserver.md
       - Rolling Back an Environment: advanced-usage/rolling-back.md
       - Dynamic Pull Request Labels: advanced-usage/pull-request-labels.md
+      - Pull Request Merge Method: advanced-usage/pull-request-merge-method.md
   - CRD Specs: crd-specs.md
   - Contributing:
       - Overview: contributing/index.md

@@ -176,8 +176,13 @@ func (pr *PullRequest) Merge(ctx context.Context, prObj promoterv1alpha1.PullReq
 		return scms.MergeResult{}, err
 	}
 
+	style := gitea.MergeStyleMerge
+	if prObj.Spec.Commit.IsSquash() {
+		style = gitea.MergeStyleSquash
+	}
+
 	options := gitea.MergePullRequestOption{
-		Style:        gitea.MergeStyleMerge, // TODO: make the merge style configurable
+		Style:        style,
 		Message:      prObj.Spec.Commit.Message,
 		HeadCommitId: prObj.Spec.MergeSha,
 	}

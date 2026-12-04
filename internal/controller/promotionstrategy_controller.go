@@ -327,6 +327,13 @@ func (r *PromotionStrategyReconciler) upsertChangeTransferPolicy(ctx context.Con
 			prPolicy = prPolicy.WithLabels(
 				acv1alpha1.ScmLabelsSpec().WithExpression(ps.Spec.PullRequest.Labels.Expression))
 		}
+		if ps.Spec.PullRequest.Merge != nil {
+			mergeSpec := acv1alpha1.PullRequestMergeSpec()
+			if ps.Spec.PullRequest.Merge.Method != "" {
+				mergeSpec = mergeSpec.WithMethod(ps.Spec.PullRequest.Merge.Method)
+			}
+			prPolicy = prPolicy.WithMerge(mergeSpec)
+		}
 		ctpSpec = ctpSpec.WithPullRequest(prPolicy)
 	}
 

@@ -139,6 +139,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName():                              schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestCommonStatus(ref),
 		apiv1alpha1.PullRequestConfiguration{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestConfiguration(ref),
 		apiv1alpha1.PullRequestList{}.OpenAPIModelName():                                      schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestList(ref),
+		apiv1alpha1.PullRequestMergeSpec{}.OpenAPIModelName():                                 schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestMergeSpec(ref),
 		apiv1alpha1.PullRequestPolicySpec{}.OpenAPIModelName():                                schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestPolicySpec(ref),
 		apiv1alpha1.PullRequestSpec{}.OpenAPIModelName():                                      schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestSpec(ref),
 		apiv1alpha1.PullRequestStatus{}.OpenAPIModelName():                                    schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestStatus(ref),
@@ -1987,6 +1988,13 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_CommitConfiguration(ref c
 						SchemaProps: spec.SchemaProps{
 							Description: "Message is the commit message that will be written for the commit that's made when merging the PR.",
 							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"mergeMethod": {
+						SchemaProps: spec.SchemaProps{
+							Description: "MergeMethod is the method used to merge the pull request. Empty means \"merge\" (a merge commit).",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -5216,6 +5224,26 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestList(ref commo
 	}
 }
 
+func schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestMergeSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PullRequestMergeSpec configures how promotion pull requests are merged.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"method": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Method is the merge method used when the promoter merges a promotion pull request. \"merge\" creates a merge commit (the default). \"squash\" squashes the pull request into a single commit; the SCM repository must allow squash merges.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestPolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -5229,11 +5257,17 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_PullRequestPolicySpec(ref
 							Ref:         ref(apiv1alpha1.ScmLabelsSpec{}.OpenAPIModelName()),
 						},
 					},
+					"merge": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Merge configures how the promoter merges promotion pull requests.",
+							Ref:         ref(apiv1alpha1.PullRequestMergeSpec{}.OpenAPIModelName()),
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			apiv1alpha1.ScmLabelsSpec{}.OpenAPIModelName()},
+			apiv1alpha1.PullRequestMergeSpec{}.OpenAPIModelName(), apiv1alpha1.ScmLabelsSpec{}.OpenAPIModelName()},
 	}
 }
 

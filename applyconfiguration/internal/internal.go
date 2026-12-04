@@ -479,6 +479,9 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.CommitConfiguration
   map:
     fields:
+    - name: mergeMethod
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestMergeMethod
     - name: message
       type:
         scalar: string
@@ -1494,12 +1497,24 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: workQueue
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WorkQueue
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestMergeMethod
+  scalar: string
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestMergeSpec
+  map:
+    fields:
+    - name: method
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestMergeMethod
+      default: merge
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestPolicySpec
   map:
     fields:
     - name: labels
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ScmLabelsSpec
+    - name: merge
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestMergeSpec
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestSpec
   map:
     fields:

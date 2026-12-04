@@ -289,6 +289,21 @@ spec:
                     required:
                     - expression
                     type: object
+                  merge:
+                    description: Merge configures how the promoter merges promotion
+                      pull requests.
+                    properties:
+                      method:
+                        default: merge
+                        description: |-
+                          Method is the merge method used when the promoter merges a promotion pull request.
+                          "merge" creates a merge commit (the default). "squash" squashes the pull request into a single commit;
+                          the SCM repository must allow squash merges.
+                        enum:
+                        - merge
+                        - squash
+                        type: string
+                    type: object
                 type: object
             required:
             - environments

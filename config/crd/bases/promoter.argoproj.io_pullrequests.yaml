@@ -73,6 +73,13 @@ spec:
                 description: Commit contains configuration for how we will merge/squash/etc
                   the pull request.
                 properties:
+                  mergeMethod:
+                    description: MergeMethod is the method used to merge the pull
+                      request. Empty means "merge" (a merge commit).
+                    enum:
+                    - merge
+                    - squash
+                    type: string
                   message:
                     description: Message is the commit message that will be written
                       for the commit that's made when merging the PR.

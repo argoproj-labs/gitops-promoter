@@ -278,9 +278,21 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	}
 	beforeSha = strings.TrimSpace(beforeSha)
 
-	_, err = pr.runGitCmd(ctx, gitPath, "merge", "--no-ff", "origin/"+pullRequest.Spec.SourceBranch, "-m", pullRequest.Spec.Commit.Message)
-	if err != nil {
-		return scms.MergeResult{}, err
+	if pullRequest.Spec.Commit.IsSquash() {
+		// Squash merge: stage the source branch's changes and commit them as a single, single-parent commit.
+		_, err = pr.runGitCmd(ctx, gitPath, "merge", "--squash", "origin/"+pullRequest.Spec.SourceBranch)
+		if err != nil {
+			return scms.MergeResult{}, err
+		}
+		_, err = pr.runGitCmd(ctx, gitPath, "commit", "--allow-empty", "--allow-empty-message", "-m", pullRequest.Spec.Commit.Message)
+		if err != nil {
+			return scms.MergeResult{}, err
+		}
+	} else {
+		_, err = pr.runGitCmd(ctx, gitPath, "merge", "--no-ff", "origin/"+pullRequest.Spec.SourceBranch, "-m", pullRequest.Spec.Commit.Message)
+		if err != nil {
+			return scms.MergeResult{}, err
+		}
 	}
 
 	mergedTargetSha, err := pr.runGitCmd(ctx, gitPath, "rev-parse", "HEAD")

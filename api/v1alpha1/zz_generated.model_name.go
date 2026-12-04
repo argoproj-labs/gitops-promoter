@@ -541,6 +541,11 @@ func (in PullRequestList) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in PullRequestMergeSpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.PullRequestMergeSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in PullRequestPolicySpec) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.PullRequestPolicySpec"
 }

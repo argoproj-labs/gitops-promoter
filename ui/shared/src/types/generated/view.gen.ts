@@ -398,6 +398,8 @@ export type components = {
         };
         /** @description CommitConfiguration defines the commit configuration for how we will merge/squash/etc the pull request. */
         CommitConfiguration: {
+            /** @description MergeMethod is the method used to merge the pull request. Empty means "merge" (a merge commit). */
+            mergeMethod?: string;
             /**
              * @description Message is the commit message that will be written for the commit that's made when merging the PR.
              * @default
@@ -1563,10 +1565,17 @@ export type components = {
             /** @description Url is the URL of the pull request. */
             url?: string;
         };
+        /** @description PullRequestMergeSpec configures how promotion pull requests are merged. */
+        PullRequestMergeSpec: {
+            /** @description Method is the merge method used when the promoter merges a promotion pull request. "merge" creates a merge commit (the default). "squash" squashes the pull request into a single commit; the SCM repository must allow squash merges. */
+            method?: string;
+        };
         /** @description PullRequestPolicySpec configures SCM pull request behavior for a promotion policy. */
         PullRequestPolicySpec: {
             /** @description Labels configures dynamic SCM labels applied to promotion pull requests. */
             labels?: components["schemas"]["ScmLabelsSpec"];
+            /** @description Merge configures how the promoter merges promotion pull requests. */
+            merge?: components["schemas"]["PullRequestMergeSpec"];
         };
         /** @description PullRequestSpec defines the desired state of PullRequest */
         PullRequestSpec: {

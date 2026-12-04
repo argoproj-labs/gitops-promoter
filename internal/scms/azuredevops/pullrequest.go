@@ -227,6 +227,9 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 		MergeCommitMessage: &pullRequest.Spec.Commit.Message,
 		DeleteSourceBranch: &[]bool{false}[0], // Keep source branch by default
 	}
+	if pullRequest.Spec.Commit.IsSquash() {
+		completionOptions.MergeStrategy = &git.GitPullRequestMergeStrategyValues.Squash
+	}
 
 	// Set merge status to completed
 	status := git.PullRequestStatusValues.Completed

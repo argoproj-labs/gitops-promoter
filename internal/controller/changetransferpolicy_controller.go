@@ -1134,8 +1134,13 @@ func reconcileProposedTrailersWithMergeCommit(ctx context.Context, recorder even
 		constants.PromotionHistoryNoteMergeCommitSnapshotMismatchMessage, livePR.Name, snapshotDrySha, mergedDrySha)
 
 	trailers[constants.TrailerShaDryProposed] = []string{mergedDrySha}
-	if mergedHydratedSha := mergeCommitSecondParent(ctx, gitOperations, mergedTargetSha); mergedHydratedSha != "" {
-		trailers[constants.TrailerShaHydratedProposed] = []string{mergedHydratedSha}
+	// A squash merge has no second parent pointing at the proposed tip. Some SCMs (e.g. GitLab with merge commits
+	// enabled) still create a merge commit on top of the squash commit, whose second parent is the squash commit
+	// rather than the proposed hydrated sha, so only trust the second parent for non-squash merges.
+	if !livePR.Spec.Commit.IsSquash() {
+		if mergedHydratedSha := mergeCommitSecondParent(ctx, gitOperations, mergedTargetSha); mergedHydratedSha != "" {
+			trailers[constants.TrailerShaHydratedProposed] = []string{mergedHydratedSha}
+		}
 	}
 	// Persist the mismatch marker into the note so history readers know proposed SHAs were reconstructed from
 	// the merge commit and other snapshot-derived trailers (especially commit statuses) may not reflect what merged.
@@ -1173,6 +1178,15 @@ func mergeCommitSecondParent(ctx context.Context, gitOperations *git.Environment
 		return ""
 	}
 	return parents[1]
+}
+
+// pullRequestMergeMethod returns the merge method configured on the ChangeTransferPolicy's pull request policy,
+// or "" when none is configured (the SCM providers then merge with a merge commit).
+func pullRequestMergeMethod(ctp *promoterv1alpha1.ChangeTransferPolicy) promoterv1alpha1.PullRequestMergeMethod {
+	if ctp.Spec.PullRequest == nil || ctp.Spec.PullRequest.Merge == nil {
+		return ""
+	}
+	return ctp.Spec.PullRequest.Merge.Method
 }
 
 // ctpPullRequestListOptions returns list options for PullRequests owned by this ChangeTransferPolicy.
@@ -1219,8 +1233,12 @@ func pullRequestApplyOwnedByChangeTransferPolicy(pr *promoterv1alpha1.PullReques
 	if pr.Spec.Description != "" {
 		prSpec = prSpec.WithDescription(pr.Spec.Description)
 	}
-	if pr.Spec.Commit.Message != "" {
-		prSpec = prSpec.WithCommit(acv1alpha1.CommitConfiguration().WithMessage(pr.Spec.Commit.Message))
+	if pr.Spec.Commit.Message != "" || pr.Spec.Commit.MergeMethod != "" {
+		commit := acv1alpha1.CommitConfiguration().WithMessage(pr.Spec.Commit.Message)
+		if pr.Spec.Commit.MergeMethod != "" {
+			commit = commit.WithMergeMethod(pr.Spec.Commit.MergeMethod)
+		}
+		prSpec = prSpec.WithCommit(commit)
 	}
 	if len(pr.Spec.Labels) > 0 {
 		prSpec = prSpec.WithLabels(pr.Spec.Labels...)
@@ -1554,7 +1572,7 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 			TargetBranch:        ctp.Spec.ActiveBranch,
 			SourceBranch:        ctp.Spec.ProposedBranch,
 			Description:         description,
-			Commit:              promoterv1alpha1.CommitConfiguration{Message: commitMessage},
+			Commit:              promoterv1alpha1.CommitConfiguration{Message: commitMessage, MergeMethod: pullRequestMergeMethod(ctp)},
 			MergeSha:            ctp.Status.Proposed.Hydrated.Sha,
 			State:               prState,
 		},
