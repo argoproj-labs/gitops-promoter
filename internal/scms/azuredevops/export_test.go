@@ -2,6 +2,7 @@ package azuredevops
 
 import (
 	"context"
+	"time"
 
 	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 )
@@ -31,4 +32,11 @@ func SetWorkloadIdentityTokenFunc(f func(context.Context, *v1alpha1.AzureWorkloa
 	original := workloadIdentityTokenFunc
 	workloadIdentityTokenFunc = f
 	return func() { workloadIdentityTokenFunc = original }
+}
+
+// AzdoPullRequestGetter exposes azdoPullRequestGetter to package azuredevops_test.
+type AzdoPullRequestGetter = azdoPullRequestGetter
+
+func WaitForCompletion(ctx context.Context, gitClient AzdoPullRequestGetter, gitRepo *v1alpha1.GitRepository, prID int, timeout, interval time.Duration) (string, error) {
+	return waitForCompletion(ctx, gitClient, gitRepo, prID, timeout, interval)
 }
