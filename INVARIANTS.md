@@ -899,7 +899,10 @@ calls `LsRemote`.
 Spec: "finds a branch when another branch's name ends with it", in
 `internal/git/access_invariants_test.go`.
 
-Fix direction: ask for `refs/heads/<branch>` and keep the exact matches only, as `lsRemoteRefs` does.
+Fix: [#2488](https://github.com/argoproj-labs/gitops-promoter/pull/2488) asks for
+`refs/heads/<branch>` through `lsRemoteRefs` and keeps the exact matches only. A branch that exists
+only as the end of a longer name is then reported missing. When it merges, remove the
+`known-violation` label from the spec and delete this entry. F2 holds again once V20 is fixed too.
 
 ### V20: a tag named `origin/<branch>` is read instead of the branch
 
@@ -926,9 +929,11 @@ Anyone who can push a tag can cause it. Tags are protected separately from branc
 Spec: "reads a branch, not a tag named origin/\<branch>", in `internal/git/access_invariants_test.go`.
 It uses a lightweight tag.
 
-Fix direction: fetch with `--no-tags`, and name the branch `refs/remotes/origin/<branch>` wherever
-`origin/<branch>` is used now (`GetBranchSha`, `HasConflict`, both conflict resolutions,
-`restoreTree`, `calculateHistory`).
+Fix: [#2489](https://github.com/argoproj-labs/gitops-promoter/pull/2489) fetches with `--no-tags`
+and reads every branch as `refs/remotes/origin/<branch>`, through the now exported `TrackingRef`:
+`GetBranchSha`, `HasConflict`, both conflict resolutions, the restore and `calculateHistory`. When it
+merges, remove the `known-violation` label from the spec and delete this entry. F2 holds again once
+V19 is fixed too.
 
 ### V21: a line break in activePath makes a metadata read answer for another object
 
@@ -977,6 +982,10 @@ stalls. Each of their ChangeTransferPolicies then holds one of the workers every
 Spec: "stops when its context ends while the remote does not answer", in
 `internal/git/access_invariants_test.go`.
 
-Fix direction: set `cmd.WaitDelay`, or kill git's process group, so the call returns once the context
-ends. Then give each reconcile, or each remote command, a deadline, and set git's
-`http.lowSpeedLimit` and `http.lowSpeedTime`.
+Fix: [#2490](https://github.com/argoproj-labs/gitops-promoter/pull/2490) runs git in a process group
+of its own on Unix and kills the whole group when the context ends, with a 10-second `WaitDelay` as a
+backstop, which is the only stop on Windows. git also gives up on an HTTP request that receives less
+than 1 byte per second for 60 seconds. The operator can change that with `GIT_HTTP_LOW_SPEED_LIMIT`
+and `GIT_HTTP_LOW_SPEED_TIME`. No deadline is added for a whole reconcile, so a slow transfer that
+keeps moving still runs to completion. When it merges, remove the `known-violation` label from the
+spec, set F7 back to Holds with its deadline described as that stall limit, and delete this entry.
