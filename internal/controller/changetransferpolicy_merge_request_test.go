@@ -277,7 +277,6 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 			expectMergeRequestKept(firstProposedSha)
 		})
-
 	})
 
 	It("withdraws a merge request the SCM has not completed when a RestoreActiveCommit is created", Label(fakeSCMOnlyLabel), func() {
