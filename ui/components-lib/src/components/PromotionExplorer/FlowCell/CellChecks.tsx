@@ -1,4 +1,7 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
+import { FiChevronDown, FiChevronUp } from 'react-icons/fi';
+import { commitStatusPlugins } from '@shared/components/plugins';
+import { getChecks } from '@shared/utils/PSData';
 import type { EnrichedBranchCommitStatus } from '@shared/types/promotion';
 import { safeHttpUrl } from '../helpers';
 import { hiddenRowsBelow, useScrollOverflow } from './useScrollOverflow';
@@ -46,14 +49,27 @@ const stopActivation = (e: React.KeyboardEvent) => {
   if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
 };
 
-const CheckRow: React.FC<{ status: EnrichedBranchCommitStatus; tone: CheckTone }> = ({
-  status,
-  tone,
-}) => {
+let panelSeq = 0;
+
+const CheckRow: React.FC<{
+  status: EnrichedBranchCommitStatus;
+  tone: CheckTone;
+  branch: string;
+}> = ({ status, tone, branch }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [panelId] = useState(() => `cell-check-panel-${++panelSeq}`);
   const href = safeHttpUrl(status.url);
+  const surface = status.kind ? commitStatusPlugins[status.kind]?.cell : undefined;
+  const context =
+    surface && status.manager
+      ? { check: getChecks([status], branch)[0], manager: status.manager }
+      : undefined;
+  const Header = context ? surface?.header : undefined;
+  const Content = context ? surface?.content : undefined;
+
   return (
     <li
-      className={`cell-check cell-check--${tone}`}
+      className={`cell-check cell-check--${tone}${Content ? ' cell-check--expandable' : ''}`}
       title={`${status.key}: ${TONE_LABEL[tone]}${status.description ? ` - ${status.description}` : ''}`}
     >
       <CheckIcon tone={tone} />
@@ -67,12 +83,44 @@ const CheckRow: React.FC<{ status: EnrichedBranchCommitStatus; tone: CheckTone }
           onClick={(e) => e.stopPropagation()}
           onKeyDown={stopActivation}
         >
-          {status.key}
+          {Header && context ? <Header {...context} /> : status.key}
         </a>
       ) : (
-        <span className="cell-check__name">{status.key}</span>
+        <span className="cell-check__name">
+          {Header && context ? <Header {...context} /> : status.key}
+        </span>
       )}
       <span className="hp-sr-only">{TONE_LABEL[tone]}</span>
+      {Content && context && (
+        <>
+          <button
+            type="button"
+            className="cell-check__toggle"
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded((prev) => !prev);
+            }}
+            onKeyDown={stopActivation}
+          >
+            <span className="hp-sr-only">
+              {expanded ? 'Hide details for ' : 'Show details for '}
+              {status.key}
+            </span>
+            {expanded ? <FiChevronUp aria-hidden="true" /> : <FiChevronDown aria-hidden="true" />}
+          </button>
+          <div
+            id={panelId}
+            className="cell-check__panel"
+            hidden={!expanded}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={stopActivation}
+          >
+            <Content {...context} />
+          </div>
+        </>
+      )}
     </li>
   );
 };
@@ -120,7 +168,7 @@ const CellChecks: React.FC<{
         onKeyDown={stopActivation}
       >
         {checks.map(({ s, tone }) => (
-          <CheckRow key={s.key} status={s} tone={tone} />
+          <CheckRow key={s.key} status={s} tone={tone} branch={branch} />
         ))}
       </ul>
       {hiddenBelow > 0 && (
