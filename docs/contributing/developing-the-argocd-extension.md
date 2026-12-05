@@ -61,3 +61,113 @@ To test **only** your local build:
 4. Hard-refresh the Argo CD UI to load the new extension.
 
 When you are done testing, re-apply your extension patch (e.g. the one from the [Integrating with Argo CD index](../integrating-with-argocd/index.md#ui-extension)) and restart the deployment to restore the release extension.
+
+## Commit status UI plugins
+
+A commit status UI plugin replaces the generic rendering of a commit status in the Promotion Explorer. Plugins apply to statuses whose commit status manager (for example a `TimedCommitStatus` or `WebRequestCommitStatus`) the view resolves, and are selected by that manager resource.
+
+A plugin provides up to two surfaces, each with a required `header` and an optional `content` component, and an optional modal:
+
+```ts
+interface CommitStatusContext {
+  check: Check;
+  manager: CommitStatusManager;
+}
+
+interface PluginSurface {
+  header: React.FC<CommitStatusContext>;
+  content?: React.FC<CommitStatusContext>;
+}
+
+interface CommitStatusPlugin {
+  cell?: PluginSurface;
+  drawer?: PluginSurface;
+  modal?: React.FC<CommitStatusContext>;
+}
+```
+
+- `cell` renders in the history view cells. `header` replaces the check name inside the host's row, which keeps the status icon, tooltip and link. `content` is shown behind an expand toggle.
+- `drawer` renders in the details drawer. `header` replaces the whole check row and `content` is shown behind an expand toggle.
+- `modal` renders in a dialog opened from a "More" button on the check's drawer row, for content that needs more room, such as embedded dashboards or graphs. It does not need a `drawer` surface.
+
+If the selected plugin lacks a surface, that surface uses the generic rendering. If a plugin component throws, the host renders the generic content in its place.
+
+### Plugin resolution
+
+For each commit status, the UI picks one plugin for its manager in this order:
+
+1. A plugin registered for the manager's group, version and kind together with the value of the manager's `promoter.argoproj.io/ui-plugin` annotation.
+2. A plugin registered for the manager's group, version and kind.
+3. The built-in plugin for the manager's kind.
+4. None, so the generic rendering is used.
+
+The annotation lets one plugin serve many resources of a kind, or replace a built-in plugin for specific resources only:
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: WebRequestCommitStatus
+metadata:
+  name: change-management-approval
+  annotations:
+    promoter.argoproj.io/ui-plugin: change-management
+```
+
+### Built-in plugins
+
+Built-in plugins live in `ui/shared/src/components/plugins/` and are listed in the `commitStatusPlugins` map in `index.ts`, keyed by manager kind. To bundle a plugin into a custom build of the dashboard or extension, add its directory there and an entry to that map.
+
+### External plugins
+
+Plugins built outside this repo register through `window.promoterPluginsAPI`, which the Argo CD extension installs when it loads:
+
+```ts
+window.promoterPluginsAPI.registerCommitStatusPlugin(plugin, {
+  group: 'promoter.argoproj.io',
+  version: 'v1alpha1',
+  kind: 'WebRequestCommitStatus',
+  annotation: 'change-management',
+});
+```
+
+Omit `annotation` to register for every resource of the kind. Registering the same target again replaces the earlier plugin. `registerCommitStatusPlugin` returns a function that removes the registration. Views that are already rendered pick up changes.
+
+An external plugin bundle must:
+
+- Treat `react` and `react-dom` as externals (`window.React` / `window.ReactDOM`) so it shares the Argo CD React instance.
+- Be named `extension*.js` so the Argo CD server serves it alongside `extension-promoter.js`.
+- Wait for `window.promoterPluginsAPI` before registering. Argo CD concatenates extension files in directory order, so the plugin may run before the promoter extension.
+
+Plugins can only target the commit status manager kinds that the PromotionStrategyDetails view includes. Statuses written by other controllers have no manager in the view, so they always use the generic rendering.
+
+See [argoproj-labs/gitops-promoter-ui-plugins](https://github.com/argoproj-labs/gitops-promoter-ui-plugins) for a worked example.
+
+### Loading external plugins in the dashboard
+
+The standalone dashboard installs the same `window.promoterPluginsAPI`, sets `window.React` and `window.ReactDOM`, and loads `/plugins.js`. That route concatenates every file under the dashboard's `--plugins-dir` (default `/tmp/plugins`, searched recursively) whose name matches `plugin*.js` or `extension-plugin*.js`. Files are read on every request and served as-is, so a bundle with a syntax error stops every plugin in the response from loading.
+
+Name a bundle `extension-plugin-<name>.js` to load it in both Argo CD and the dashboard. To install plugins into the dashboard, use the same `argocd-extension-installer` init container as for Argo CD, and mount its volume at the plugins directory in the dashboard container:
+
+```yaml
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: plugin-timed-commit-status
+          image: quay.io/argoprojlabs/argocd-extension-installer:v1.1.0
+          env:
+            - name: EXTENSION_NAME
+              value: timed-commit-status
+            - name: EXTENSION_URL
+              value: https://example.com/plugin-timed-commit-status.tar.gz
+          volumeMounts:
+            - name: plugins
+              mountPath: /tmp/extensions/
+      containers:
+        - name: dashboard
+          volumeMounts:
+            - name: plugins
+              mountPath: /tmp/plugins/
+      volumes:
+        - name: plugins
+          emptyDir: {}
+```

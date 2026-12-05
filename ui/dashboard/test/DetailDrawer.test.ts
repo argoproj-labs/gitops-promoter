@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach, expect } from 'vitest';
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import DetailDrawer from '@lib/components/PromotionExplorer/DetailDrawer/DetailDrawer';
@@ -10,7 +10,11 @@ import {
 } from '@lib/components/PromotionExplorer/restoreCommand';
 import { cellKindLabel } from '@lib/components/PromotionExplorer/presentation';
 import type { CommitStatusManager, EnrichedBranchCommitStatus } from '@shared/types/promotion';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import {
+  UI_PLUGIN_ANNOTATION,
+  commitStatusPlugins,
+  registerCommitStatusPlugin,
+} from '@shared/components/plugins';
 import type { CommitStatusContext } from '@shared/components/plugins';
 
 const HYDRATED_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -211,7 +215,7 @@ describe('DetailDrawer commit-status plugins', () => {
     });
   };
 
-  it('dispatches to the plugin row header when kind and manager are present', () => {
+  it('dispatches to the plugin drawer header when kind and manager are present', () => {
     render(
       makeCell([
         {
@@ -247,18 +251,50 @@ describe('DetailDrawer commit-status plugins', () => {
     );
   });
 
-  it('renders no toggle for a check that resolves to no plugin rowContent', () => {
+  it('uses the default rendering for a plugin with no drawer surface', () => {
+    const stub = {
+      cell: {
+        header: ({ check }: CommitStatusContext) =>
+          React.createElement('span', { className: 'cell-only' }, check.name),
+      },
+    };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+
+    try {
+      render(
+        makeCell([
+          {
+            key: 'gate',
+            phase: 'pending',
+            kind: 'GitCommitStatus',
+            manager: timedManager,
+          },
+        ]),
+      );
+
+      expect(container.querySelector('.cell-only')).toBeNull();
+      expect(container.querySelector('.hp-drawer__check-key')?.textContent).toBe('gate');
+      expect(container.querySelector('.hp-drawer__check-toggle')).toBeNull();
+    } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('renders no toggle for a check that resolves to no plugin drawer content', () => {
     render(makeCell([{ key: 'plain-check', phase: 'success' }]));
 
     expect(container.querySelector('.hp-drawer__check-toggle')).toBeNull();
     expect(container.querySelector('.hp-drawer__check-panel')).toBeNull();
   });
 
-  it('renders a toggle that expands a plugin rowContent panel', () => {
+  it('renders a toggle that expands a plugin drawer content panel', () => {
     const stub = {
-      rowHeader: ({ check }: CommitStatusContext) => React.createElement('span', null, check.name),
-      rowContent: ({ check }: CommitStatusContext) =>
-        React.createElement('span', null, `details for ${check.name}`),
+      drawer: {
+        header: ({ check }: CommitStatusContext) => React.createElement('span', null, check.name),
+        content: ({ check }: CommitStatusContext) =>
+          React.createElement('span', null, `details for ${check.name}`),
+      },
     };
     const previous = commitStatusPlugins.GitCommitStatus;
     commitStatusPlugins.GitCommitStatus = stub;
@@ -290,6 +326,149 @@ describe('DetailDrawer commit-status plugins', () => {
       expect(expandedPanel.hidden).toBe(false);
       expect(expandedPanel.textContent).toContain('details for gate');
     } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('renders the annotation-targeted drawer plugin over the GVK and built-in plugins', () => {
+    const target = {
+      group: 'promoter.argoproj.io',
+      version: 'v1alpha1',
+      kind: 'TimedCommitStatus',
+    };
+    const header = (label: string) => ({
+      drawer: {
+        header: () => React.createElement('span', { className: `${label}-header` }),
+      },
+    });
+    const cleanups = [
+      registerCommitStatusPlugin(header('gvk'), target),
+      registerCommitStatusPlugin(header('annotated'), { ...target, annotation: 'compact' }),
+    ];
+
+    try {
+      render(
+        makeCell([
+          { key: 'plain', phase: 'pending', kind: 'TimedCommitStatus', manager: timedManager },
+          {
+            key: 'annotated',
+            phase: 'pending',
+            kind: 'TimedCommitStatus',
+            manager: {
+              ...timedManager,
+              metadata: { annotations: { [UI_PLUGIN_ANNOTATION]: 'compact' } },
+            } as CommitStatusManager,
+          },
+        ]),
+      );
+
+      const items = container.querySelectorAll('.hp-drawer__check-item');
+      expect(items).toHaveLength(2);
+      expect(items[0].querySelector('.gvk-header')).not.toBeNull();
+      expect(items[1].querySelector('.annotated-header')).not.toBeNull();
+      expect(container.querySelector('.timed-commit-status')).toBeNull();
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+    }
+  });
+
+  it('opens the plugin modal from the drawer row and closes it on Escape', () => {
+    const stub = {
+      modal: ({ check }: CommitStatusContext) =>
+        React.createElement('p', { className: 'modal-body' }, `modal for ${check.name}`),
+    };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+
+    try {
+      render(
+        makeCell([
+          { key: 'gate', phase: 'pending', kind: 'GitCommitStatus', manager: timedManager },
+          { key: 'plain-check', phase: 'success' },
+        ]),
+      );
+
+      const triggers = container.querySelectorAll('.hp-drawer__check-modal');
+      expect(triggers).toHaveLength(1);
+      expect(container.querySelector('.hp-drawer__check-key')?.textContent).toBe('gate');
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        (triggers[0] as HTMLButtonElement).focus();
+        (triggers[0] as HTMLButtonElement).click();
+      });
+
+      const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dialog).not.toBeNull();
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      expect(dialog.textContent).toContain('gate');
+      expect(dialog.querySelector('.modal-body')?.textContent).toBe('modal for gate');
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('Close');
+
+      act(() => {
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(triggers[0]);
+    } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('closes the plugin modal from its close button and overlay', () => {
+    const stub = { modal: () => React.createElement('p', null, 'body') };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+
+    try {
+      render(
+        makeCell([
+          { key: 'gate', phase: 'pending', kind: 'GitCommitStatus', manager: timedManager },
+        ]),
+      );
+      const trigger = container.querySelector('.hp-drawer__check-modal') as HTMLButtonElement;
+
+      act(() => trigger.click());
+      act(() => (document.querySelector('.hp-plugin-modal__close') as HTMLButtonElement).click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => trigger.click());
+      act(() => (document.querySelector('.hp-plugin-modal__dialog') as HTMLElement).click());
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      act(() => (document.querySelector('.hp-plugin-modal') as HTMLElement).click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      commitStatusPlugins.GitCommitStatus = previous;
+    }
+  });
+
+  it('falls back to the default rendering when a plugin drawer header throws', () => {
+    const stub = {
+      drawer: {
+        header: () => {
+          throw new Error('boom');
+        },
+      },
+    };
+    const previous = commitStatusPlugins.GitCommitStatus;
+    commitStatusPlugins.GitCommitStatus = stub;
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      render(
+        makeCell([
+          {
+            key: 'gate',
+            phase: 'pending',
+            kind: 'GitCommitStatus',
+            manager: timedManager,
+          },
+        ]),
+      );
+
+      expect(container.querySelector('.hp-drawer__check-key')?.textContent).toBe('gate');
+    } finally {
+      error.mockRestore();
       commitStatusPlugins.GitCommitStatus = previous;
     }
   });

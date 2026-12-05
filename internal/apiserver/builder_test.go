@@ -232,6 +232,49 @@ var _ = Describe("BuildBundle", func() {
 		Expect(string(raw)).NotTo(ContainSubstring(testSecretVal))
 	})
 
+	It("serializes each commit-status manager with its apiVersion, kind and annotations", func() {
+		web := &promoterv1alpha1.WebRequestCommitStatus{
+			ObjectMeta: objectMeta("web-annotated"),
+			Spec:       promoterv1alpha1.WebRequestCommitStatusSpec{PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: testPSName}},
+		}
+		web.Annotations = map[string]string{"promoter.argoproj.io/ui-plugin": "change-management"}
+		objs := append(seedObjects(), web)
+
+		bundle, err := buildBundle(context.Background(), newFakeReader(objs...), testNamespace, testPSName, "1", true)
+		Expect(err).NotTo(HaveOccurred())
+
+		raw, err := json.Marshal(bundle)
+		Expect(err).NotTo(HaveOccurred())
+		var served map[string]any
+		Expect(json.Unmarshal(raw, &served)).To(Succeed())
+
+		for field, kind := range map[string]string{
+			"argoCDCommitStatuses":     "ArgoCDCommitStatus",
+			"gitCommitStatuses":        "GitCommitStatus",
+			"timedCommitStatuses":      "TimedCommitStatus",
+			"webRequestCommitStatuses": "WebRequestCommitStatus",
+			"scheduledCommitStatuses":  "ScheduledCommitStatus",
+		} {
+			items, ok := served[field].([]any)
+			Expect(ok).To(BeTrue(), field)
+			for _, item := range items {
+				manager := item.(map[string]any)
+				Expect(manager).To(HaveKeyWithValue("apiVersion", "promoter.argoproj.io/v1alpha1"), field)
+				Expect(manager).To(HaveKeyWithValue("kind", kind), field)
+			}
+		}
+
+		var annotated map[string]any
+		for _, item := range served["webRequestCommitStatuses"].([]any) {
+			manager := item.(map[string]any)
+			if manager["metadata"].(map[string]any)["name"] == "web-annotated" {
+				annotated = manager
+			}
+		}
+		Expect(annotated).NotTo(BeNil())
+		Expect(annotated["metadata"].(map[string]any)["annotations"]).To(HaveKeyWithValue("promoter.argoproj.io/ui-plugin", "change-management"))
+	})
+
 	It("serves sanitized objects when read through the cache transform", func() {
 		// The fake reader does not run the cache's DefaultTransform, so mimic the
 		// real read path (run.go wires cacheTransform() as DefaultTransform) by

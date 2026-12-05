@@ -1,6 +1,7 @@
 package webserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,10 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,7 +43,11 @@ type WebServer struct {
 	client.Client
 	Scheme *runtime.Scheme
 	Event  *Event
+	// PluginsDir is searched recursively for UI plugin bundles served at /plugins.js.
+	PluginsDir string
 }
+
+var pluginFilePattern = regexp.MustCompile(`^(extension-)?plugin.*\.js$`)
 
 // Event represents a server-sent event that can be broadcast to clients.
 // It keeps a list of clients those are currently attached
@@ -184,6 +192,7 @@ func (ws *WebServer) StartDashboard(ctx context.Context, addr string) error {
 
 	router.GET("/watch", WatchHeadersMiddleware(), ws.Event.serveHTTP(), ws.httpWatch)
 	router.GET("/list", ws.httpList)
+	router.GET("/plugins.js", ws.httpPlugins)
 
 	router.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, "ok")
@@ -294,6 +303,33 @@ func (ws *WebServer) StartDashboard(ctx context.Context, addr string) error {
 	logger.Info("web server exited properly")
 
 	return nil
+}
+
+// httpPlugins concatenates every plugin bundle under PluginsDir, read on each request.
+func (ws *WebServer) httpPlugins(c *gin.Context) {
+	var body bytes.Buffer
+	err := filepath.WalkDir(ws.PluginsDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() || !pluginFilePattern.MatchString(d.Name()) {
+			return nil
+		}
+		content, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("failed to read plugin %s: %w", p, err)
+		}
+		body.Write(content)
+		body.WriteString("\n;\n")
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		logger.Error(err, "failed to load UI plugins", "dir", ws.PluginsDir)
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	c.Header("Cache-Control", "no-cache")
+	c.Data(http.StatusOK, "application/javascript", body.Bytes())
 }
 
 func (ws *WebServer) httpList(c *gin.Context) {

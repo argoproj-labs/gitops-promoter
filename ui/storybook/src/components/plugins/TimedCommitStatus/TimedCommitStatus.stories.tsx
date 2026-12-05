@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import React from 'react';
 import DetailDrawer from '@lib/components/PromotionExplorer/DetailDrawer/DetailDrawer';
+import FlowCell from '@lib/components/PromotionExplorer/FlowCell/FlowCell';
 import type { CellState, CommitRow, EnvColumn } from '@lib/components/PromotionExplorer/types';
 import { DRAWER_DEFAULT_WIDTH } from '@lib/components/PromotionExplorer/presentation';
 import type { EnrichedBranchCommitStatus } from '@shared/types/promotion';
@@ -229,4 +230,32 @@ export const HistoryDrawer: Story = {
       ],
       args,
     ),
+};
+
+function renderCell(commitStatuses: EnrichedBranchCommitStatus[]) {
+  const cell = buildCell(commitStatuses);
+  const row = buildRow(cell);
+  const rowsById = new Map<string, CommitRow>([[row.id, row]]);
+
+  return (
+    <div className="hp" style={{ height: 'auto', width: 'max-content', padding: 16 }}>
+      <div className="hp-row__env-slot" style={{ width: 286 }}>
+        <FlowCell
+          cell={cell}
+          branch={BRANCH}
+          isSelected={false}
+          onSelect={noop}
+          rowsById={rowsById}
+        />
+      </div>
+    </div>
+  );
+}
+
+export const HistoryCell: Story = {
+  render: (args) =>
+    renderCell([
+      pendingTimerCheck(args.elapsedSeconds, args.requiredDurationSeconds, args.url),
+      ...siblingChecks,
+    ]),
 };

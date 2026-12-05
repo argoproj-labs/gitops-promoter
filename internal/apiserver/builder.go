@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -127,37 +128,37 @@ func buildBundle(ctx context.Context, reader client.Reader, namespace, name, res
 	if err := reader.List(ctx, argocdList, client.InNamespace(namespace), client.MatchingFields{controller.PromotionStrategyRefField: name}); err != nil {
 		return nil, fmt.Errorf("failed to list ArgoCDCommitStatuses: %w", err)
 	}
-	bundle.ArgoCDCommitStatuses = nilIfEmpty(argocdList.Items)
+	bundle.ArgoCDCommitStatuses = withKind(argocdList.Items, "ArgoCDCommitStatus")
 
 	gitCSList := &promoterv1alpha1.GitCommitStatusList{}
 	if err := reader.List(ctx, gitCSList, client.InNamespace(namespace), client.MatchingFields{controller.PromotionStrategyRefField: name}); err != nil {
 		return nil, fmt.Errorf("failed to list GitCommitStatuses: %w", err)
 	}
-	bundle.GitCommitStatuses = nilIfEmpty(gitCSList.Items)
+	bundle.GitCommitStatuses = withKind(gitCSList.Items, "GitCommitStatus")
 
 	timedCSList := &promoterv1alpha1.TimedCommitStatusList{}
 	if err := reader.List(ctx, timedCSList, client.InNamespace(namespace), client.MatchingFields{controller.PromotionStrategyRefField: name}); err != nil {
 		return nil, fmt.Errorf("failed to list TimedCommitStatuses: %w", err)
 	}
-	bundle.TimedCommitStatuses = nilIfEmpty(timedCSList.Items)
+	bundle.TimedCommitStatuses = withKind(timedCSList.Items, "TimedCommitStatus")
 
 	webReqCSList := &promoterv1alpha1.WebRequestCommitStatusList{}
 	if err := reader.List(ctx, webReqCSList, client.InNamespace(namespace), client.MatchingFields{controller.PromotionStrategyRefField: name}); err != nil {
 		return nil, fmt.Errorf("failed to list WebRequestCommitStatuses: %w", err)
 	}
-	bundle.WebRequestCommitStatuses = nilIfEmpty(webReqCSList.Items)
+	bundle.WebRequestCommitStatuses = withKind(webReqCSList.Items, "WebRequestCommitStatus")
 
 	dagCSList := &promoterv1alpha1.DependentsSuccessfulCommitStatusList{}
 	if err := reader.List(ctx, dagCSList, client.InNamespace(namespace), client.MatchingFields{controller.PromotionStrategyRefField: name}); err != nil {
 		return nil, fmt.Errorf("failed to list DependentsSuccessfulCommitStatuses: %w", err)
 	}
-	bundle.DependentsSuccessfulCommitStatuses = nilIfEmpty(dagCSList.Items)
+	bundle.DependentsSuccessfulCommitStatuses = withKind(dagCSList.Items, "DependentsSuccessfulCommitStatus")
 
 	scheduledCSList := &promoterv1alpha1.ScheduledCommitStatusList{}
 	if err := reader.List(ctx, scheduledCSList, client.InNamespace(namespace), client.MatchingFields{controller.PromotionStrategyRefField: name}); err != nil {
 		return nil, fmt.Errorf("failed to list ScheduledCommitStatuses: %w", err)
 	}
-	bundle.ScheduledCommitStatuses = nilIfEmpty(scheduledCSList.Items)
+	bundle.ScheduledCommitStatuses = withKind(scheduledCSList.Items, "ScheduledCommitStatus")
 
 	// Git config: GitRepository -> ScmProvider / ClusterScmProvider.
 	// The credentials Secret referenced by the provider is intentionally never read.
@@ -225,4 +226,16 @@ func nilIfEmpty[T any](items []T) []T {
 		return nil
 	}
 	return items
+}
+
+// withKind sets apiVersion and kind on each manager so clients can match UI plugins
+// by GVK; typed List results do not reliably carry TypeMeta.
+func withKind[T any, PT interface {
+	*T
+	SetGroupVersionKind(schema.GroupVersionKind)
+}](items []T, kind string) []T {
+	for i := range items {
+		PT(&items[i]).SetGroupVersionKind(promoterv1alpha1.SchemeGroupVersion.WithKind(kind))
+	}
+	return nilIfEmpty(items)
 }

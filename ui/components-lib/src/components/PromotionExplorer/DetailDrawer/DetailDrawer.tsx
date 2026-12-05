@@ -11,7 +11,7 @@ import {
   extractBodyPreTrailer,
 } from '@shared/utils/util';
 import { getChecks } from '@shared/utils/PSData';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import { PluginErrorBoundary, useCommitStatusPluginResolver } from '@shared/components/plugins';
 import type { Check } from '@shared/types/promotion';
 import type { ScmProviderSpec } from '@shared/types/view';
 import type { CellState, CommitRow, EnvColumn, HealthKey } from '../types';
@@ -27,6 +27,7 @@ import { buildRestoreActiveCommitApplyCommand, canShowRestoreCommand } from '../
 import { restoreBlockTooltip } from '@shared/utils/environments';
 import Tooltip from '../Tooltip/Tooltip';
 import { StatusIcon } from '../../StatusIcon';
+import PluginModal from './PluginModal';
 
 const CopyCommandButton: React.FC<{ command: string }> = ({ command }) => {
   const [copied, setCopied] = React.useState(false);
@@ -57,18 +58,43 @@ const CopyCommandButton: React.FC<{ command: string }> = ({ command }) => {
 
 const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
+  const [modalCheck, setModalCheck] = React.useState<string | null>(null);
+  const resolvePlugin = useCommitStatusPluginResolver();
 
   return (
     <ul className="hp-drawer__checks">
       {checks.map((check) => {
-        const Plugin = check.kind ? commitStatusPlugins[check.kind] : undefined;
-        const manager = Plugin ? check.manager : undefined;
-        const RowContent = manager ? Plugin?.rowContent : undefined;
+        const plugin = resolvePlugin(check.kind, check.manager);
+        const surface = plugin?.drawer;
+        const ModalBody = check.manager ? plugin?.modal : undefined;
+        const manager = surface ? check.manager : undefined;
+        const Header = manager ? surface?.header : undefined;
+        const Content = manager ? surface?.content : undefined;
         const isExpanded = !!expanded[check.name];
         const panelId = `hp-drawer-check-panel-${check.name}`;
         const health: HealthKey = HEALTH_LABELS[check.status as HealthKey]
           ? (check.status as HealthKey)
           : 'unknown';
+        const genericHeader = (
+          <>
+            <span className="hp-sr-only">{HEALTH_LABELS[health]}: </span>
+            <span className="hp-drawer__check-key">{check.name}</span>
+            {check.description && (
+              <span className="hp-drawer__check-desc">{check.description}</span>
+            )}
+            {safeHttpUrl(check.url) && (
+              <a
+                href={safeHttpUrl(check.url)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hp-drawer__check-link"
+                aria-label={`View details for ${check.name}, opens in new tab`}
+              >
+                View details
+              </a>
+            )}
+          </>
+        );
 
         return (
           <li key={check.name} className="hp-drawer__check-item">
@@ -76,7 +102,7 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
               <span className="hp-drawer__check-icon" aria-hidden="true">
                 <StatusIcon phase={health} type="status" />
               </span>
-              {RowContent && (
+              {Content && (
                 <button
                   type="button"
                   className="hp-drawer__check-toggle"
@@ -97,33 +123,38 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
                   )}
                 </button>
               )}
-              {Plugin && manager ? (
-                <Plugin.rowHeader check={check} manager={manager} />
+              {Header && manager ? (
+                <PluginErrorBoundary fallback={genericHeader}>
+                  <Header check={check} manager={manager} />
+                </PluginErrorBoundary>
               ) : (
-                <>
-                  <span className="hp-sr-only">{HEALTH_LABELS[health]}: </span>
-                  <span className="hp-drawer__check-key">{check.name}</span>
-                  {check.description && (
-                    <span className="hp-drawer__check-desc">{check.description}</span>
-                  )}
-                  {safeHttpUrl(check.url) && (
-                    <a
-                      href={safeHttpUrl(check.url)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="hp-drawer__check-link"
-                      aria-label={`View details for ${check.name}, opens in new tab`}
-                    >
-                      View details
-                    </a>
-                  )}
-                </>
+                genericHeader
+              )}
+              {ModalBody && (
+                <button
+                  type="button"
+                  className="hp-drawer__check-modal"
+                  aria-haspopup="dialog"
+                  onClick={() => setModalCheck(check.name)}
+                >
+                  More
+                  <span className="hp-sr-only"> about {check.name}</span>
+                </button>
               )}
             </div>
-            {RowContent && manager && (
+            {Content && manager && (
               <div id={panelId} className="hp-drawer__check-panel" hidden={!isExpanded}>
-                <RowContent check={check} manager={manager} />
+                <PluginErrorBoundary fallback={null}>
+                  <Content check={check} manager={manager} />
+                </PluginErrorBoundary>
               </div>
+            )}
+            {ModalBody && check.manager && modalCheck === check.name && (
+              <PluginModal title={check.name} onClose={() => setModalCheck(null)}>
+                <PluginErrorBoundary fallback={null}>
+                  <ModalBody check={check} manager={check.manager} />
+                </PluginErrorBoundary>
+              </PluginModal>
             )}
           </li>
         );

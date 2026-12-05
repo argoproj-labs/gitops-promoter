@@ -1,8 +1,15 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import FlowCell from '@lib/components/PromotionExplorer/FlowCell/FlowCell';
 import type { CellKind, CellState, CommitRow } from '@lib/components/PromotionExplorer/types';
+import {
+  UI_PLUGIN_ANNOTATION,
+  commitStatusPlugins,
+  registerCommitStatusPlugin,
+} from '@shared/components/plugins';
+import type { CommitStatusContext, CommitStatusPlugin } from '@shared/components/plugins';
+import type { CommitStatusManager } from '@shared/types/promotion';
 
 const BRANCH = 'environments/dev';
 
@@ -373,5 +380,188 @@ describe('FlowCell check links', () => {
     expect(list.textContent).not.toContain('\u2197');
     expect(within(list).getAllByRole('link')).toHaveLength(2);
     expect(list.querySelector('a svg')).toBeNull();
+  });
+});
+
+describe('FlowCell commit-status plugins', () => {
+  const timedManager: CommitStatusManager = {
+    spec: {
+      promotionStrategyRef: { name: 'my-strategy' },
+      environments: [{ branch: BRANCH, duration: '5m' }],
+    },
+    status: {
+      environments: [
+        {
+          branch: BRANCH,
+          sha: 'a'.repeat(40),
+          commitTime: new Date(Date.now() - 60_000).toISOString(),
+          requiredDuration: '5m',
+          phase: 'pending',
+          atMostDurationRemaining: '4m',
+        },
+      ],
+    },
+  };
+
+  const gate = (url?: string) => ({
+    key: 'gate',
+    phase: 'pending',
+    url,
+    kind: 'GitCommitStatus' as const,
+    manager: timedManager,
+  });
+
+  const previous = commitStatusPlugins.GitCommitStatus;
+  afterEach(() => {
+    commitStatusPlugins.GitCommitStatus = previous;
+  });
+  const registerGitPlugin = (plugin: CommitStatusPlugin) => {
+    commitStatusPlugins.GitCommitStatus = plugin;
+  };
+
+  it('dispatches to the TimedCommitStatus cell header', () => {
+    renderCell(
+      cell('in-flight', [
+        { key: 'timer', phase: 'pending', kind: 'TimedCommitStatus', manager: timedManager },
+      ]),
+    );
+    const item = screen.getByTitle('timer: running');
+    expect(item.querySelector('.cell-check__name .timed-commit-status-cell')).not.toBeNull();
+    expect(item.querySelector('.cell-check__icon--run')).not.toBeNull();
+    expect(item.textContent).toContain('left');
+  });
+
+  it('renders the plugin cell header inside the host link', () => {
+    registerGitPlugin({
+      cell: {
+        header: ({ check }: CommitStatusContext) => (
+          <span className="stub-header">{`custom ${check.name}`}</span>
+        ),
+      },
+    });
+    renderCell(cell('in-flight', [gate('https://ci.example.com/gate')]));
+    const link = screen.getByRole('link', { name: 'gate (opens details)' });
+    expect(link).toHaveClass('cell-check__name', 'cell-check__link');
+    expect(link.querySelector('.stub-header')?.textContent).toBe('custom gate');
+  });
+
+  it('uses the generic row when the plugin has no cell surface', () => {
+    registerGitPlugin({ drawer: { header: () => <span className="stub-drawer-header" /> } });
+    renderCell(cell('in-flight', [gate()]));
+    expect(document.querySelector('.stub-drawer-header')).toBeNull();
+    expect(rowNames()).toEqual(['gate']);
+    expect(document.querySelector('.cell-check__toggle')).toBeNull();
+  });
+
+  it('renders no toggle when the cell surface has no content', () => {
+    registerGitPlugin({ cell: { header: ({ check }) => <>{check.name}</> } });
+    renderCell(cell('in-flight', [gate()]));
+    expect(document.querySelector('.cell-check__toggle')).toBeNull();
+    expect(document.querySelector('.cell-check__panel')).toBeNull();
+  });
+
+  it('toggles cell content without selecting the cell', () => {
+    const onSelect = vi.fn();
+    registerGitPlugin({
+      cell: {
+        header: ({ check }) => <>{check.name}</>,
+        content: ({ check }) => <button type="button">{`act on ${check.name}`}</button>,
+      },
+    });
+    render(
+      <FlowCell
+        cell={cell('in-flight', [gate()])}
+        branch={BRANCH}
+        isSelected={false}
+        rowsById={new Map()}
+        onSelect={onSelect}
+      />,
+    );
+
+    const toggle = screen.getByRole('button', { name: 'Show details for gate' });
+    const panel = document.querySelector('.cell-check__panel') as HTMLDivElement;
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveAttribute('aria-controls', panel.id);
+    expect(panel.hidden).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(panel.hidden).toBe(false);
+    expect(panel).toHaveTextContent('act on gate');
+
+    fireEvent.keyDown(toggle, { key: 'Enter' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'act on gate' }));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide details for gate' }));
+    expect(panel.hidden).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('re-renders when a plugin is registered after mount', () => {
+    renderCell(cell('in-flight', [gate()]));
+    expect(document.querySelector('.late-header')).toBeNull();
+
+    let unregister = () => {};
+    act(() => {
+      unregister = registerCommitStatusPlugin(
+        { cell: { header: () => <span className="late-header">late</span> } },
+        { group: 'promoter.argoproj.io', version: 'v1alpha1', kind: 'GitCommitStatus' },
+      );
+    });
+    expect(document.querySelector('.late-header')?.textContent).toBe('late');
+
+    act(() => unregister());
+    expect(document.querySelector('.late-header')).toBeNull();
+  });
+
+  it('renders the annotation-targeted plugin over the GVK plugin', () => {
+    const target = { group: 'promoter.argoproj.io', version: 'v1alpha1', kind: 'GitCommitStatus' };
+    const cleanups = [
+      registerCommitStatusPlugin(
+        { cell: { header: () => <span className="gvk-header">gvk</span> } },
+        target,
+      ),
+      registerCommitStatusPlugin(
+        { cell: { header: () => <span className="annotated-header">annotated</span> } },
+        { ...target, annotation: 'change-management' },
+      ),
+    ];
+    try {
+      renderCell(
+        cell('in-flight', [
+          gate(),
+          {
+            ...gate(),
+            key: 'change',
+            manager: {
+              ...timedManager,
+              metadata: { annotations: { [UI_PLUGIN_ANNOTATION]: 'change-management' } },
+            } as CommitStatusManager,
+          },
+        ]),
+      );
+      const gateRow = screen.getByTitle('gate: running');
+      const changeRow = screen.getByTitle('change: running');
+      expect(gateRow.querySelector('.gvk-header')).not.toBeNull();
+      expect(changeRow.querySelector('.annotated-header')).not.toBeNull();
+      expect(changeRow.querySelector('.gvk-header')).toBeNull();
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+    }
+  });
+
+  it('falls back to the generic row when a plugin throws', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    registerGitPlugin({
+      cell: {
+        header: () => {
+          throw new Error('boom');
+        },
+      },
+    });
+    renderCell(cell('in-flight', [gate()]));
+    expect(rowNames()).toEqual(['gate']);
+    error.mockRestore();
   });
 });
