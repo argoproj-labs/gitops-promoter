@@ -86,18 +86,37 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 		Expect(os.WriteFile(filepath.Join(bareRepo, "hooks", "update"), []byte(hook), 0o755)).To(Succeed())
 	}
 
-	// pushConflictToActiveBranch commits a change to the active branch that conflicts with the proposed
-	// branch, and pushes it past the active branch protection, which keeps refusing the promoter's merge.
-	// Fake SCM only: it relies on the update hook protectActiveBranch installs.
-	pushConflictToActiveBranch := func() {
+	// liftActiveBranchProtection undoes protectActiveBranch, so the SCM accepts the merge again.
+	liftActiveBranchProtection := func() {
 		GinkgoHelper()
-		Expect(pushAllowance).NotTo(BeEmpty(), "protectActiveBranch must run first")
+		if !scmTarget.isFake() {
+			Expect(scmTarget.admin.SetProtection(ctx, scmTarget.repoID(gitRepo), testBranchDevelopment,
+				scmserver.ProtectionRequest{})).To(Succeed())
+			return
+		}
+		Expect(os.Remove(protectionFlag)).To(Succeed())
+	}
 
+	// cloneRepo clones the test repository into a temporary directory and returns its path.
+	cloneRepo := func() string {
+		GinkgoHelper()
 		clone, err := os.MkdirTemp("", "*")
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { _ = os.RemoveAll(clone) })
+		_, err = runGitCmd(ctx, clone, "clone", testGitRepoCloneURL(gitRepo), ".")
+		Expect(err).NotTo(HaveOccurred())
+		return clone
+	}
+
+	// pushConflictToActiveBranch commits a change to the active branch that conflicts with the proposed
+	// branch, and pushes it while the active branch protection keeps refusing the promoter's merge.
+	// scmserver's protection only gates merges, so a push goes through; the fake SCM's update hook
+	// gates pushes too, and is told to let exactly this commit through.
+	pushConflictToActiveBranch := func() {
+		GinkgoHelper()
+		clone := cloneRepo()
+		var err error
 		for _, args := range [][]string{
-			{"clone", testGitRepoCloneURL(gitRepo), "."},
 			{"config", "user.name", "testuser"},
 			{"config", "user.email", "testmail@test.com"},
 			{"checkout", "-B", testBranchDevelopment, "origin/" + testBranchDevelopment},
@@ -116,8 +135,11 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 		sha, err := runGitCmd(ctx, clone, "rev-parse", "HEAD")
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(os.WriteFile(pushAllowance, []byte(strings.TrimSpace(sha)), 0o644)).To(Succeed())
-		defer func() { _ = os.Remove(pushAllowance) }()
+		if scmTarget.isFake() {
+			Expect(pushAllowance).NotTo(BeEmpty(), "protectActiveBranch must run first")
+			Expect(os.WriteFile(pushAllowance, []byte(strings.TrimSpace(sha)), 0o644)).To(Succeed())
+			defer func() { _ = os.Remove(pushAllowance) }()
+		}
 		_, err = runGitCmd(ctx, clone, "push", "origin", testBranchDevelopment)
 		Expect(err).NotTo(HaveOccurred())
 	}
@@ -323,7 +345,7 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 
 		// With autoMerge off, nothing would ask for the merge again, so this is the same state as a
 		// merge request a person made by hand.
-		It("carries the merge request over the commit that resolves a conflict with the active branch", Label(fakeSCMOnlyLabel), func() {
+		It("carries the merge request over the commit that resolves a conflict with the active branch", func() {
 			By("Turning autoMerge off, so only the existing merge request can promote the change")
 			Eventually(func(g Gomega) {
 				var ctp promoterv1alpha1.ChangeTransferPolicy
@@ -345,7 +367,7 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 				g.Expect(resolvedSha).NotTo(Equal(firstProposedSha))
 				g.Expect(ctp.Status.Proposed.Dry.Sha).To(Equal(firstDrySha), "only the hydrated commit was expected to move")
 			}, constants.EventuallyTimeout).Should(Succeed())
-			firstParent, err := runGitCmd(ctx, "", "-C", filepath.Join(gitStoragePath, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name), "rev-parse", resolvedSha+"^1")
+			firstParent, err := runGitCmd(ctx, cloneRepo(), "rev-parse", resolvedSha+"^1")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.TrimSpace(firstParent)).To(Equal(firstProposedSha), "the new proposed commit must be the conflict resolution built on the requested commit")
 
@@ -357,7 +379,7 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 				"the merge request was withdrawn at some point")
 
 			By("Lifting the protection: the carried request promotes the change")
-			Expect(os.Remove(protectionFlag)).To(Succeed())
+			liftActiveBranchProtection()
 			// Lifting the protection is invisible to the cluster, so wake the PullRequest controller
 			// rather than wait out its error backoff.
 			enqueuePR(prKey.Namespace, prKey.Name)
