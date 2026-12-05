@@ -62,11 +62,39 @@ describe('loading and empty states', () => {
     expect(onBack).toHaveBeenCalled();
   });
 
+  it('renders titleSlot in the empty state so hosts can switch away', () => {
+    render(
+      <PromotionExplorer
+        strategy={makeStrategy([{ branch: 'environments/dev' }])}
+        name="demo"
+        titleSlot={<select aria-label="Strategy picker" />}
+      />,
+    );
+    expect(screen.getByRole('combobox', { name: 'Strategy picker' })).toBeInTheDocument();
+  });
+
   it('renders a back button in the header', async () => {
     const onBack = vi.fn();
     const { user } = mount({ onBack });
     await user.click(screen.getByRole('button', { name: /Back to demo/ }));
     expect(onBack).toHaveBeenCalled();
+  });
+});
+
+describe('header title', () => {
+  it('shows the strategy name as the heading by default', () => {
+    mount();
+    expect(screen.getByRole('heading', { level: 1, name: 'demo' })).toBeInTheDocument();
+  });
+
+  it('renders titleSlot in place of the name heading', () => {
+    const { container } = mount({ titleSlot: <select aria-label="Strategy picker" /> });
+    const title = container.querySelector('.hp-header__title')!;
+    expect(
+      within(title as HTMLElement).getByRole('combobox', { name: 'Strategy picker' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    expect(title).toHaveTextContent('Promotion flow · default');
   });
 });
 
