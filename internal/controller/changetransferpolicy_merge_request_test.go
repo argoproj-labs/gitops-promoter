@@ -105,10 +105,13 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 			_, err = runGitCmd(ctx, clone, args...)
 			Expect(err).NotTo(HaveOccurred())
 		}
-		// The hydrated commits rewrite manifests-fake.yaml on the proposed branch, so a different
-		// version on the active branch conflicts with them.
+		// The hydrated commits write manifests-fake.yaml on the proposed branch, so a different
+		// version on the active branch conflicts with them. Nothing has been promoted yet, so the
+		// file is new on the active branch.
 		Expect(os.WriteFile(filepath.Join(clone, "manifests-fake.yaml"), []byte("{\"side\": \"active\"}\n"), 0o644)).To(Succeed())
-		_, err = runGitCmd(ctx, clone, "commit", "-am", "conflicting change made directly on the active branch")
+		_, err = runGitCmd(ctx, clone, "add", "manifests-fake.yaml")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, clone, "commit", "-m", "conflicting change made directly on the active branch")
 		Expect(err).NotTo(HaveOccurred())
 		sha, err := runGitCmd(ctx, clone, "rev-parse", "HEAD")
 		Expect(err).NotTo(HaveOccurred())
@@ -355,6 +358,9 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 
 			By("Lifting the protection: the carried request promotes the change")
 			Expect(os.Remove(protectionFlag)).To(Succeed())
+			// Lifting the protection is invisible to the cluster, so wake the PullRequest controller
+			// rather than wait out its error backoff.
+			enqueuePR(prKey.Namespace, prKey.Name)
 			expectPromoted(firstDrySha)
 		})
 	})

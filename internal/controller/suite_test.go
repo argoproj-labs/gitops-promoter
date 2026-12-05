@@ -105,6 +105,7 @@ var (
 	webhookReceiverPort int
 	scheme              = utils.GetScheme()
 	enqueueCTP          CTPEnqueueFunc // Function to enqueue CTP reconciliation requests
+	enqueuePR           PREnqueueFunc  // Function to enqueue PullRequest reconciliation requests
 	// settingsMgr is the manager the suite's reconcilers use. It reads
 	// ControllerConfiguration from the informer cache, not the API.
 	settingsMgr *settings.Manager
@@ -249,6 +250,7 @@ var _ = SynchronizedBeforeSuite(func() {
 
 	// Store the enqueue function globally so tests can trigger CTP reconciliation
 	enqueueCTP = ctpReconciler.GetEnqueueFunc()
+	enqueuePR = prReconciler.GetEnqueueFunc()
 
 	err = (&CommitStatusReconciler{
 		Client:      k8sManager.GetClient(),
