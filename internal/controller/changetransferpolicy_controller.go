@@ -1439,7 +1439,11 @@ func (r *ChangeTransferPolicyReconciler) withdrawStaleMergeRequest(ctx context.C
 		return nil
 	}
 
-	prApply := pullRequestApplyOwnedByChangeTransferPolicy(pullRequest, ptr.To(promoterv1alpha1.PullRequestOpen), true)
+	// Carry the observed resourceVersion: a pull request changed since it was listed (for example a person
+	// closed it) must not be set back to open from a stale read. The conflict error requeues the reconcile,
+	// which decides again from a fresh read.
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(pullRequest, ptr.To(promoterv1alpha1.PullRequestOpen), true).
+		WithResourceVersion(pullRequest.ResourceVersion)
 	pr := &promoterv1alpha1.PullRequest{}
 	pr.Name = pullRequest.Name
 	pr.Namespace = pullRequest.Namespace
@@ -2092,11 +2096,11 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 	// If we have a conflict, perform a merge with "ours" strategy
 	logger.Info("Conflicts detected, performing merge with 'ours' strategy", "proposed", ctp.Spec.ProposedBranch, "active", ctp.Spec.ActiveBranch, "activePath", ctp.Spec.ActivePath)
 
-	var resolution git.ConflictResolution
+	var resolvedSha, resolutionSha string
 	if ctp.Spec.ActivePath != "" {
-		resolution, err = gitOperations.MergeWithOursStrategyForPath(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath)
+		resolvedSha, resolutionSha, err = gitOperations.MergeWithOursStrategyForPath(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath)
 	} else {
-		resolution, err = gitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+		resolvedSha, resolutionSha, err = gitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 	}
 	if err != nil {
 		return false, fmt.Errorf("failed to merge branches %q and %q with 'ours' strategy: %w", ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, err)
@@ -2104,27 +2108,32 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 
 	r.Recorder.Eventf(ctp, nil, "Normal", constants.ResolvedConflictReason, "ResolvingConflict", constants.ResolvedConflictMessage, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 
-	if err := r.carryMergeRequestOverConflictResolution(ctx, ctp, resolution); err != nil {
+	if err := r.carryMergeRequestOverConflictResolution(ctx, ctp, resolvedSha, resolutionSha); err != nil {
 		return true, err
 	}
 
 	return true, nil
 }
 
-// carryMergeRequestOverConflictResolution points a pending merge request at the commit a conflict
-// resolution just pushed, so the next reconcile does not withdraw it as stale.
+// carryMergeRequestOverConflictResolution points a pending merge request at resolutionSha, the commit a
+// conflict resolution just pushed on top of resolvedSha, so the next reconcile does not withdraw it as
+// stale.
 //
 // The resolution commit is built on the commit the merge request names (its first parent), and it
 // promotes the same content: the "ours" merge keeps that commit's tree, and the activePath variant
 // keeps it inside activePath, taking only what is already on the active branch outside it. The
 // request, whether autoMerge or a person made it, therefore still describes what will be merged.
 //
-// Only a request that names exactly resolution.ResolvedSha is carried over. The apply carries the
+// The commit message's proposed hydrated SHA trailer is moved to resolutionSha with mergeSha. The SCM can
+// merge the carried request before the next reconcile refreshes the message, and the merge commit and its
+// promotion history note must name the hydrated commit that was merged.
+//
+// Only a request that names exactly resolvedSha is carried over. The apply carries the
 // pull request's resourceVersion, so a pull request that changed since it was read (for example a
 // person set it back to open) is not overwritten; the conflict error requeues the reconcile, and the
 // request is then withdrawn as stale like any other. A failure here likewise leaves the request to
 // be withdrawn, which is the behavior without this step.
-func (r *ChangeTransferPolicyReconciler) carryMergeRequestOverConflictResolution(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, resolution git.ConflictResolution) error {
+func (r *ChangeTransferPolicyReconciler) carryMergeRequestOverConflictResolution(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, resolvedSha, resolutionSha string) error {
 	prl := &promoterv1alpha1.PullRequestList{}
 	if err := r.List(ctx, prl, ctpPullRequestListOptions(ctp)); err != nil {
 		return fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %q to carry a merge request over conflict resolution: %w", ctp.Name, err)
@@ -2138,14 +2147,16 @@ func (r *ChangeTransferPolicyReconciler) carryMergeRequestOverConflictResolution
 
 	pullRequest := &prl.Items[0]
 	if pullRequest.Spec.State != promoterv1alpha1.PullRequestMerged ||
-		pullRequest.Spec.MergeSha != resolution.ResolvedSha ||
+		pullRequest.Spec.MergeSha != resolvedSha ||
 		pullRequestStatusFreezesSpec(pullRequest) || !pullRequest.DeletionTimestamp.IsZero() {
 		return nil
 	}
 
-	carried := pullRequest.DeepCopy()
-	carried.Spec.MergeSha = resolution.CommitSha
-	prApply := pullRequestApplyOwnedByChangeTransferPolicy(carried, nil, true).
+	// A shallow copy is enough: only string fields change, and the apply configuration only reads it.
+	carried := *pullRequest
+	carried.Spec.MergeSha = resolutionSha
+	carried.Spec.Commit.Message = replaceProposedHydratedShaTrailer(pullRequest.Spec.Commit.Message, resolvedSha, resolutionSha)
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(&carried, nil, true).
 		WithResourceVersion(pullRequest.ResourceVersion)
 	pr := &promoterv1alpha1.PullRequest{}
 	pr.Name = pullRequest.Name
@@ -2155,9 +2166,22 @@ func (r *ChangeTransferPolicyReconciler) carryMergeRequestOverConflictResolution
 	}
 	log.FromContext(ctx).Info("Carried merge request over conflict resolution",
 		"pullRequest", pullRequest.Name,
-		"resolvedSha", resolution.ResolvedSha,
-		"mergeSha", resolution.CommitSha)
+		"resolvedSha", resolvedSha,
+		"mergeSha", resolutionSha)
 	return nil
+}
+
+// replaceProposedHydratedShaTrailer returns message with its proposed hydrated SHA trailer line, as
+// trailers.String writes it, changed from oldSha to newSha. Other lines are left as they are.
+func replaceProposedHydratedShaTrailer(message, oldSha, newSha string) string {
+	prefix := constants.TrailerShaHydratedProposed + ": "
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		if line == prefix+oldSha {
+			lines[i] = prefix + newSha
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // handleFinalizer ensures ChangeTransferPolicyPullRequestCleanupFinalizer is on the CTP while it exists so deletion

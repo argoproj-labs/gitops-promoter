@@ -68,7 +68,7 @@ var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 				if _, err := env.GetBranchSha(ctx, s.active, ""); err != nil {
 					return fmt.Errorf("get active shas: %w", err)
 				}
-				if _, err := env.MergeWithOursStrategy(ctx, proposed, s.active); err != nil {
+				if _, _, err := env.MergeWithOursStrategy(ctx, proposed, s.active); err != nil {
 					return fmt.Errorf("merge: %w", err)
 				}
 			}
