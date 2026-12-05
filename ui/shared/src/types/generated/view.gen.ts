@@ -1563,10 +1563,17 @@ export type components = {
             /** @description Url is the URL of the pull request. */
             url?: string;
         };
+        /** @description PullRequestMergeSpec configures how promotion pull requests are merged. */
+        PullRequestMergeSpec: {
+            /** @description Method is the merge method used when the promoter merges a promotion pull request. "merge" (the default) merges without squashing. It creates a merge commit, except on SCMs whose repository settings decide between a merge commit and a fast-forward (GitLab). "squash" squashes the pull request into a single commit; the SCM repository must allow squash merges. */
+            method?: string;
+        };
         /** @description PullRequestPolicySpec configures SCM pull request behavior for a promotion policy. */
         PullRequestPolicySpec: {
             /** @description Labels configures dynamic SCM labels applied to promotion pull requests. */
             labels?: components["schemas"]["ScmLabelsSpec"];
+            /** @description Merge configures how the promoter merges promotion pull requests. */
+            merge?: components["schemas"]["PullRequestMergeSpec"];
         };
         /** @description PullRequestSpec defines the desired state of PullRequest */
         PullRequestSpec: {
@@ -1584,6 +1591,8 @@ export type components = {
             gitRepositoryRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
             /** @description Labels is the desired set of SCM pull request labels (not Kubernetes metadata labels). Written by the ChangeTransferPolicy controller from pullRequest.labels.expression evaluation. */
             labels?: string[];
+            /** @description Merge configures how the pull request is merged. When unset, the pull request is merged without squashing. */
+            merge?: components["schemas"]["PullRequestMergeSpec"];
             /**
              * @description MergeSha is the commit SHA that the head branch must match before the PR can be merged. This prevents a race condition where a PR is merged with a different commit than intended. Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats.
              * @default
