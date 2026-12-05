@@ -56,6 +56,9 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 		ctpKey               types.NamespacedName
 		prKey                types.NamespacedName
 		protectionFlag       string
+		// pushAllowance names a file in the fake bare repo. While it holds a commit SHA, the active
+		// branch protection still accepts a push of exactly that commit.
+		pushAllowance string
 	)
 
 	branchTip := func(g Gomega, branch string) string {
@@ -76,10 +79,44 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 		}
 		bareRepo := filepath.Join(gitStoragePath, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
 		protectionFlag = filepath.Join(bareRepo, "active-branch-protected")
-		hook := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"refs/heads/%s\" ] && [ -f %q ]; then\n  echo 'protected branch: merge not allowed yet' >&2\n  exit 1\nfi\nexit 0\n",
-			testBranchDevelopment, protectionFlag)
+		pushAllowance = filepath.Join(bareRepo, "active-branch-push-allowance")
+		hook := fmt.Sprintf("#!/bin/sh\nif [ -f %q ] && [ \"$3\" = \"$(cat %q)\" ]; then\n  exit 0\nfi\nif [ \"$1\" = \"refs/heads/%s\" ] && [ -f %q ]; then\n  echo 'protected branch: merge not allowed yet' >&2\n  exit 1\nfi\nexit 0\n",
+			pushAllowance, pushAllowance, testBranchDevelopment, protectionFlag)
 		Expect(os.WriteFile(protectionFlag, []byte("1"), 0o644)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(bareRepo, "hooks", "update"), []byte(hook), 0o755)).To(Succeed())
+	}
+
+	// pushConflictToActiveBranch commits a change to the active branch that conflicts with the proposed
+	// branch, and pushes it past the active branch protection, which keeps refusing the promoter's merge.
+	// Fake SCM only: it relies on the update hook protectActiveBranch installs.
+	pushConflictToActiveBranch := func() {
+		GinkgoHelper()
+		Expect(pushAllowance).NotTo(BeEmpty(), "protectActiveBranch must run first")
+
+		clone, err := os.MkdirTemp("", "*")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = os.RemoveAll(clone) })
+		for _, args := range [][]string{
+			{"clone", testGitRepoCloneURL(gitRepo), "."},
+			{"config", "user.name", "testuser"},
+			{"config", "user.email", "testmail@test.com"},
+			{"checkout", "-B", testBranchDevelopment, "origin/" + testBranchDevelopment},
+		} {
+			_, err = runGitCmd(ctx, clone, args...)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		// The hydrated commits rewrite manifests-fake.yaml on the proposed branch, so a different
+		// version on the active branch conflicts with them.
+		Expect(os.WriteFile(filepath.Join(clone, "manifests-fake.yaml"), []byte("{\"side\": \"active\"}\n"), 0o644)).To(Succeed())
+		_, err = runGitCmd(ctx, clone, "commit", "-am", "conflicting change made directly on the active branch")
+		Expect(err).NotTo(HaveOccurred())
+		sha, err := runGitCmd(ctx, clone, "rev-parse", "HEAD")
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(os.WriteFile(pushAllowance, []byte(strings.TrimSpace(sha)), 0o644)).To(Succeed())
+		defer func() { _ = os.Remove(pushAllowance) }()
+		_, err = runGitCmd(ctx, clone, "push", "origin", testBranchDevelopment)
+		Expect(err).NotTo(HaveOccurred())
 	}
 
 	hydrate := func() (string, string) {
@@ -227,6 +264,9 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 		if protectionFlag != "" {
 			_ = os.Remove(protectionFlag)
 		}
+		if pushAllowance != "" {
+			_ = os.Remove(pushAllowance)
+		}
 		_ = k8sClient.Delete(ctx, &promoterv1alpha1.PullRequest{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      prKey.Name,
@@ -241,11 +281,11 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 	})
 
 	Context("when the SCM has not completed a merge the promoter asked for", func() {
-		var firstProposedSha string
+		var firstDrySha, firstProposedSha string
 
 		BeforeEach(func() {
 			By("Hydrating a first change: the pull request opens and waits on the gate")
-			_, firstProposedSha = hydrate()
+			firstDrySha, firstProposedSha = hydrate()
 
 			By("Keeping the SCM from completing a merge, then passing the gate for the first commit")
 			protectActiveBranch()
@@ -276,6 +316,46 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 				g.Expect(k8sClient.Update(ctx, &ctp)).To(Succeed())
 			}, constants.EventuallyTimeout).Should(Succeed())
 			expectMergeRequestKept(firstProposedSha)
+		})
+
+		// With autoMerge off, nothing would ask for the merge again, so this is the same state as a
+		// merge request a person made by hand.
+		It("carries the merge request over the commit that resolves a conflict with the active branch", Label(fakeSCMOnlyLabel), func() {
+			By("Turning autoMerge off, so only the existing merge request can promote the change")
+			Eventually(func(g Gomega) {
+				var ctp promoterv1alpha1.ChangeTransferPolicy
+				g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
+				ctp.Spec.AutoMerge = new(false)
+				g.Expect(k8sClient.Update(ctx, &ctp)).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Pushing a conflicting change to the active branch while the merge is still refused")
+			pushConflictToActiveBranch()
+			enqueueCTP(ctpKey.Namespace, ctpKey.Name)
+
+			By("Waiting for the promoter to resolve the conflict on the proposed branch")
+			var resolvedSha string
+			Eventually(func(g Gomega) {
+				var ctp promoterv1alpha1.ChangeTransferPolicy
+				g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
+				resolvedSha = ctp.Status.Proposed.Hydrated.Sha
+				g.Expect(resolvedSha).NotTo(Equal(firstProposedSha))
+				g.Expect(ctp.Status.Proposed.Dry.Sha).To(Equal(firstDrySha), "only the hydrated commit was expected to move")
+			}, constants.EventuallyTimeout).Should(Succeed())
+			firstParent, err := runGitCmd(ctx, "", "-C", filepath.Join(gitStoragePath, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name), "rev-parse", resolvedSha+"^1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.TrimSpace(firstParent)).To(Equal(firstProposedSha), "the new proposed commit must be the conflict resolution built on the requested commit")
+
+			By("Checking the merge request now names the resolution commit, and was not withdrawn")
+			expectMergeRequestKept(resolvedSha)
+			var eventList v1.EventList
+			Expect(k8sClient.List(ctx, &eventList, ctrlclient.InNamespace("default"))).To(Succeed())
+			Expect(hasEventWithReasonAndMessage(eventList, ctpKey.Name, constants.PullRequestMergeWithdrawnReason, "")).To(BeFalse(),
+				"the merge request was withdrawn at some point")
+
+			By("Lifting the protection: the carried request promotes the change")
+			Expect(os.Remove(protectionFlag)).To(Succeed())
+			expectPromoted(firstDrySha)
 		})
 	})
 

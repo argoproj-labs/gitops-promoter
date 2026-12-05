@@ -2092,10 +2092,11 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 	// If we have a conflict, perform a merge with "ours" strategy
 	logger.Info("Conflicts detected, performing merge with 'ours' strategy", "proposed", ctp.Spec.ProposedBranch, "active", ctp.Spec.ActiveBranch, "activePath", ctp.Spec.ActivePath)
 
+	var resolution git.ConflictResolution
 	if ctp.Spec.ActivePath != "" {
-		err = gitOperations.MergeWithOursStrategyForPath(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath)
+		resolution, err = gitOperations.MergeWithOursStrategyForPath(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath)
 	} else {
-		err = gitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+		resolution, err = gitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 	}
 	if err != nil {
 		return false, fmt.Errorf("failed to merge branches %q and %q with 'ours' strategy: %w", ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, err)
@@ -2103,7 +2104,60 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 
 	r.Recorder.Eventf(ctp, nil, "Normal", constants.ResolvedConflictReason, "ResolvingConflict", constants.ResolvedConflictMessage, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 
+	if err := r.carryMergeRequestOverConflictResolution(ctx, ctp, resolution); err != nil {
+		return true, err
+	}
+
 	return true, nil
+}
+
+// carryMergeRequestOverConflictResolution points a pending merge request at the commit a conflict
+// resolution just pushed, so the next reconcile does not withdraw it as stale.
+//
+// The resolution commit is built on the commit the merge request names (its first parent), and it
+// promotes the same content: the "ours" merge keeps that commit's tree, and the activePath variant
+// keeps it inside activePath, taking only what is already on the active branch outside it. The
+// request, whether autoMerge or a person made it, therefore still describes what will be merged.
+//
+// Only a request that names exactly resolution.ResolvedSha is carried over. The apply carries the
+// pull request's resourceVersion, so a pull request that changed since it was read (for example a
+// person set it back to open) is not overwritten; the conflict error requeues the reconcile, and the
+// request is then withdrawn as stale like any other. A failure here likewise leaves the request to
+// be withdrawn, which is the behavior without this step.
+func (r *ChangeTransferPolicyReconciler) carryMergeRequestOverConflictResolution(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, resolution git.ConflictResolution) error {
+	prl := &promoterv1alpha1.PullRequestList{}
+	if err := r.List(ctx, prl, ctpPullRequestListOptions(ctp)); err != nil {
+		return fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %q to carry a merge request over conflict resolution: %w", ctp.Name, err)
+	}
+	if len(prl.Items) > 1 {
+		return tooManyPRsError(prl)
+	}
+	if len(prl.Items) == 0 {
+		return nil
+	}
+
+	pullRequest := &prl.Items[0]
+	if pullRequest.Spec.State != promoterv1alpha1.PullRequestMerged ||
+		pullRequest.Spec.MergeSha != resolution.ResolvedSha ||
+		pullRequestStatusFreezesSpec(pullRequest) || !pullRequest.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
+	carried := pullRequest.DeepCopy()
+	carried.Spec.MergeSha = resolution.CommitSha
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(carried, nil, true).
+		WithResourceVersion(pullRequest.ResourceVersion)
+	pr := &promoterv1alpha1.PullRequest{}
+	pr.Name = pullRequest.Name
+	pr.Namespace = pullRequest.Namespace
+	if err := r.Patch(ctx, pr, utils.ApplyPatch{ApplyConfig: prApply}, client.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), client.ForceOwnership); err != nil {
+		return fmt.Errorf("failed to carry merge request on PullRequest %q over conflict resolution: %w", pullRequest.Name, err)
+	}
+	log.FromContext(ctx).Info("Carried merge request over conflict resolution",
+		"pullRequest", pullRequest.Name,
+		"resolvedSha", resolution.ResolvedSha,
+		"mergeSha", resolution.CommitSha)
+	return nil
 }
 
 // handleFinalizer ensures ChangeTransferPolicyPullRequestCleanupFinalizer is on the CTP while it exists so deletion

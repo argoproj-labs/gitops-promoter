@@ -897,35 +897,50 @@ func (c *conflictCache) put(key conflictKey, conflict bool) {
 	c.results[key] = conflict
 }
 
+// ConflictResolution describes the commit a conflict resolution pushed to the proposed branch.
+type ConflictResolution struct {
+	// ResolvedSha is the proposed tip the resolution was built on: the first parent of CommitSha.
+	ResolvedSha string
+	// CommitSha is the merge commit that is now the tip of the proposed branch.
+	CommitSha string
+}
+
 // MergeWithOursStrategy merges the active branch into the proposed branch using the "ours" strategy
-// and pushes the result to the proposed branch.
+// and pushes the result to the proposed branch. It returns the proposed tip it built on and the
+// commit it pushed.
 //
 // Operates on the object DB only: it builds the merge commit with commit-tree and pushes it directly,
 // never checking out or otherwise mutating the clone's worktree/index/HEAD (see the package "Clone
 // state invariant" docs). Requires origin/<proposed> and origin/<active> to have been fetched
 // (GetBranchSha earlier in the reconcile).
-func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, proposedBranch, activeBranch string) error {
+func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, proposedBranch, activeBranch string) (ConflictResolution, error) {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 
-	proposedRef := TrackingRef(proposedBranch)
 	activeRef := TrackingRef(activeBranch)
+
+	// Resolve the proposed tip once and build from that SHA, so the result names exactly the commit
+	// the merge was built on.
+	proposedSha, err := g.revParse(ctx, TrackingRef(proposedBranch))
+	if err != nil {
+		return ConflictResolution{}, fmt.Errorf("failed to resolve tip of branch %q: %w", proposedBranch, err)
+	}
 
 	// The "ours" strategy keeps proposed's tree wholesale and records active as a second parent. We
 	// build that commit directly from the already-fetched refs, so nothing is checked out and the
 	// clone's worktree/index are never touched.
-	treeSha, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", proposedRef+"^{tree}")
+	treeSha, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", proposedSha+"^{tree}")
 	if err != nil {
 		logger.Error(err, "Failed to resolve proposed tree", "proposedBranch", proposedBranch, "stderr", stderr)
-		return fmt.Errorf("failed to resolve tree for branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
+		return ConflictResolution{}, fmt.Errorf("failed to resolve tree for branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
 	}
 	treeSha = strings.TrimSpace(treeSha)
 
 	commitMessage := fmt.Sprintf("Merge %s into %s (ours)", activeBranch, proposedBranch)
-	commitSha, err := g.commitTree(ctx, treeSha, []string{proposedRef, activeRef}, commitMessage)
+	commitSha, err := g.commitTree(ctx, treeSha, []string{proposedSha, activeRef}, commitMessage)
 	if err != nil {
 		logger.Error(err, "Failed to create merge commit", "proposedBranch", proposedBranch, "activeBranch", activeBranch)
-		return fmt.Errorf("failed to create 'ours' merge commit for branch %q: %w", proposedBranch, err)
+		return ConflictResolution{}, fmt.Errorf("failed to create 'ours' merge commit for branch %q: %w", proposedBranch, err)
 	}
 
 	// Push the computed commit straight to the remote proposed ref; no local branch, no checkout.
@@ -936,41 +951,48 @@ func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, propo
 	g.forgetLocalRef(TrackingRef(proposedBranch))
 	if err != nil {
 		logger.Error(err, "Failed to push merged branch", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "stderr", stderr)
-		return fmt.Errorf("failed to push merged branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
+		return ConflictResolution{}, fmt.Errorf("failed to push merged branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
 	}
 
 	logger.Info("Successfully merged branches with 'ours' strategy", "proposedBranch", proposedBranch, "activeBranch", activeBranch)
-	return nil
+	return ConflictResolution{ResolvedSha: proposedSha, CommitSha: commitSha}, nil
 }
 
 // MergeWithOursStrategyForPath resolves conflicts by taking proposed branch content only within activePath and
-// active branch content everywhere else, then pushes the result to the proposed branch.
+// active branch content everywhere else, then pushes the result to the proposed branch. It returns the
+// proposed tip it built on and the commit it pushed.
 //
 // Operates on the object DB only: it assembles the resolved tree in a temporary index (via
 // GIT_INDEX_FILE), creates the merge commit with commit-tree, and pushes it directly. The clone's
 // real index/worktree/HEAD are never touched, so this cannot be wedged by — or leave behind — a
 // dirty worktree or an in-progress merge (see the package "Clone state invariant" docs). Requires
 // origin/<proposed> and origin/<active> to have been fetched (GetBranchShas earlier in the reconcile).
-func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context, proposedBranch, activeBranch, activePath string) error {
+func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context, proposedBranch, activeBranch, activePath string) (ConflictResolution, error) {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 
-	proposedRef := TrackingRef(proposedBranch)
 	activeRef := TrackingRef(activeBranch)
 
+	// Resolve the proposed tip once and build both the tree and the first parent from that SHA, so
+	// the result names exactly the commit the resolution was built on.
+	proposedSha, err := g.revParse(ctx, TrackingRef(proposedBranch))
+	if err != nil {
+		return ConflictResolution{}, fmt.Errorf("failed to resolve tip of branch %q: %w", proposedBranch, err)
+	}
+
 	// Active wins outside activePath, proposed wins inside it (including deletions).
-	treeSha, err := g.overlayPathTree(ctx, activeRef, proposedRef, activePath)
+	treeSha, err := g.overlayPathTree(ctx, activeRef, proposedSha, activePath)
 	if err != nil {
 		logger.Error(err, "Failed to build path-scoped tree", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "activePath", activePath)
-		return fmt.Errorf("failed to build path-scoped tree for branch %q: %w", proposedBranch, err)
+		return ConflictResolution{}, fmt.Errorf("failed to build path-scoped tree for branch %q: %w", proposedBranch, err)
 	}
 
 	// Parents are [proposed, active], preserving the "ours"-style topology so the subsequent SCM
 	// merge stays clean.
-	commitSha, err := g.commitTree(ctx, treeSha, []string{proposedRef, activeRef}, "Resolve conflicts for "+activePath)
+	commitSha, err := g.commitTree(ctx, treeSha, []string{proposedSha, activeRef}, "Resolve conflicts for "+activePath)
 	if err != nil {
 		logger.Error(err, "Failed to create path-scoped merge commit", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "activePath", activePath)
-		return fmt.Errorf("failed to create path-scoped merge commit for branch %q: %w", proposedBranch, err)
+		return ConflictResolution{}, fmt.Errorf("failed to create path-scoped merge commit for branch %q: %w", proposedBranch, err)
 	}
 
 	// Push the computed commit straight to the remote proposed ref; no local branch, no checkout.
@@ -981,11 +1003,11 @@ func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context
 	g.forgetLocalRef(TrackingRef(proposedBranch))
 	if err != nil {
 		logger.Error(err, "Failed to push merged branch", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "stderr", stderr)
-		return fmt.Errorf("failed to push merged branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
+		return ConflictResolution{}, fmt.Errorf("failed to push merged branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
 	}
 
 	logger.Info("Successfully merged branches with path-scoped strategy", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "activePath", activePath)
-	return nil
+	return ConflictResolution{ResolvedSha: proposedSha, CommitSha: commitSha}, nil
 }
 
 // GetRevListFirstParent retrieves the first-parent commit SHAs starting at revision using git rev-list.

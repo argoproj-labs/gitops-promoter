@@ -922,10 +922,13 @@ var _ = Describe("HasConflict", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hasConflict).To(BeTrue())
 
-		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed", "active")).To(Succeed())
+		resolution, err := g.MergeWithOursStrategy(GinkgoT().Context(), "proposed", "active")
+		Expect(err).NotTo(HaveOccurred())
 
 		resolved := strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/proposed"))
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", resolved+"^1"))).To(Equal(proposed))
+		Expect(resolution).To(Equal(git.ConflictResolution{ResolvedSha: proposed, CommitSha: resolved}),
+			"the result names the tip the merge was built on and the commit now at the tip")
 		Expect(mustGit(tempRepoDir, "show", resolved+":apps/app-one/config.yaml")).To(Equal("version: proposed\n"))
 	})
 })
@@ -1149,7 +1152,7 @@ var _ = Describe("ActivePath support", func() {
 		_, err = g.GetBranchSha(GinkgoT().Context(), "active", "")
 		Expect(err).NotTo(HaveOccurred())
 
-		err = g.MergeWithOursStrategyForPath(GinkgoT().Context(), "proposed-app-one-next", "active", "apps/app-one")
+		resolution, err := g.MergeWithOursStrategyForPath(GinkgoT().Context(), "proposed-app-one-next", "active", "apps/app-one")
 		Expect(err).NotTo(HaveOccurred())
 
 		_, err = runGitCmd(workDir, "fetch", "origin")
@@ -1158,6 +1161,8 @@ var _ = Describe("ActivePath support", func() {
 		// The pushed commit must record proposed and active as its two parents (ours-style topology).
 		parents := strings.Fields(mustGit(workDir, "rev-list", "--parents", "-n", "1", "origin/proposed-app-one-next"))
 		Expect(parents[1:]).To(ConsistOf(proposedTip, activeTip), "merge commit parents must be [proposed, active]")
+		Expect(resolution).To(Equal(git.ConflictResolution{ResolvedSha: proposedTip, CommitSha: parents[0]}),
+			"the result names the tip the resolution was built on and the commit now at the tip")
 
 		_, err = runGitCmd(workDir, "checkout", "-B", "proposed-app-one-next", "origin/proposed-app-one-next")
 		Expect(err).NotTo(HaveOccurred())
@@ -1239,7 +1244,7 @@ var _ = Describe("ActivePath support", func() {
 		_, err = g.GetBranchSha(GinkgoT().Context(), "active", "")
 		Expect(err).NotTo(HaveOccurred())
 
-		err = g.MergeWithOursStrategyForPath(GinkgoT().Context(), "proposed-app-one-next", "active", "apps/app-one")
+		_, err = g.MergeWithOursStrategyForPath(GinkgoT().Context(), "proposed-app-one-next", "active", "apps/app-one")
 		Expect(err).NotTo(HaveOccurred())
 
 		_, err = runGitCmd(workDir, "fetch", "origin")
@@ -1471,7 +1476,7 @@ var _ = Describe("FindMatchingHydratorNote", func() {
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
 		Expect(g.FetchBranch(GinkgoT().Context(), "active")).To(Succeed())
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed-next", "active")).To(Succeed())
+		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed-next", "active")).Error().NotTo(HaveOccurred())
 
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
 		mergeSha, err := runGitCmd(clonePath, "rev-parse", "origin/proposed-next")
