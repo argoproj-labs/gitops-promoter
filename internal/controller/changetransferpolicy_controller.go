@@ -223,7 +223,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, fmt.Errorf("failed to evaluate revert gate: %w", err)
 	}
 
-	mergedProposedBranch, err := r.gitMergeStrategyOurs(ctx, gitOperations, &ctp)
+	mergedProposedBranch, err := r.gitMergeStrategyOurs(ctx, gitOperations, &ctp, gate)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to git merge for conflict resolution: %w", err)
 	}
@@ -1464,7 +1464,9 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		// If there's a PullRequest resource, enqueue it so it quickly realizes it's already merged
 		// (thus the matching active/proposed dry shas) and gets cleaned up.
 		r.enqueuePullRequestsForCTP(ctx, ctp)
-		return nil, nil
+		// A merge request for an older proposed commit must not stay in place while the pull request
+		// waits to be cleaned up: the PullRequest controller would keep trying to merge it.
+		return nil, r.withdrawStaleMergeRequest(ctx, ctp)
 	}
 
 	logger.V(4).Info("Proposed dry sha, does not match active", "proposedDrySha", ctp.Status.Proposed.Dry.Sha, "activeDrySha", ctp.Status.Active.Dry.Sha)
@@ -2070,7 +2072,7 @@ func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, 
 // Returns true if a merge was performed (and therefore the proposed branch tip on origin is now ahead of
 // ctp.Status.Proposed.Hydrated.Sha as set by calculateStatus). Callers should requeue rather than continue this
 // reconcile when true is returned, so that the next reconcile re-derives Status.Proposed from the new tip.
-func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Context, gitOperations *git.EnvironmentOperations, ctp *promoterv1alpha1.ChangeTransferPolicy) (bool, error) {
+func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Context, gitOperations *git.EnvironmentOperations, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate) (bool, error) {
 	logger := log.FromContext(ctx)
 
 	proposedSha := ctp.Status.Proposed.Hydrated.Sha
@@ -2108,11 +2110,27 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 
 	r.Recorder.Eventf(ctp, nil, "Normal", constants.ResolvedConflictReason, "ResolvingConflict", constants.ResolvedConflictMessage, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 
+	// A restore that holds promotion takes back a pending merge request through the skip path, which
+	// withdraws it because its commit moved. Moving it to the resolution commit would let it survive the
+	// hold, so leave it to be withdrawn.
+	if restoreHoldsPromotion(gate) {
+		log.FromContext(ctx).Info("Restore holds promotion; not carrying a merge request over conflict resolution",
+			"resolvedSha", resolvedSha, "resolutionSha", resolutionSha)
+		return true, nil
+	}
 	if err := r.carryMergeRequestOverConflictResolution(ctx, ctp, resolvedSha, resolutionSha); err != nil {
 		return true, err
 	}
 
 	return true, nil
+}
+
+// restoreHoldsPromotion reports whether gate holds promotion back for a restore: a restore is still
+// pending, or the active tip is a restore commit that has not been unblocked. It covers every case in
+// which skipPullRequestAfterRevert or mergePullRequests holds back a merge for a restore, and errs on the
+// side of holding.
+func restoreHoldsPromotion(gate revertGate) bool {
+	return gate.pendingRevert != "" || (gate.isRestoreTip && !gate.unblocked)
 }
 
 // carryMergeRequestOverConflictResolution points a pending merge request at resolutionSha, the commit a

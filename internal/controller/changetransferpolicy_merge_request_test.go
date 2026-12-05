@@ -65,6 +65,17 @@ var _ = Describe("replaceProposedHydratedShaTrailer", func() {
 	})
 })
 
+var _ = DescribeTable("restoreHoldsPromotion",
+	func(gate revertGate, holds bool) {
+		Expect(restoreHoldsPromotion(gate)).To(Equal(holds))
+	},
+	Entry("no restore", revertGate{}, false),
+	Entry("a pending restore", revertGate{pendingRevert: "restore-1"}, true),
+	Entry("a restore tip that is not unblocked", revertGate{isRestoreTip: true}, true),
+	Entry("a restore tip that is not unblocked, for another dry SHA", revertGate{isRestoreTip: true, blockedDrySha: "other"}, true),
+	Entry("a restore tip that is unblocked", revertGate{isRestoreTip: true, unblocked: true}, false),
+)
+
 var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 	const gateKey = "review-gate"
 
