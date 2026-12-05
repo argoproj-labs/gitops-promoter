@@ -31,6 +31,12 @@ const (
 	// PullRequestMergedMessage is the message for a merged pull request.
 	PullRequestMergedMessage = "Pull Request %s merged"
 
+	// PullRequestMergeWithdrawnReason indicates that a merge requested for a pull request was taken
+	// back because the proposed commit it named is no longer the current proposed commit.
+	PullRequestMergeWithdrawnReason = "PullRequestMergeWithdrawn"
+	// PullRequestMergeWithdrawnMessage is the message for a withdrawn merge request.
+	PullRequestMergeWithdrawnMessage = "Merge request for Pull Request %s withdrawn: %s"
+
 	// PullRequestUpdatedReason indicates that a pull request has been updated.
 	PullRequestUpdatedReason = "PullRequestUpdated"
 

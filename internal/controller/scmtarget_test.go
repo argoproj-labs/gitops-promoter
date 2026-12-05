@@ -80,6 +80,9 @@ type scmTestTarget struct {
 	// runID keeps repo names unique across runs against a long-lived scmserver, which may still
 	// hold repos from an earlier run whose cleanup did not complete.
 	runID string
+	// repoIDs maps "<owner or Azure project>/<name>", as repoOwnerName reports them, to the server-side
+	// repository ID, so a spec that only holds the GitRepository can reach the admin API.
+	repoIDs sync.Map
 }
 
 // testRepo is the SCM-side identity of a repository created for a single test.
@@ -182,6 +185,7 @@ func (t *scmTestTarget) newRepo(ctx context.Context, stem string) testRepo {
 		ID:       info.ID,
 		CloneURL: info.CloneURL,
 	}
+	t.rememberRepoID(repo)
 	if t.provider == scmserver.AzureDevOps {
 		azureOrgs.Store(info.Project+"/"+info.Name, info.Owner)
 	}
@@ -198,6 +202,29 @@ func (t *scmTestTarget) newRepo(ctx context.Context, stem string) testRepo {
 		repo.GitHubAppID = appID
 	}
 	return repo
+}
+
+// rememberRepoID records repo's server-side ID under the owner/name that repoOwnerName reports for the
+// GitRepository built from it. Azure DevOps repositories are keyed by project, the others by owner.
+func (t *scmTestTarget) rememberRepoID(repo testRepo) {
+	owner := repo.Owner
+	if repo.Project != "" {
+		owner = repo.Project
+	}
+	t.repoIDs.Store(owner+"/"+repo.Name, repo.ID)
+}
+
+// repoID returns the scmserver repository ID behind gitRepo. It fails the spec in fake mode, which has
+// no admin API.
+func (t *scmTestTarget) repoID(gitRepo *promoterv1alpha1.GitRepository) int64 {
+	GinkgoHelper()
+	Expect(t.isFake()).To(BeFalse(), "repoID needs an scmserver provider")
+	owner, name := t.repoOwnerName(gitRepo)
+	id, ok := t.repoIDs.Load(owner + "/" + name)
+	Expect(ok).To(BeTrue(), "no scmserver repository was created for %s/%s", owner, name)
+	repoID, isInt := id.(int64)
+	Expect(isInt).To(BeTrue())
+	return repoID
 }
 
 // newFork forks parent on the GitHub scmserver into a new repository with the same owner, as in issue #2371. The
