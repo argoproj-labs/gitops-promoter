@@ -1557,13 +1557,14 @@ func (g *EnvironmentOperations) GetTrailers(ctx context.Context, sha string) (ma
 
 // RestoreResult is what RestoreActiveBranch observed and wrote.
 type RestoreResult struct {
-	// ActiveSha is the commit now on the active branch. It is a new commit whose tree matches the
-	// restored version, unless the active tip was already that restore or already had that
-	// content (Unchanged).
+	// ActiveSha is the restore commit: a new commit whose tree matches the restored version, or the
+	// restore commit already there when this is a repeat call. With an activePath, that existing
+	// commit can sit below commits that changed other paths. When Unchanged it is the untouched
+	// active tip.
 	ActiveSha string
 	// BlockedDrySha is the dry SHA from hydrator.metadata on the active tip this restore moved off
 	// of. Empty when that file is absent, or when Unchanged. A repeat call reads it from the restore
-	// commit's parent, which is that same tip.
+	// commit's first parent, which is that same tip.
 	BlockedDrySha string
 	// Unchanged is true when the active branch already had the content being restored (and no
 	// restore marker for it), so nothing was written. ActiveSha is then the untouched active tip.
@@ -1583,9 +1584,12 @@ type RestoreResult struct {
 // trailers. The restore's own time is the restore commit's commit time. The note is pushed before
 // the branch.
 //
-// A repeat call is a no-op when the active tip already has the restore marker for targetSha and
-// the matching tree and its note does not carry Promoter-restore-unblocked-at. That is the same
-// restore retrying after the commit was already pushed. When that note does carry the trailer, a
+// A repeat call is a no-op when the active tip has the matching tree, the restore marker for
+// targetSha is already in place, and that restore's note does not carry
+// Promoter-restore-unblocked-at. The marker is looked for on the active tip, or with activePath on
+// the most recent commit that changed activePath, so commits that other PromotionStrategies put on
+// a shared active branch do not hide it. That is the same restore retrying after the commit was
+// already pushed. When that note does carry the trailer, a
 // previous RestoreActiveCommit set spec.blockEnvironment to false: the call returns
 // RestoreAlreadyReleasedError and the note is left as it is, so the unblock stays in history. The
 // branch has not moved, so there is no new commit to gate on. The RestoreActiveCommit controller
@@ -1627,16 +1631,22 @@ type RestoreResult struct {
 //	git write-tree
 //
 //	# nothing to change? compare activeTip^{tree} with that tree. When equal, look for
-//	# Promoter-restored-from: T on the history note. Commit trailers are read only when that note
+//	# Promoter-restored-from: T on the history note of the restore candidate R: activeTip, or with
+//	# activePath the latest commit that changed it. Commit trailers are read only when that note
 //	# is absent, empty, or not valid JSON; a note that parses and merely lacks the key is kept.
-//	# Equal tree with the marker: repeat call. If the tip's note also carries
+//	# Equal tree with the marker: repeat call. If R's note also carries
 //	# Promoter-restore-unblocked-at (spec.blockEnvironment was set to false), refuse and leave
 //	# the note unchanged. Equal tree without the marker: Unchanged, return here.
 //	git rev-parse --verify <activeTip>^{tree}
+//	git rev-list -n 1 <activeTip> -- ':(literal)<activePath>'                  # R, with activePath only; cached per commit and path
+//	git rev-list --full-history --ancestry-path <R>..<activeTip> -- ':(literal)<activePath>' # later R hidden by a merge
+//	git ls-tree <activeTip|candidate> -- ':(literal)<activePath>'             # only when that list is non-empty
+//	git ls-tree <parent> -- ':(literal)<activePath>'                          # per parent of a matching merge candidate
 //	# activeTip's history note comes from the prefetch above (no notes show)
-//	git log --no-walk=unsorted --stdin -z --pretty=format:... <<< <activeTip>  # fallback: message, only when that note is absent
+//	git notes --ref=refs/notes/promoter.history show <R>                       # only when R is not activeTip
+//	git log --no-walk=unsorted --stdin -z --pretty=format:... <<< <R>          # fallback: message, only when that note is absent
 //	git interpret-trailers --only-trailers < message                           # fallback: trailers
-//	# refuse when the marker matched and the prefetched note has Promoter-restore-unblocked-at
+//	# refuse when the marker matched and R's note has Promoter-restore-unblocked-at
 //
 //	# otherwise, refuse a target that carries Promoter-restored-from. That trailer is written on the
 //	# restore commit only. The commit the restore moved off keeps its own note and stays eligible.
@@ -1662,9 +1672,9 @@ type RestoreResult struct {
 //	git push origin refs/notes/promoter.history:refs/notes/promoter.history
 //	git push --force-with-lease=refs/heads/A:<activeTip> origin <restoreSha>:refs/heads/A
 //
-//	# dry SHA that was on active; on a repeat call activeTip is the restore commit, so use its parent.
+//	# dry SHA that was on active; on a repeat call use the parent of the restore commit R.
 //	# The blob is hydrator.metadata, or <activePath>/hydrator.metadata when activePath is set.
-//	git log -1 --format=%P <activeTip>                                         # repeat call only
+//	git log -1 --format=%P <R>                                                 # repeat call only
 //	git cat-file --batch <<< '<rolledBack>:<path>/hydrator.metadata'           # .drySha -> BlockedDrySha
 //	git cat-file -e <rolledBack>^{commit}                                      # only if that blob is missing
 func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeBranch, activePath, targetSha string) (RestoreResult, error) {
@@ -1705,8 +1715,9 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 		return RestoreResult{}, err
 	}
 	already := false
+	restoreSha := activeTip
 	if tipTree == wantTree {
-		already, err = g.hasRestoreMarker(ctx, activeTip, targetSha)
+		restoreSha, already, err = g.restoreInForce(ctx, activeTip, activePath, targetSha)
 		if err != nil {
 			return RestoreResult{}, err
 		}
@@ -1718,22 +1729,21 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 		}
 	}
 
-	restoreSha := activeTip
 	if !already {
 		restoreSha, err = g.createRestoreCommit(ctx, activeBranch, activeTip, targetSha, wantTree)
 		if err != nil {
 			return RestoreResult{}, err
 		}
 		logger.Info("Restored active branch", "branch", activeBranch, "from", targetSha, "commit", restoreSha)
-	} else if err := g.refuseReleasedRestore(ctx, activeTip, targetSha); err != nil {
+	} else if err := g.refuseReleasedRestore(ctx, restoreSha, targetSha); err != nil {
 		return RestoreResult{}, err
 	}
 
 	// The dry SHA to refuse is the one this restore moved off of the active branch, not whatever is
-	// on proposed. A repeat call's active tip is the restore commit, whose parent is that old tip.
+	// on proposed. On a repeat call that is the first parent of the existing restore commit.
 	rolledBack := activeTip
 	if already {
-		parents, err := g.GetCommitParents(ctx, activeTip)
+		parents, err := g.GetCommitParents(ctx, restoreSha)
 		if err != nil {
 			return RestoreResult{}, err
 		}
@@ -1747,6 +1757,21 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 	}
 
 	return RestoreResult{ActiveSha: restoreSha, BlockedDrySha: activeMeta.Sha}, nil
+}
+
+// restoreInForce returns the restore commit for activePath at activeTip (see RestoreStateCommit) and
+// whether it carries the restore marker for targetSha. On a shared active branch, commits for other
+// paths can sit on top of an earlier restore, so the marker is not looked for on the tip alone.
+func (g *EnvironmentOperations) restoreInForce(ctx context.Context, activeTip, activePath, targetSha string) (string, bool, error) {
+	restoreSha, err := g.RestoreStateCommit(ctx, activeTip, activePath)
+	if err != nil || restoreSha == "" {
+		return restoreSha, false, err
+	}
+	marked, err := g.hasRestoreMarker(ctx, restoreSha, targetSha)
+	if err != nil {
+		return "", false, err
+	}
+	return restoreSha, marked, nil
 }
 
 // createRestoreCommit commits the restore tree, writes its history note, and pushes it onto
@@ -1840,42 +1865,60 @@ func (g *EnvironmentOperations) CommitIsRestore(ctx context.Context, sha string)
 	return len(trailers[constants.TrailerRestoredFrom]) > 0, nil
 }
 
-// RestoreBlock is what RestoreBlockState observed about a commit on the active branch.
+// RestoreBlock is what RestoreBlockState observed about the restore state at a commit on the active
+// branch.
 type RestoreBlock struct {
-	// BlockedDrySha is the dry SHA from hydrator.metadata on sha's first parent (the tip the restore
-	// moved off of). Empty when sha is not a restore, has no parent, or that file is absent.
+	// RestoreSha is the restore commit the state was read from. Empty when there is no restore.
+	RestoreSha string
+	// BlockedDrySha is the dry SHA from hydrator.metadata on the restore commit's first parent (the
+	// tip the restore moved off of). Empty when there is no restore, the restore commit has no
+	// parent, or that file is absent.
 	BlockedDrySha string
 	// RestoredFrom is the first Promoter-restored-from value (note preferred, then commit trailers).
-	// Empty when sha is not a restore.
+	// Empty when there is no restore.
 	RestoredFrom string
-	// IsRestore is true when sha carries Promoter-restored-from (note preferred, then commit trailers).
+	// IsRestore is true when the restore commit carries Promoter-restored-from (note preferred, then
+	// commit trailers).
 	IsRestore bool
 	// Unblocked is true when the history note carries Promoter-restore-unblocked-at. The commit message is
 	// never consulted: that trailer is note-only.
 	Unblocked bool
 }
 
-// RestoreBlockState reports whether sha is a restore commit, whether promotion has been unblocked for
-// it, and the dry SHA that restore moved off of. Callers that gate on a pending RestoreActiveCommit
-// (status.restoredFrom still empty) should not call this: that hold is decided from the CR alone.
+// RestoreBlockState reports whether a restore is in force at sha for activePath, whether promotion
+// has been unblocked for it, and the dry SHA that restore moved off of. Callers that gate on a
+// pending RestoreActiveCommit (status.restoredFrom still empty) should not call this: that hold is
+// decided from the CR alone.
+//
+// Without activePath the restore commit must be sha itself. With activePath it is the most recent
+// commit at or before sha that changed activePath. Several PromotionStrategies can share one active
+// branch, each with its own activePath. A restore then changes only its own directory, so it is not
+// a restore for the others, and their later commits leave it in force for its own.
 //
 // Promoter-restored-from is read via promotionTrailers (note, then commit trailers). Promoter-restore-unblocked-at
-// is read from the history note only. BlockedDrySha comes from the first parent's hydrator.metadata,
-// the same derivation RestoreActiveBranch uses on a repeat call.
+// is read from the history note only. BlockedDrySha comes from the restore commit's first parent's
+// hydrator.metadata, the same derivation RestoreActiveBranch uses on a repeat call.
 func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, activePath string) (RestoreBlock, error) {
 	if sha == "" {
 		return RestoreBlock{}, nil
 	}
-	trailers, err := g.promotionTrailers(ctx, sha)
+	restoreSha, err := g.RestoreStateCommit(ctx, sha, activePath)
+	if err != nil {
+		return RestoreBlock{}, err
+	}
+	if restoreSha == "" {
+		return RestoreBlock{}, nil
+	}
+	trailers, err := g.promotionTrailers(ctx, restoreSha)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
 	if len(trailers[constants.TrailerRestoredFrom]) == 0 {
 		return RestoreBlock{}, nil
 	}
-	gate := RestoreBlock{IsRestore: true, RestoredFrom: trailers[constants.TrailerRestoredFrom][0]}
+	gate := RestoreBlock{IsRestore: true, RestoreSha: restoreSha, RestoredFrom: trailers[constants.TrailerRestoredFrom][0]}
 
-	note, err := g.GetHistoryNote(ctx, sha)
+	note, err := g.GetHistoryNote(ctx, restoreSha)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
@@ -1883,7 +1926,7 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 		gate.Unblocked = true
 	}
 
-	parents, err := g.GetCommitParents(ctx, sha)
+	parents, err := g.GetCommitParents(ctx, restoreSha)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
@@ -1896,6 +1939,148 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	}
 	gate.BlockedDrySha = activeMeta.Sha
 	return gate, nil
+}
+
+// RestoreStateCommit returns the commit whose restore marker decides the restore state at sha: sha
+// itself without activePath, otherwise the most recent commit at or before sha that changed
+// activePath. Empty when no commit in sha's history changed activePath.
+//
+// The search uses git's default history simplification. A merge commit that kept activePath
+// unchanged from one of its parents is followed into that parent, so a restore stays found through
+// merges that brought in other paths, whichever parent the restore is on.
+//
+// When both parents match at activePath, git follows the first and drops the second, which can hide
+// a later commit on the second side, such as a restore under a path-scoped conflict resolution
+// (parents [proposed, active]) whose proposed side already had the restored content. So the commits
+// that changed activePath on the ancestry path from that first answer to sha are checked too: the
+// most recent one whose activePath content matches sha's wins.
+func (g *EnvironmentOperations) RestoreStateCommit(ctx context.Context, sha, activePath string) (string, error) {
+	if activePath == "" {
+		return sha, nil
+	}
+	key := pathCommitKey{repoURL: g.gap.GetGitHttpsRepoUrl(*g.gitRepo), sha: sha, path: activePath}
+	if commit, ok := pathCommits.get(key); ok {
+		return commit, nil
+	}
+	pathspec := ":(literal)" + activePath
+	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "-n", "1", sha, "--", pathspec)
+	if err != nil {
+		return "", fmt.Errorf("failed to find the latest commit that changed %q at %q: %w (stderr: %s)", activePath, sha, err, stderr)
+	}
+	commit := strings.TrimSpace(stdout)
+	if commit != "" && commit != sha {
+		commit, err = g.laterPathCommit(ctx, commit, sha, pathspec)
+		if err != nil {
+			return "", err
+		}
+	}
+	pathCommits.put(key, commit)
+	return commit, nil
+}
+
+// laterPathCommit returns the most recent commit that changed pathspec, descends from commit, is an
+// ancestor of sha, and has sha's content at pathspec. A merge that took that content from one of its
+// parents is skipped. It returns commit when there is none.
+func (g *EnvironmentOperations) laterPathCommit(ctx context.Context, commit, sha, pathspec string) (string, error) {
+	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "--full-history", "--ancestry-path", commit+".."+sha, "--", pathspec)
+	if err != nil {
+		return "", fmt.Errorf("failed to list commits that changed %q between %q and %q: %w (stderr: %s)", pathspec, commit, sha, err, stderr)
+	}
+	candidates := strings.Fields(stdout)
+	if len(candidates) == 0 {
+		return commit, nil
+	}
+	want, err := g.pathEntry(ctx, sha, pathspec)
+	if err != nil {
+		return "", err
+	}
+	for _, candidate := range candidates {
+		got, err := g.pathEntry(ctx, candidate, pathspec)
+		if err != nil {
+			return "", err
+		}
+		if got != want {
+			continue
+		}
+		inherited, err := g.inheritsPathEntry(ctx, candidate, pathspec, got)
+		if err != nil {
+			return "", err
+		}
+		if !inherited {
+			return candidate, nil
+		}
+	}
+	return commit, nil
+}
+
+// inheritsPathEntry reports whether sha is a merge whose entry at pathspec equals one of its
+// parents'. --full-history lists such a merge when it differs from another parent, but the content
+// was set by an earlier commit, so the merge cannot be the restore in force.
+func (g *EnvironmentOperations) inheritsPathEntry(ctx context.Context, sha, pathspec, entry string) (bool, error) {
+	parents, err := g.GetCommitParents(ctx, sha)
+	if err != nil {
+		return false, err
+	}
+	if len(parents) < 2 {
+		return false, nil
+	}
+	for _, parent := range parents {
+		parentEntry, err := g.pathEntry(ctx, parent, pathspec)
+		if err != nil {
+			return false, err
+		}
+		if parentEntry == entry {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// pathEntry returns the ls-tree entry for pathspec at sha, or "" when sha has nothing there.
+func (g *EnvironmentOperations) pathEntry(ctx context.Context, sha, pathspec string) (string, error) {
+	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "ls-tree", sha, "--", pathspec)
+	if err != nil {
+		return "", fmt.Errorf("failed to inspect %q at %q: %w (stderr: %s)", pathspec, sha, err, stderr)
+	}
+	return strings.TrimSpace(stdout), nil
+}
+
+// pathCommitKey identifies one RestoreStateCommit lookup: the repository, the commit searched from,
+// and the path.
+type pathCommitKey struct {
+	repoURL string
+	sha     string
+	path    string
+}
+
+// maxCachedPathCommits bounds the process-wide RestoreStateCommit cache. The cache is reset when
+// full: the ChangeTransferPolicy controller asks again for the current active tip only.
+const maxCachedPathCommits = 4096
+
+// pathCommitCache memoizes RestoreStateCommit. A commit's history cannot change, so the answer for a
+// commit and a path stays valid. It is shared by every EnvironmentOperations in the process and is
+// concurrency-safe.
+type pathCommitCache struct {
+	results map[pathCommitKey]string
+	mu      sync.Mutex
+}
+
+var pathCommits = &pathCommitCache{results: make(map[pathCommitKey]string)}
+
+func (c *pathCommitCache) get(key pathCommitKey) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	commit, ok := c.results[key]
+	return commit, ok
+}
+
+func (c *pathCommitCache) put(key pathCommitKey, commit string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.results) >= maxCachedPathCommits {
+		clear(c.results)
+	}
+	c.results[key] = commit
 }
 
 // UnblockRestore stamps Promoter-restore-unblocked-at on restoreSha's promotion-history note so the
@@ -1938,35 +2123,36 @@ func (g *EnvironmentOperations) UnblockRestore(ctx context.Context, restoreSha s
 	return true, nil
 }
 
-// refuseReleasedRestore rejects a restore whose active tip already has the restore marker for
-// targetSha and whose promotion-history note carries Promoter-restore-unblocked-at. That trailer is
-// stamped when the RestoreActiveCommit that wrote the tip is deleted. The branch has not moved, so
-// there is no new commit to gate on, and the note is left in place so the unblock stays in history.
-// A repeat call before that trailer exists is not an error: it is the same restore retrying after
-// the commit was already pushed.
-func (g *EnvironmentOperations) refuseReleasedRestore(ctx context.Context, activeTip, targetSha string) error {
-	note, err := g.GetHistoryNote(ctx, activeTip)
+// refuseReleasedRestore rejects a restore when the restore commit already in place for targetSha
+// (restoreSha) has a promotion-history note that carries Promoter-restore-unblocked-at. That trailer
+// is stamped when the RestoreActiveCommit that wrote the commit is released. Nothing has changed
+// what that commit restored, so there is no new commit to gate on, and the note is left in place so
+// the unblock stays in history. A repeat call before that trailer exists is not an error: it is the
+// same restore retrying after the commit was already pushed.
+func (g *EnvironmentOperations) refuseReleasedRestore(ctx context.Context, restoreSha, targetSha string) error {
+	note, err := g.GetHistoryNote(ctx, restoreSha)
 	if err != nil {
-		return fmt.Errorf("read promotion-history note for %q: %w", activeTip, err)
+		return fmt.Errorf("read promotion-history note for %q: %w", restoreSha, err)
 	}
 	if len(note[constants.TrailerRestoreUnblockedAt]) == 0 {
 		return nil
 	}
-	return &RestoreAlreadyReleasedError{ActiveTip: activeTip, TargetSha: targetSha}
+	return &RestoreAlreadyReleasedError{RestoreSha: restoreSha, TargetSha: targetSha}
 }
 
-// RestoreAlreadyReleasedError reports that the active tip already restores TargetSha and its
+// RestoreAlreadyReleasedError reports that the restore commit already in place (RestoreSha: the
+// active tip, or with an activePath the latest commit that changed it) restores TargetSha and its
 // promotion-history note already carries Promoter-restore-unblocked-at. The note is left unchanged
 // and nothing is written. The RestoreActiveCommit controller deletes the object on this error:
 // retrying cannot restore, and a pending object blocks promotion.
 type RestoreAlreadyReleasedError struct {
-	ActiveTip string
-	TargetSha string
+	RestoreSha string
+	TargetSha  string
 }
 
 // Error implements the error interface for RestoreAlreadyReleasedError.
 func (e *RestoreAlreadyReleasedError) Error() string {
-	return fmt.Sprintf("active tip %q already restores %q and carries %s; it cannot be restored again until the active branch moves", e.ActiveTip, e.TargetSha, constants.TrailerRestoreUnblockedAt)
+	return fmt.Sprintf("restore commit %q already restores %q and carries %s; it cannot be restored again until a newer commit changes what it restored", e.RestoreSha, e.TargetSha, constants.TrailerRestoreUnblockedAt)
 }
 
 // hasRestoreMarker reports whether sha carries Promoter-restored-from: targetSha, read from its
