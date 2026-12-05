@@ -1388,6 +1388,68 @@ func pullRequestStatusFreezesSpec(pr *promoterv1alpha1.PullRequest) bool {
 	}
 }
 
+// pullRequestSpecState returns the spec.state createOrUpdatePullRequest applies: open for a new pull
+// request (prExists is false), the existing state otherwise. withdrawReason is set when that takes
+// back a merge request because it still names an older proposed commit.
+func pullRequestSpecState(ctp *promoterv1alpha1.ChangeTransferPolicy, existingPR *promoterv1alpha1.PullRequest, prExists bool) (state promoterv1alpha1.PullRequestState, withdrawReason string) {
+	if !prExists {
+		return promoterv1alpha1.PullRequestOpen, ""
+	}
+	if existingPR.Spec.State != promoterv1alpha1.PullRequestMerged {
+		return existingPR.Spec.State, ""
+	}
+	if existingPR.Spec.MergeSha != ctp.Status.Proposed.Hydrated.Sha {
+		return promoterv1alpha1.PullRequestOpen,
+			fmt.Sprintf("proposed commit moved from %s to %s", existingPR.Spec.MergeSha, ctp.Status.Proposed.Hydrated.Sha)
+	}
+	return promoterv1alpha1.PullRequestMerged, ""
+}
+
+// recordMergeRequestWithdrawn logs and emits the event for a merge request that was taken back. pr is
+// the pull request as it was before the withdrawal, so spec.mergeSha is the commit the request named.
+func (r *ChangeTransferPolicyReconciler) recordMergeRequestWithdrawn(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, pr *promoterv1alpha1.PullRequest, reason string) {
+	log.FromContext(ctx).Info("Withdrew merge request",
+		"pullRequest", pr.Name,
+		"reason", reason,
+		"requestedMergeSha", pr.Spec.MergeSha,
+		"proposed", ctp.Status.Proposed.Hydrated.Sha)
+	r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestMergeWithdrawnReason, "WithdrawingMergeRequest", constants.PullRequestMergeWithdrawnMessage, pr.Name, reason)
+}
+
+// withdrawStaleMergeRequest sets a pull request this reconcile did not otherwise apply back to open
+// when an earlier reconcile asked for its merge and it still names an older proposed commit. A pull
+// request that has reached a terminal status, or is terminating, is left alone: its spec is a
+// history snapshot.
+func (r *ChangeTransferPolicyReconciler) withdrawStaleMergeRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) error {
+	prl := &promoterv1alpha1.PullRequestList{}
+	if err := r.List(ctx, prl, ctpPullRequestListOptions(ctp)); err != nil {
+		return fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %q to withdraw a stale merge request: %w", ctp.Name, err)
+	}
+	if len(prl.Items) > 1 {
+		return tooManyPRsError(prl)
+	}
+	if len(prl.Items) == 0 {
+		return nil
+	}
+
+	pullRequest := &prl.Items[0]
+	state, reason := pullRequestSpecState(ctp, pullRequest, true)
+	if reason == "" || state != promoterv1alpha1.PullRequestOpen ||
+		pullRequestStatusFreezesSpec(pullRequest) || !pullRequest.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(pullRequest, ptr.To(promoterv1alpha1.PullRequestOpen), true)
+	pr := &promoterv1alpha1.PullRequest{}
+	pr.Name = pullRequest.Name
+	pr.Namespace = pullRequest.Namespace
+	if err := r.Patch(ctx, pr, utils.ApplyPatch{ApplyConfig: prApply}, client.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), client.ForceOwnership); err != nil {
+		return fmt.Errorf("failed to withdraw stale merge request on PullRequest %q: %w", pullRequest.Name, err)
+	}
+	r.recordMergeRequestWithdrawn(ctx, ctp, pullRequest, reason)
+	return nil
+}
+
 func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations, gate revertGate) (*promoterv1alpha1.PullRequest, error) {
 	logger := log.FromContext(ctx)
 	if ctp.Status.Proposed.Dry.Sha == ctp.Status.Active.Dry.Sha {
@@ -1408,7 +1470,7 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		return nil, err
 	}
 	if skip {
-		return nil, nil
+		return nil, r.withdrawStaleMergeRequest(ctx, ctp)
 	}
 
 	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
@@ -1517,11 +1579,7 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		commitMessage = assembleCommitMessageWithTrailers(baseCommitMessage, commitTrailers)
 	}
 
-	// Determine the state: preserve existing state if PR exists, otherwise default to open
-	prState := promoterv1alpha1.PullRequestOpen
-	if prExists {
-		prState = existingPR.Spec.State
-	}
+	prState, withdrawReason := pullRequestSpecState(ctp, existingPR, prExists)
 
 	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
 	if err != nil {
@@ -1581,6 +1639,9 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		logger.V(4).Info("Created pull request", "pullRequest", pr.Name)
 	} else {
 		logger.V(4).Info("Applied pull request", "pullRequest", pr.Name)
+	}
+	if withdrawReason != "" {
+		r.recordMergeRequestWithdrawn(ctx, ctp, existingPR, withdrawReason)
 	}
 
 	return pr, nil
