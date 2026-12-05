@@ -146,8 +146,17 @@ func mustLookPathGit() string {
 	return path
 }
 
+// gitWaitDelay bounds how long a git command may keep its output pipes open once its context has
+// ended or git has exited. It is a backstop: stopWholeCommandOnCancel already kills git's helpers
+// along with git, which closes the pipes.
+const gitWaitDelay = 10 * time.Second
+
+// gitCommandContext returns a git command that stops, helpers included, when ctx ends.
 func gitCommandContext(ctx context.Context, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, gitBin, args...)
+	cmd := exec.CommandContext(ctx, gitBin, args...)
+	stopWholeCommandOnCancel(cmd)
+	cmd.WaitDelay = gitWaitDelay
+	return cmd
 }
 
 // NewEnvironmentOperations creates a new EnvironmentOperations instance. The identity parameter is an opaque,
@@ -713,6 +722,31 @@ func proxyRelatedEnvVars() []string {
 	return out
 }
 
+// By default git gives up on an HTTP request that receives less than gitHTTPLowSpeedLimit bytes per
+// second for gitHTTPLowSpeedTime seconds. Without a limit, a remote that accepts the connection and
+// then stops answering holds the git command, and the reconcile worker running it, until the remote
+// hangs up. A server that is still preparing its answer sends keepalive packets, so only a remote
+// that has gone quiet is cut off. The operator can set GIT_HTTP_LOW_SPEED_LIMIT and
+// GIT_HTTP_LOW_SPEED_TIME on the controller to change the limit; a limit of 0 turns it off.
+const (
+	gitHTTPLowSpeedLimit = "1"
+	gitHTTPLowSpeedTime  = "60"
+)
+
+// gitHTTPLowSpeedEnv returns git's low-speed limit: the controller's own GIT_HTTP_LOW_SPEED_LIMIT and
+// GIT_HTTP_LOW_SPEED_TIME when set, else the defaults above.
+func gitHTTPLowSpeedEnv() []string {
+	limit := os.Getenv("GIT_HTTP_LOW_SPEED_LIMIT")
+	if limit == "" {
+		limit = gitHTTPLowSpeedLimit
+	}
+	seconds := os.Getenv("GIT_HTTP_LOW_SPEED_TIME")
+	if seconds == "" {
+		seconds = gitHTTPLowSpeedTime
+	}
+	return []string{"GIT_HTTP_LOW_SPEED_LIMIT=" + limit, "GIT_HTTP_LOW_SPEED_TIME=" + seconds}
+}
+
 // gitChildEnv is the environment for git subprocesses. cmd.Env replaces the child environment
 // entirely, so auth, PATH, and proxy/TLS vars from this process must be copied explicitly.
 func gitChildEnv(user, token string, extraEnv []string) []string {
@@ -723,6 +757,7 @@ func gitChildEnv(user, token string, extraEnv []string) []string {
 		"PATH=" + os.Getenv("PATH"),
 		"GIT_TERMINAL_PROMPT=0",
 	}
+	env = append(env, gitHTTPLowSpeedEnv()...)
 	env = append(env, proxyRelatedEnvVars()...)
 	return append(env, extraEnv...)
 }
