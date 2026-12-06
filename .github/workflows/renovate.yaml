@@ -25,6 +25,8 @@ permissions:
 
 jobs:
   renovate:
+    # Forks lack the Renovate App secret, so scheduled runs there always fail.
+    if: github.repository == 'argoproj-labs/gitops-promoter'
     runs-on: ubuntu-latest
     permissions:
       # https://github.com/renovatebot/github-action?tab=readme-ov-file#example-with-github-app
