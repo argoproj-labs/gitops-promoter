@@ -40,10 +40,11 @@ const historyNoteBusyRequeue = time.Second
 // Defer it after utils.HandleReconciliationResult, so that it runs first and that function sees the
 // rewritten result.
 func requeueWhileHistoryNoteBusy(ctx context.Context, result *ctrl.Result, err *error) {
-	if *err == nil || !errors.Is(*err, git.ErrHistoryNoteBusy) {
+	busy := *err
+	if busy == nil || !errors.Is(busy, git.ErrHistoryNoteBusy) {
 		return
 	}
-	log.FromContext(ctx).V(4).Info("Another history note write to the repository is in progress, requeueing", "reason", (*err).Error())
+	log.FromContext(ctx).V(4).Info("Another history note write to the repository is in progress, requeuing", "reason", busy)
 	*result = ctrl.Result{RequeueAfter: wait.Jitter(historyNoteBusyRequeue, 1.0)}
 	*err = nil
 }

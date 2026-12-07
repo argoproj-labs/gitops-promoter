@@ -411,7 +411,7 @@ var _ = Describe("History note writes", func() {
 
 	// Every identity pushes the one remote history notes ref. Without turns, concurrent writers reject
 	// each other's pushes and use up their retries. With them, a writer that finds another one writing is
-	// told to come back, as a controller does by requeueing, and each note is pushed exactly once.
+	// told to come back, as a controller does by requeuing, and each note is pushed exactly once.
 	It("lets identities write history notes at once without rejecting each other's pushes", func() {
 		const identities = 8
 		envs := make([]*git.EnvironmentOperations, identities)
