@@ -48,11 +48,12 @@ func (l *requestLog) reset() {
 	l.records = nil
 }
 
-// recorder captures the status code written by a handler.
+// recorder captures the status code and the number of body bytes written by a handler.
 type recorder struct {
 	http.ResponseWriter
 	principal string
 	status    int
+	bytes     int64
 	fault     bool
 	git       bool
 }
@@ -69,6 +70,7 @@ func (r *recorder) Write(b []byte) (int, error) {
 		r.status = http.StatusOK
 	}
 	n, err := r.ResponseWriter.Write(b)
+	r.bytes += int64(n)
 	if err != nil {
 		return n, err //nolint:wrapcheck // pass-through ResponseWriter
 	}

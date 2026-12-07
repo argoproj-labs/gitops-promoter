@@ -191,6 +191,12 @@ func (c *AdminClient) ClearRequests(ctx context.Context) error {
 	return c.do(ctx, http.MethodDelete, "/api/requests", nil, nil)
 }
 
+// Stats returns cumulative request counts, bytes and durations per provider and request kind.
+func (c *AdminClient) Stats(ctx context.Context) ([]RequestStat, error) {
+	var out []RequestStat
+	return out, c.do(ctx, http.MethodGet, "/api/stats", nil, &out)
+}
+
 // Behavior returns the behavior of every provider.
 func (c *AdminClient) Behavior(ctx context.Context) (map[Provider]Behavior, error) {
 	var out map[Provider]Behavior

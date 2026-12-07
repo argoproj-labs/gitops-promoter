@@ -116,6 +116,11 @@ func (s *Server) Requests() []RequestRecord {
 	return s.requests.list()
 }
 
+// Stats returns cumulative request counts, bytes and durations per provider and request kind. Reset clears them.
+func (s *Server) Stats() []RequestStat {
+	return s.stats.list()
+}
+
 // WebhookDeliveries returns recorded webhook deliveries.
 func (s *Server) WebhookDeliveries() []WebhookDelivery {
 	return s.webhooks.listDeliveries()

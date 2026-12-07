@@ -51,6 +51,7 @@ type Server struct {
 	behavior  *behaviorSet
 	faults    *faultSet
 	requests  *requestLog
+	stats     *requestStats
 	webhooks  *webhookDispatcher
 	tlsConfig *tls.Config
 	listeners map[Provider]net.Listener
@@ -79,6 +80,7 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		behavior:  newBehaviorSet(),
 		faults:    &faultSet{},
 		requests:  &requestLog{},
+		stats:     &requestStats{},
 		webhooks:  newWebhookDispatcher(),
 		listeners: map[Provider]net.Listener{},
 		addrs:     map[Provider]string{},
@@ -283,6 +285,8 @@ func (s *Server) providerHandler(p Provider) http.Handler {
 		rec := &recorder{ResponseWriter: w}
 		gitReq, isGit := parseGitRequest(r.URL.Path)
 		rec.git = isGit
+		body := &countingBody{ReadCloser: r.Body}
+		r.Body = body
 		defer func() {
 			record := RequestRecord{
 				Time: start.UTC(), Provider: p, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
@@ -290,6 +294,8 @@ func (s *Server) providerHandler(p Provider) http.Handler {
 				Git: rec.git,
 			}
 			s.requests.add(record)
+			kind := classifyRequest(isGit, gitReq, body.peek, isGzipEncoded(r.Header.Get("Content-Encoding")))
+			s.stats.add(p, kind, body.n, rec.bytes, record.Duration.Duration)
 			if !record.Git {
 				s.log.Debug("request", "provider", record.Provider, "method", record.Method, "path", record.Path,
 					"query", record.Query, "status", record.StatusCode, "duration", record.Duration.Duration,

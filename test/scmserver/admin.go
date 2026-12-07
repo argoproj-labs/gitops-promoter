@@ -232,6 +232,10 @@ func (s *Server) adminHandler() http.Handler {
 		writeNoContent(w, http.StatusNoContent)
 	})
 
+	mux.HandleFunc("GET /api/stats", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.stats.list())
+	})
+
 	mux.HandleFunc("GET /api/behavior", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.behavior.all())
 	})
@@ -301,8 +305,8 @@ func (s *Server) adminInfo(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.Info())
 }
 
-// Reset deletes all repositories, pull requests, statuses, credentials, apps, webhooks, faults and request records,
-// and restores default behavior.
+// Reset deletes all repositories, pull requests, statuses, credentials, apps, webhooks, faults, request records and
+// request stats, and restores default behavior.
 func (s *Server) Reset() error {
 	s.store.mu.Lock()
 	repos := s.store.sortedReposLocked()
@@ -317,6 +321,7 @@ func (s *Server) Reset() error {
 	s.behavior.reset()
 	s.faults.reset()
 	s.requests.reset()
+	s.stats.reset()
 	s.webhooks.reset()
 	return errors.Join(errs...)
 }

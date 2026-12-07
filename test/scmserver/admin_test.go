@@ -214,6 +214,39 @@ var _ = Describe("admin API", func() {
 		}(),
 	)
 
+	It("counts requests and bytes per kind, separating ls-refs from fetches", func(ctx SpecContext) {
+		repo, err := admin.CreateRepo(ctx, scmserver.CreateRepoRequest{Provider: scmserver.Forgejo, Owner: "stats-org", Name: "stats"})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = admin.Commit(ctx, repo.ID, scmserver.CommitRequest{Branch: "main", Files: map[string]string{"a.txt": "a"}})
+		Expect(err).NotTo(HaveOccurred())
+
+		stat := func(stats []scmserver.RequestStat, kind scmserver.RequestKind) scmserver.RequestStat {
+			for _, st := range stats {
+				if st.Provider == scmserver.Forgejo && st.Kind == kind {
+					return st
+				}
+			}
+			return scmserver.RequestStat{Provider: scmserver.Forgejo, Kind: kind}
+		}
+		before, err := admin.Stats(ctx)
+		Expect(err).NotTo(HaveOccurred())
+
+		cloneURL := fmt.Sprintf("https://oauth2:%s@%s/stats-org/stats.git", testToken, srv.Domain(scmserver.Forgejo))
+		out, err := git(ctx, "", "-c", "protocol.version=2", "ls-remote", cloneURL, "refs/heads/main")
+		Expect(err).NotTo(HaveOccurred(), out)
+		out, err = git(ctx, "", "-c", "protocol.version=2", "clone", "--quiet", "--bare", cloneURL, filepath.Join(GinkgoT().TempDir(), "c"))
+		Expect(err).NotTo(HaveOccurred(), out)
+
+		after := srv.Stats()
+		lsRefs := stat(after, scmserver.RequestKindGitLsRefs).Requests - stat(before, scmserver.RequestKindGitLsRefs).Requests
+		Expect(lsRefs).To(BeNumerically(">=", 2), "ls-remote and the clone each list refs")
+		fetch := stat(after, scmserver.RequestKindGitFetch)
+		Expect(fetch.Requests-stat(before, scmserver.RequestKindGitFetch).Requests).To(BeEquivalentTo(1), "the clone fetches one pack")
+		Expect(fetch.ResponseBytes - stat(before, scmserver.RequestKindGitFetch).ResponseBytes).To(BeNumerically(">", 0))
+		Expect(fetch.RequestBytes - stat(before, scmserver.RequestKindGitFetch).RequestBytes).To(BeNumerically(">", 0))
+		Expect(stat(after, scmserver.RequestKindGitInfoRefs).Requests).To(BeNumerically(">", stat(before, scmserver.RequestKindGitInfoRefs).Requests))
+	})
+
 	It("manages fault rules and records their hits", func(ctx SpecContext) {
 		f := newFixture(ctx, scmserver.GitLab)
 		rule, err := admin.AddFault(ctx, scmserver.FaultRule{
