@@ -54,7 +54,11 @@ func run(w io.Writer, basePath, headPath string) error {
 	}
 	slices.Sort(scenarios)
 	for _, s := range scenarios {
-		writeScenario(w, baseReports[s], headReports[s])
+		base, head := baseReports[s], headReports[s]
+		if base == nil || head == nil {
+			continue
+		}
+		writeScenario(w, base, head)
 	}
 	return nil
 }

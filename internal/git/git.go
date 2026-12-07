@@ -914,14 +914,18 @@ func runCmdWithEnvAndStdin(ctx context.Context, gap scms.GitOperationsProvider, 
 	cmd.Stdin = stdin
 	cmd.Dir = directory
 
+	subcommand := ""
+	if len(args) > 0 {
+		subcommand = args[0]
+	}
 	start := time.Now()
 	if err = cmd.Start(); err != nil {
-		commandStats.record(args[0], time.Since(start), nil, true)
+		commandStats.record(subcommand, time.Since(start), nil, true)
 		return "", "failed to start", fmt.Errorf("failed to start git command: %w", err)
 	}
 
 	err = cmd.Wait()
-	commandStats.record(args[0], time.Since(start), cmd.ProcessState, err != nil)
+	commandStats.record(subcommand, time.Since(start), cmd.ProcessState, err != nil)
 	if err != nil {
 		stdErr := stderrBuf.String()
 		if stdErr != "" {
