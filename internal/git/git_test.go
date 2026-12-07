@@ -178,15 +178,15 @@ var _ = Describe("GetBranchSha", func() {
 
 		Expect(gitObjectPresent(clonePath, devSha)).To(BeFalse())
 		Expect(gitObjectPresent(clonePath, otherSha)).To(BeFalse())
-		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/env/other")
+		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", ops.TrackingRef("env/other"))
 		Expect(err).To(HaveOccurred())
 
 		Expect(ops.FetchBranch(GinkgoT().Context(), "env/dev")).To(Succeed())
 
 		Expect(gitObjectPresent(clonePath, devSha)).To(BeTrue())
-		Expect(strings.TrimSpace(mustGit(clonePath, "rev-parse", "refs/remotes/origin/env/dev"))).To(Equal(devSha))
+		Expect(strings.TrimSpace(mustGit(clonePath, "rev-parse", ops.TrackingRef("env/dev")))).To(Equal(devSha))
 		Expect(gitObjectPresent(clonePath, otherSha)).To(BeFalse())
-		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/env/other")
+		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", ops.TrackingRef("env/other"))
 		Expect(err).To(HaveOccurred())
 	})
 
@@ -1373,7 +1373,7 @@ var _ = Describe("FindMatchingHydratorNote", func() {
 		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed-next", "active")).To(Succeed())
 
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
-		mergeSha, err := runGitCmd(clonePath, "rev-parse", "origin/proposed-next")
+		mergeSha, err := runGitCmd(clonePath, "rev-parse", g.TrackingRef("proposed-next"))
 		Expect(err).NotTo(HaveOccurred())
 		mergeSha = strings.TrimSpace(mergeSha)
 
@@ -1417,7 +1417,7 @@ var _ = Describe("FindMatchingHydratorNote", func() {
 		clonePath := g.ClonePath()
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		tipSha, err := runGitCmd(clonePath, "rev-parse", "origin/proposed-next")
+		tipSha, err := runGitCmd(clonePath, "rev-parse", g.TrackingRef("proposed-next"))
 		Expect(err).NotTo(HaveOccurred())
 		tipSha = strings.TrimSpace(tipSha)
 

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -15,12 +16,12 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
 )
 
-// These specs guard against the most common races described in gitops-promoter#1495. Each goroutine
-// models a distinct ChangeTransferPolicy (its own namespace/name identity) that targets the same
-// repo + activeBranch. Because the clone key includes CTP identity, each gets its own on-disk clone,
-// so concurrent reconciles cannot interleave git operations on a shared working copy. The specs
-// assert the SAFE invariants this guarantees (a healthy repo, consistent reads); they would fail if
-// the per-CTP clone key regressed (e.g. if identity were dropped from gitpaths.Key).
+// These specs guard against the races described in gitops-promoter#1495. Each goroutine models a
+// distinct owner (its own identity) that targets the same repo + activeBranch. Every identity shares
+// the repository's one on-disk clone but has its own refs in it, so concurrent reconciles never move
+// each other's refs. The specs assert the invariants this guarantees: one healthy repository, refs
+// only in the identities' own namespaces, and consistent reads. They would fail if an identity wrote
+// a shared ref (for example refs/remotes/origin/*, a public notes ref, FETCH_HEAD or a tag).
 var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 	var (
 		s   *sharedRepo
@@ -32,20 +33,35 @@ var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 		ctx = context.Background()
 	})
 
-	// Heavy corruption case: multiple CTPs reconciling against the same repo + activeBranch. Each CTP
-	// has its own proposed branch (so pushes target different remote refs and there is no remote-push
-	// contention) and, thanks to the per-CTP clone key, its own on-disk clone. The concurrent
-	// merge and push operations are therefore isolated and every clone stays healthy. If the clones
-	// were shared, these would interleave on one repository and produce ref or object damage.
-	It("keeps each CTP's clone healthy under concurrent merges", func() {
+	It("creates one clone for identities that clone the same repository at once", func() {
+		const identities = 8
+		envs := make([]*git.EnvironmentOperations, identities)
+		for i := range envs {
+			envs[i] = s.newEnv(fmt.Sprintf("ChangeTransferPolicy/tenant-%d/ctp", i))
+		}
+		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
+
+		errs := runConcurrently(identities, func(i int) error { return envs[i].CloneRepo(ctx) })
+		for i, err := range errs {
+			Expect(err).NotTo(HaveOccurred(), "identity %d clone", i)
+		}
+		for i, env := range envs {
+			Expect(env.ClonePath()).To(Equal(envs[0].ClonePath()), "identity %d", i)
+		}
+		Expect(envs[0].ClonePath()).NotTo(BeEmpty())
+	})
+
+	// Heavy case: multiple CTPs reconciling against the same repo + activeBranch, each with its own
+	// proposed branch (so pushes target different remote refs and there is no remote-push contention).
+	// The concurrent fetches, merges and pushes all run in the one shared clone.
+	It("keeps the shared clone healthy under concurrent merges, with refs only in each identity's namespace", func() {
 		const (
 			goroutines = 8
 			iterations = 3
 		)
 
 		// Each goroutine is a distinct CTP: its own identity and its own proposed branch. Create the
-		// branches, then pre-clone sequentially so the concurrent phase exercises only merge races,
-		// not clone or remote-push races.
+		// branches, then clone once so the concurrent phase exercises only merge races.
 		proposedBranches := make([]string, goroutines)
 		for i := range proposedBranches {
 			branch := fmt.Sprintf("proposed-%d", i)
@@ -54,14 +70,18 @@ var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 		}
 		envs := make([]*git.EnvironmentOperations, goroutines)
 		for i := range envs {
-			envs[i] = s.newEnv(fmt.Sprintf("tenant-%d/ctp", i))
+			envs[i] = s.newEnv(fmt.Sprintf("ChangeTransferPolicy/tenant-%d/ctp", i))
 			Expect(envs[i].CloneRepo(ctx)).To(Succeed())
 		}
+		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
 
 		errs := runConcurrently(goroutines, func(i int) error {
 			env := envs[i]
 			proposed := proposedBranches[i]
 			for range iterations {
+				if err := env.FetchNotes(ctx); err != nil {
+					return fmt.Errorf("fetch notes: %w", err)
+				}
 				if _, err := env.GetBranchSha(ctx, proposed, ""); err != nil {
 					return fmt.Errorf("get proposed shas: %w", err)
 				}
@@ -78,18 +98,31 @@ var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 			Expect(err).NotTo(HaveOccurred(), "goroutine %d reconcile", i)
 		}
 
+		path := envs[0].ClonePath()
+		Expect(path).NotTo(BeEmpty())
 		for i, env := range envs {
-			path := env.ClonePath()
-			Expect(path).NotTo(BeEmpty(), "CTP %d has no registered clone", i)
-			assertHealthy(path)
+			Expect(env.ClonePath()).To(Equal(path), "CTP %d uses another clone", i)
+		}
+		assertHealthy(path)
+
+		By("Finding only the identities' own refs, and no FETCH_HEAD")
+		Expect(filepath.Join(path, "FETCH_HEAD")).NotTo(BeAnExistingFile())
+		allowed := map[string]bool{}
+		for i, env := range envs {
+			allowed[env.TrackingRef(proposedBranches[i])] = true
+			allowed[env.TrackingRef(s.active)] = true
+			allowed[env.LocalNotesRef(git.HydratorNotesRef)] = true
+		}
+		for _, ref := range strings.Fields(mustGit(path, "for-each-ref", "--format=%(refname)")) {
+			Expect(allowed).To(HaveKey(ref), "unexpected ref in the shared clone")
 		}
 	})
 
 	// Mixed-version read case: resolving the branch tip and reading hydrator.metadata for that tip
-	// are separate git steps. If distinct CTPs shared a clone, another goroutine's fetch could move
-	// origin/<branch> between those steps, returning a tip and dry SHA from different commits.
-	// Because each CTP identity fetches into its own clone, every snapshot is self-consistent even
-	// as the remote advances.
+	// are separate git steps. If identities shared a tracking ref, another goroutine's fetch could
+	// move it between those steps, returning a tip and dry SHA from different commits. Each identity
+	// fetches into its own tracking ref, so every snapshot is self-consistent even as the remote
+	// advances and other identities fetch into the same clone.
 	//
 	// Each commit publishes hydrator.metadata drySha "dry-proposed-<n>" alongside its tip SHA,
 	// recorded in publishedPairs. The safe invariant: any (Hydrated, Dry) a reader observes must be
@@ -101,13 +134,12 @@ var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 			writes     = 12
 		)
 
-		// Each reader is a distinct CTP identity. Pre-clone sequentially so the concurrent phase
-		// exercises only fetch races, not clone races.
 		envs := make([]*git.EnvironmentOperations, readers)
 		for i := range envs {
-			envs[i] = s.newEnv(fmt.Sprintf("tenant-%d/ctp", i))
+			envs[i] = s.newEnv(fmt.Sprintf("ChangeTransferPolicy/tenant-%d/ctp", i))
 			Expect(envs[i].CloneRepo(ctx)).To(Succeed())
 		}
+		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
 
 		var (
 			mu             sync.Mutex
@@ -182,18 +214,196 @@ var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 			Expect(err).NotTo(HaveOccurred(), "reader %d", i)
 		}
 		Expect(violations).To(BeEmpty())
+		assertHealthy(envs[0].ClonePath())
+	})
+})
 
-		for i, env := range envs {
-			path := env.ClonePath()
-			Expect(path).NotTo(BeEmpty(), "CTP %d has no registered clone", i)
-			assertHealthy(path)
+var _ = Describe("Shared clone isolation", func() {
+	var (
+		s   *sharedRepo
+		ctx context.Context
+	)
+
+	BeforeEach(func() {
+		s = buildConflictRepo()
+		ctx = context.Background()
+	})
+
+	It("does not move another identity's tracking ref, and reuses the objects it fetched", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		b := s.newEnv("ChangeTransferPolicy/default/b")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		Expect(a.ClonePath()).To(Equal(b.ClonePath()))
+
+		first, err := a.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		second, err := s.advanceProposed(1)
+		Expect(err).NotTo(HaveOccurred())
+
+		got, err := b.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(second))
+		Expect(strings.TrimSpace(mustGit(a.ClonePath(), "rev-parse", a.TrackingRef(s.proposed)))).To(Equal(first),
+			"b's fetch moved a's tracking ref")
+
+		By("a fetching the tip b already has finds every object present")
+		got, err = a.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(second))
+	})
+
+	It("keeps a note one identity added locally when another identity fetches notes", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		b := s.newEnv("ChangeTransferPolicy/default/b")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+
+		baseSha := strings.TrimSpace(mustGit(s.workDir, "rev-parse", s.base))
+		_, err := a.GetBranchSha(ctx, s.base, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(a.FetchNotes(ctx)).To(Succeed())
+
+		By("a adding a history note it has not pushed")
+		path := a.ClonePath()
+		mustGit(path, "notes", "--ref="+a.LocalNotesRef(git.PromoterHistoryNotesRef), "add", "-m", `{"Local":["a"]}`, baseSha)
+
+		By("the remote's history notes moving, and b fetching them")
+		mustGit(s.workDir, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-f", "-m", `{"Remote":["x"]}`, baseSha)
+		mustGit(s.workDir, "push", "-f", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+		Expect(b.FetchNotes(ctx)).To(Succeed())
+
+		aNote, err := a.GetHistoryNote(ctx, baseSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aNote).To(Equal(map[string][]string{"Local": {"a"}}))
+		bNote, err := b.GetHistoryNote(ctx, baseSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(bNote).To(Equal(map[string][]string{"Remote": {"x"}}))
+	})
+
+	It("uses separate clones for the same URL through different SCM providers", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		otherRepo := s.repo.DeepCopy()
+		otherRepo.Namespace = "tenant-b"
+		otherRepo.Spec.ScmProviderRef.Name = "other-provider"
+		b := git.NewEnvironmentOperations(otherRepo, s.gap, "ChangeTransferPolicy/tenant-b/a")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(a.RemoveClone()).To(Succeed())
+			Expect(b.RemoveClone()).To(Succeed())
+		})
+		Expect(a.ClonePath()).NotTo(Equal(b.ClonePath()))
+	})
+
+	It("works for an identity whose name ends in .lock", func() {
+		env := s.newEnv("ChangeTransferPolicy/default/weird.lock")
+		Expect(env.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(env.RemoveClone()).To(Succeed()) })
+
+		sha, err := env.GetBranchSha(ctx, s.active, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(env.FetchNotes(ctx)).To(Succeed())
+		Expect(env.SetHistoryNote(ctx, sha, map[string][]string{"Key": {"value"}})).To(Succeed())
+		note, err := env.GetHistoryNote(ctx, sha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(map[string][]string{"Key": {"value"}}))
+	})
+
+	It("releases only the identity's own refs", func() {
+		a := s.newEnv("RestoreActiveCommit/default/a")
+		b := s.newEnv("ChangeTransferPolicy/default/b")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		for _, env := range []*git.EnvironmentOperations{a, b} {
+			_, err := env.GetBranchSha(ctx, s.active, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(env.FetchNotes(ctx)).To(Succeed())
 		}
+		path := a.ClonePath()
+		// Packed refs need packed-refs.lock to delete, the lock a killed git most often leaves behind.
+		mustGit(path, "pack-refs", "--all")
+
+		Expect(a.ReleaseRefs(ctx)).To(Succeed())
+		refs := strings.Fields(mustGit(path, "for-each-ref", "--format=%(refname)"))
+		Expect(refs).To(ConsistOf(b.TrackingRef(s.active), b.LocalNotesRef(git.HydratorNotesRef)))
+		Expect(a.ReleaseRefs(ctx)).To(Succeed(), "releasing an identity with no refs is a no-op")
+
+		By("a deleted ref no longer resolves for a, and a fetch brings it back")
+		sha, err := a.GetBranchSha(ctx, s.active, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sha).To(Equal(strings.TrimSpace(mustGit(s.workDir, "rev-parse", s.active))))
+	})
+
+	It("removes a stale packed-refs.lock that a killed git left behind and carries on", func() {
+		a := s.newEnv("RestoreActiveCommit/default/a")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		_, err := a.GetBranchSha(ctx, s.active, "")
+		Expect(err).NotTo(HaveOccurred())
+		path := a.ClonePath()
+		mustGit(path, "pack-refs", "--all")
+
+		lock := filepath.Join(path, "packed-refs.lock")
+		Expect(os.WriteFile(lock, nil, 0o644)).To(Succeed())
+		old := time.Now().Add(-2 * time.Minute)
+		Expect(os.Chtimes(lock, old, old)).To(Succeed())
+
+		Expect(a.ReleaseRefs(ctx)).To(Succeed())
+		Expect(lock).NotTo(BeAnExistingFile())
+		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).To(BeEmpty())
+	})
+})
+
+var _ = Describe("removeStaleLock", func() {
+	message := func(lock string) string {
+		return "error: Unable to create '" + lock + "': File exists.\n\nAnother git process seems to be running"
+	}
+	writeLock := func(path string, age time.Duration) {
+		GinkgoHelper()
+		Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(Succeed())
+		Expect(os.WriteFile(path, nil, 0o644)).To(Succeed())
+		t := time.Now().Add(-age)
+		Expect(os.Chtimes(path, t, t)).To(Succeed())
+	}
+
+	It("removes an old lock inside the clone, including a ref lock", func() {
+		dir := GinkgoT().TempDir()
+		lock := filepath.Join(dir, "refs", "promoter", "abc", "heads", "main.lock")
+		writeLock(lock, 2*time.Minute)
+		Expect(git.RemoveStaleLock(context.Background(), dir, "cannot lock ref 'x': "+message(dir+"/./refs/promoter/abc/heads/main.lock"))).To(BeTrue())
+		Expect(lock).NotTo(BeAnExistingFile())
+	})
+
+	It("leaves a lock that may still be held", func() {
+		dir := GinkgoT().TempDir()
+		lock := filepath.Join(dir, "packed-refs.lock")
+		writeLock(lock, time.Second)
+		Expect(git.RemoveStaleLock(context.Background(), dir, message(lock))).To(BeFalse())
+		Expect(lock).To(BeAnExistingFile())
+	})
+
+	It("never touches a lock outside the clone", func() {
+		dir := GinkgoT().TempDir()
+		other := GinkgoT().TempDir()
+		lock := filepath.Join(other, "packed-refs.lock")
+		writeLock(lock, time.Hour)
+		Expect(git.RemoveStaleLock(context.Background(), dir, message(lock))).To(BeFalse())
+		Expect(git.RemoveStaleLock(context.Background(), dir, message(dir+"/../"+filepath.Base(other)+"/packed-refs.lock"))).To(BeFalse())
+		Expect(lock).To(BeAnExistingFile())
+	})
+
+	It("ignores errors that are not about an existing lock", func() {
+		Expect(git.RemoveStaleLock(context.Background(), GinkgoT().TempDir(), "fatal: couldn't find remote ref")).To(BeFalse())
 	})
 })
 
 // sharedRepo is a local bare repository with conflicting active/proposed branches.
-// Each goroutine models a distinct ChangeTransferPolicy identity; because the clone key includes
-// identity, multiple EnvironmentOperations against the same repo get distinct on-disk clones.
+// Each goroutine models a distinct ChangeTransferPolicy identity; every EnvironmentOperations against
+// the repo shares its one on-disk clone, with its own refs in it.
 type sharedRepo struct {
 	gap      *fakeGitProvider
 	repo     *v1alpha1.GitRepository
@@ -263,16 +473,15 @@ func buildConflictRepo() *sharedRepo {
 	}
 }
 
-// newEnv returns an EnvironmentOperations for a distinct CTP identity (namespace/name) against the
-// same repo + activeBranch. Because the clone key includes identity, each env gets its own on-disk
-// clone.
+// newEnv returns an EnvironmentOperations for a distinct identity against the same repo +
+// activeBranch. Every env shares the repository's clone and has its own refs in it.
 func (s *sharedRepo) newEnv(identity string) *git.EnvironmentOperations {
 	return git.NewEnvironmentOperations(s.repo, s.gap, identity)
 }
 
 // addProposedBranch creates a distinct proposed branch off base. Distinct CTPs have their own
 // proposed branches, so concurrent merges push to different remote refs (no remote-push contention)
-// while still sharing the clone key on repo + activeBranch.
+// while still sharing the clone.
 func (s *sharedRepo) addProposedBranch(branch string) {
 	GinkgoHelper()
 	createBranch(s.workDir, s.base, branch, map[string]string{
@@ -350,13 +559,14 @@ func gitErr(dir string, args ...string) error {
 // assertHealthy fails the test if the clone has leftover lock files or fails fsck.
 func assertHealthy(path string) {
 	GinkgoHelper()
-	for _, lock := range []string{
-		filepath.Join(path, ".git", "index.lock"),
-		filepath.Join(path, ".git", "HEAD.lock"),
-	} {
-		_, err := os.Stat(lock)
-		Expect(os.IsNotExist(err)).To(BeTrue(), "stale lock file present: %s", lock)
-	}
+	var locks []string
+	Expect(filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".lock") {
+			locks = append(locks, p)
+		}
+		return nil
+	})).To(Succeed())
+	Expect(locks).To(BeEmpty(), "stale lock files present")
 	out, err := runGitCmd(path, "fsck", "--no-progress")
 	Expect(err).NotTo(HaveOccurred(), "git fsck for %s\n%s", path, out)
 }

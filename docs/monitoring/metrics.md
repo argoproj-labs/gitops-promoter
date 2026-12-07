@@ -40,7 +40,7 @@ Labels:
 * `scm_provider`: The name of the referenced SCM provider resource (`spec.scmProviderRef.name`).
 * `scm_provider_namespace`: Namespace of that SCM provider. Empty when `scm_provider_kind` is `ClusterScmProvider`. A namespaced provider is in the same namespace as the GitRepository.
 * `scm_provider_kind`: The kind of that reference: `ScmProvider` (namespaced) or `ClusterScmProvider` (cluster-scoped).
-* `operation`: The type of git operation: `clone` (creating the local repository, which uses no network), `fetch`, `fetch-notes`, `push` (a branch push: conflict resolution or a restore), `push-notes`, or `ls-remote`.
+* `operation`: The type of git operation: `clone` (creating the local copy of a repository, once per repository and SCM provider; it uses no network), `fetch`, `fetch-notes`, `push` (a branch push: conflict resolution or a restore), `push-notes`, or `ls-remote`.
 * `result`: Whether the operation succeeded (success, failure).
 
 ## git_operations_duration_seconds
@@ -54,7 +54,7 @@ Labels:
 * `scm_provider`: The name of the referenced SCM provider resource (`spec.scmProviderRef.name`).
 * `scm_provider_namespace`: Namespace of that SCM provider. Empty when `scm_provider_kind` is `ClusterScmProvider`. A namespaced provider is in the same namespace as the GitRepository.
 * `scm_provider_kind`: The kind of that reference: `ScmProvider` or `ClusterScmProvider`.
-* `operation`: The type of git operation: `clone` (creating the local repository, which uses no network), `fetch`, `fetch-notes`, `push` (a branch push: conflict resolution or a restore), `push-notes`, or `ls-remote`.
+* `operation`: The type of git operation: `clone` (creating the local copy of a repository, once per repository and SCM provider; it uses no network), `fetch`, `fetch-notes`, `push` (a branch push: conflict resolution or a restore), `push-notes`, or `ls-remote`.
 * `result`: Whether the operation succeeded (success, failure).
 
 ## scm_calls_total

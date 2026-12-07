@@ -275,22 +275,26 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(again).To(Equal(restored))
 	})
 
-	It("removes the clone and forgets it", func() {
+	It("releases its refs and leaves the shared clone to other identities", func() {
 		commitFile("version.txt", "v1\n", "version v1")
 		mustGit(workDir, "branch", "-M", "environment/development")
 		mustGit(workDir, "push", "-u", "origin", "environment/development")
 
 		g := newOps()
+		ctx := GinkgoT().Context()
+		_, err := g.GetBranchSha(ctx, "environment/development", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
 		path := g.ClonePath()
 		Expect(path).NotTo(BeEmpty())
+		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).NotTo(BeEmpty())
 
-		Expect(g.RemoveClone()).To(Succeed())
-		Expect(g.ClonePath()).To(BeEmpty())
-		_, err := os.Stat(path)
-		Expect(os.IsNotExist(err)).To(BeTrue())
+		Expect(g.ReleaseRefs(ctx)).To(Succeed())
+		Expect(g.ClonePath()).To(Equal(path))
+		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).To(BeEmpty())
 
-		// A second call has nothing to remove.
-		Expect(g.RemoveClone()).To(Succeed())
+		// A second call has nothing to release.
+		Expect(g.ReleaseRefs(ctx)).To(Succeed())
 	})
 
 	It("returns an error when the target is not a commit", func() {

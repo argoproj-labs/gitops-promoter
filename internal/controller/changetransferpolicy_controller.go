@@ -166,7 +166,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, ctp.Namespace+"/"+ctp.Name)
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, changeTransferPolicyGitIdentity(&ctp))
 
 	// TODO: could probably short circuit the clone and use an ls-remote to compare the sha's of the current ctp status,
 	// this would help with slamming the git provider with clone requests on controller restarts.
@@ -466,11 +466,11 @@ func (r *ChangeTransferPolicyReconciler) calculateStatus(ctx context.Context, ct
 	logger := log.FromContext(ctx)
 
 	// TODO: consider parallelizing parts of this function that are network-bound work. This requires the git library
-	// to be made concurrency-safe for a single identity first; today its EnvironmentOperations methods share one
-	// on-disk clone and must be called sequentially (see the internal/git package documentation).
+	// to be made concurrency-safe for a single identity first; today calls for one identity share its refs in the
+	// repository's clone and must be made sequentially (see the internal/git package documentation).
 
 	// GetBranchSha skips the network fetch for a branch when the remote snapshot taken at the start of
-	// the reconcile shows this identity's clone already has the remote tip. In the common steady state
+	// the reconcile shows this identity's tracking ref already has the remote tip. In the common steady state
 	// (nothing changed since the last reconcile) this avoids paying for a fetch on either branch. A
 	// branch missing from the remote (for example not created yet) falls back to a real fetch, which
 	// reports the error.
