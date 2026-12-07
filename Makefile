@@ -226,6 +226,30 @@ test-scm-provider: test-deps ## Run controller tests against scmserver (see docs
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 	go tool ginkgo -p -procs=4 -r -v --label-filter='!fake-scm-only' --timeout $(SCM_PROVIDER_TEST_TIMEOUT) --junit-report=junit.xml internal/controller/
 
+##@ Benchmark
+
+# Load benchmark of the controllers against an in-process test SCM server (see docs/contributing/benchmarking.md).
+# Each scenario runs in its own process and writes $(BENCH_OUT)/$(BENCH_LABEL)-<scenario>.json. Every other BENCH_*
+# variable in that doc is passed through from the environment.
+BENCH_SCENARIOS ?= S M1 M2
+BENCH_LABEL ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo run)
+BENCH_OUT ?= $(LOCALBIN)/benchmark
+.PHONY: benchmark
+benchmark: envtest ## Run the load benchmark. Set BENCH_SCENARIOS (default "S M1 M2"), BENCH_STRATEGIES, BENCH_ROUNDS, BENCH_LABEL.
+	@mkdir -p "$(BENCH_OUT)"
+	@set -e; for scenario in $(BENCH_SCENARIOS); do \
+		echo "== benchmark scenario $$scenario ($(BENCH_LABEL))"; \
+		PATH="$(CURDIR)/hack/git:$$PATH" \
+		KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+		PROMOTER_BENCH=1 BENCH_SCENARIO=$$scenario BENCH_LABEL="$(BENCH_LABEL)" BENCH_OUT="$(BENCH_OUT)" \
+		go test ./test/benchmark/ -run '^TestBenchmark$$' -count=1 -timeout=0 -v; \
+	done
+
+.PHONY: benchmark-compare
+benchmark-compare: ## Compare two benchmark runs: make benchmark-compare BASE=<report or dir> HEAD=<report or dir>.
+	@if [ -z "$(BASE)" ] || [ -z "$(HEAD)" ]; then echo "BASE and HEAD are required"; exit 1; fi
+	go run ./test/benchmark/cmd/benchcompare -base "$(BASE)" -head "$(HEAD)"
+
 ##@ Fuzzing
 
 # Packages that define native Go fuzz targets (Fuzz* in fuzz_test.go).

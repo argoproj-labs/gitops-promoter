@@ -83,6 +83,7 @@ linters:
             - "**/*_types.go" # For CRD types.
             - "**/webrequestsimulator/simulatortypes/*.go" # Simulate Input/Result and related value types.
             - "**/test/scmserver/*.go" # Admin API request/response types of the test SCM server.
+            - "**/test/benchmark/report.go" # JSON report types of the load benchmark.
         - name: redundant-import-alias
           disabled: true
         - name: struct-tag
