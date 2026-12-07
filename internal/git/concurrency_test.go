@@ -2,6 +2,7 @@ package git_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -409,7 +410,8 @@ var _ = Describe("History note writes", func() {
 	})
 
 	// Every identity pushes the one remote history notes ref. Without turns, concurrent writers reject
-	// each other's pushes and use up their retries; with them, each writer pushes exactly once.
+	// each other's pushes and use up their retries. With them, a writer that finds another one writing is
+	// told to come back, as a controller does by requeueing, and each note is pushed exactly once.
 	It("lets identities write history notes at once without rejecting each other's pushes", func() {
 		const identities = 8
 		envs := make([]*git.EnvironmentOperations, identities)
@@ -427,7 +429,16 @@ var _ = Describe("History note writes", func() {
 
 		before := git.Stats()["push"]
 		errs := runConcurrently(identities, func(i int) error {
-			return envs[i].SetHistoryNote(ctx, shas[i], map[string][]string{"Writer": {strconv.Itoa(i)}})
+			for {
+				err := envs[i].SetHistoryNote(ctx, shas[i], map[string][]string{"Writer": {strconv.Itoa(i)}})
+				if err == nil {
+					return nil
+				}
+				if !errors.Is(err, git.ErrHistoryNoteBusy) {
+					return fmt.Errorf("identity %d: %w", i, err)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
 		})
 		for i, err := range errs {
 			Expect(err).NotTo(HaveOccurred(), "identity %d", i)
@@ -443,7 +454,7 @@ var _ = Describe("History note writes", func() {
 		assertHealthy(envs[0].ClonePath())
 	})
 
-	It("waits for the writer ahead of it, and gives up when its context ends or the wait runs out", func() {
+	It("writes nothing and reports busy while another identity is writing, then writes once it is done", func() {
 		a := s.newEnv("ChangeTransferPolicy/default/a")
 		b := s.newEnv("ChangeTransferPolicy/default/b")
 		Expect(a.CloneRepo(ctx)).To(Succeed())
@@ -452,32 +463,29 @@ var _ = Describe("History note writes", func() {
 		sha, err := b.GetBranchSha(ctx, s.active, "")
 		Expect(err).NotTo(HaveOccurred())
 
-		unlock, err := a.LockHistoryNotes(ctx, time.Second)
-		Expect(err).NotTo(HaveOccurred())
+		unlock, ok := a.LockHistoryNotes()
+		Expect(ok).To(BeTrue())
+		_, ok = b.LockHistoryNotes()
+		Expect(ok).To(BeFalse(), "the lock let a second writer in")
 
-		By("b's write giving up when its context ends")
-		shortCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-		defer cancel()
-		err = b.SetHistoryNote(shortCtx, sha, map[string][]string{"Writer": {"b"}})
-		Expect(err).To(MatchError(context.DeadlineExceeded))
-		Expect(mustGit(s.bareRepo, "for-each-ref", git.PromoterHistoryNotesRef)).To(BeEmpty(), "b pushed without the lock")
-
-		By("b giving up when the wait runs out")
-		_, err = b.LockHistoryNotes(ctx, 10*time.Millisecond)
-		Expect(err).To(MatchError(git.ErrHistoryNoteWriterBusy))
+		By("b's write returning at once without fetching or pushing")
+		before := git.Stats()
+		err = b.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"b"}})
+		Expect(err).To(MatchError(git.ErrHistoryNoteBusy))
+		after := git.Stats()
+		Expect(after["fetch"].Count).To(Equal(before["fetch"].Count))
+		Expect(after["push"].Count).To(Equal(before["push"].Count))
+		Expect(mustGit(s.bareRepo, "for-each-ref", git.PromoterHistoryNotesRef)).To(BeEmpty())
 
 		By("b writing once a has finished")
-		done := make(chan error, 1)
-		go func() { done <- b.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"b"}}) }()
-		Consistently(done, 200*time.Millisecond).ShouldNot(Receive())
 		unlock()
-		Eventually(done, 10*time.Second).Should(Receive(Not(HaveOccurred())))
+		Expect(b.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"b"}})).To(Succeed())
 		note, err := b.GetHistoryNote(ctx, sha)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(note).To(Equal(map[string][]string{"Writer": {"b"}}))
 	})
 
-	It("does not make writers of different clones wait for each other", func() {
+	It("does not make writers of different clones take turns", func() {
 		a := s.newEnv("ChangeTransferPolicy/default/a")
 		otherRepo := s.repo.DeepCopy()
 		otherRepo.Spec.ScmProviderRef.Name = "other-provider"
@@ -491,12 +499,10 @@ var _ = Describe("History note writes", func() {
 		sha, err := b.GetBranchSha(ctx, s.active, "")
 		Expect(err).NotTo(HaveOccurred())
 
-		unlock, err := a.LockHistoryNotes(ctx, time.Second)
-		Expect(err).NotTo(HaveOccurred())
+		unlock, ok := a.LockHistoryNotes()
+		Expect(ok).To(BeTrue())
 		defer unlock()
-		shortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		Expect(b.SetHistoryNote(shortCtx, sha, map[string][]string{"Writer": {"b"}})).To(Succeed())
+		Expect(b.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"b"}})).To(Succeed())
 	})
 })
 

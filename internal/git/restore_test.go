@@ -272,6 +272,27 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(v1))
 	})
 
+	It("pushes nothing while another identity is writing a history note to the repository", func() {
+		v1 := commitFile("version.txt", "v1\n", "version v1")
+		v2 := commitFile("version.txt", "v2\n", "version v2")
+		mustGit(workDir, "branch", "-M", "environment/development")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		other := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: tempRepoDir}, "ChangeTransferPolicy/default/other")
+		unlock, ok := other.LockHistoryNotes()
+		Expect(ok).To(BeTrue())
+		_, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
+		Expect(err).To(MatchError(git.ErrHistoryNoteBusy))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(v2))
+		Expect(mustGit(tempRepoDir, "for-each-ref", git.PromoterHistoryNotesRef)).To(BeEmpty())
+
+		unlock()
+		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(restored.ActiveSha))
+	})
+
 	It("writes nothing and blocks nothing when the active tree already matches an older target", func() {
 		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"5555555555555555555555555555555555555555"}`), 0o644)).To(Succeed())
 		mustGit(workDir, "add", "hydrator.metadata")

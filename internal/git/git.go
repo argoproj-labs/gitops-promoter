@@ -36,10 +36,12 @@
 // retrying (re-fetching and recomputing) eventually succeeds.
 //
 // History notes are the one remote ref that every identity of a repository writes, so in a
-// monorepo those pushes would race all the time. SetHistoryNote therefore takes a per-clone lock
-// for its fetch, add and push: writers in this process take turns instead of failing each other's
-// pushes. Writers elsewhere (another process, or a clone of the same URL through another SCM
-// provider) can still race, and the push retry handles them.
+// monorepo those pushes would race all the time. SetHistoryNote therefore holds a per-clone lock
+// for its fetch, add and push, so writers in this process take turns instead of failing each
+// other's pushes. It never waits for the lock: while another identity is writing it returns
+// ErrHistoryNoteBusy, and the caller tries again shortly instead of holding a worker. Writers
+// elsewhere (another process, or a clone of the same URL through another SCM provider) can still
+// race, and the push retry handles them.
 //
 // A git process that is killed while it holds a ref lock leaves the lock file behind, and in a
 // shared repository a stale packed-refs.lock would block every identity's ref deletions. A command
@@ -1427,55 +1429,47 @@ const setHistoryNoteMaxAttempts = 3
 // (~150–300ms total sleep when all three push attempts are rejected).
 const setHistoryNoteRetryBaseDelay = 50 * time.Millisecond
 
-// historyNoteLockWait bounds how long SetHistoryNote waits while another identity writes a history note to
-// the same repository. A write is one fetch, add and push, normally well under a second, and waiters are at
-// most the controllers' workers. The bound stops a writer stuck on the network from holding up every other
-// writer of the repository; the caller gets an error and its reconcile retries.
-const historyNoteLockWait = time.Minute
-
-// errHistoryNoteWriterBusy is the cause reported when SetHistoryNote gives up waiting for another writer.
-var errHistoryNoteWriterBusy = errors.New("timed out waiting for another history note write to the same repository")
+// ErrHistoryNoteBusy is returned by SetHistoryNote, before it fetches or writes anything, while another
+// identity in this process is writing a history note to the same repository. The write is one fetch, add and
+// push, so a caller should try again shortly; a controller requeues rather than wait.
+var ErrHistoryNoteBusy = errors.New("another history note write to the same repository is in progress")
 
 // historyNoteLocks serializes history-note writes per shared clone within the process. Every identity of a
 // repository pushes the same remote notes ref; without turns, concurrent writers reject each other's pushes
 // and burn their retries.
-var historyNoteLocks = &cloneLocks{locks: make(map[gitpaths.Key]chan struct{})}
+var historyNoteLocks = &cloneLocks{locks: make(map[gitpaths.Key]*sync.Mutex)}
 
 // cloneLocks holds one lock per shared clone. Entries are never removed: there is one per repository and
-// SCM provider, like the clone registry. Each lock is a channel with room for one rather than a sync.Mutex,
-// so that a waiter can give up when its context ends.
+// SCM provider, like the clone registry.
 type cloneLocks struct {
-	locks map[gitpaths.Key]chan struct{}
+	locks map[gitpaths.Key]*sync.Mutex
 	mu    sync.Mutex
 }
 
-// lock takes key's lock, waiting at most wait or until ctx ends. On success it returns the function that
-// releases the lock.
-func (c *cloneLocks) lock(ctx context.Context, key gitpaths.Key, wait time.Duration) (func(), error) {
+// tryLock takes key's lock if it is free and returns the function that releases it. It never waits: when
+// the lock is held it returns false.
+func (c *cloneLocks) tryLock(key gitpaths.Key) (func(), bool) {
 	c.mu.Lock()
-	held, ok := c.locks[key]
+	l, ok := c.locks[key]
 	if !ok {
-		held = make(chan struct{}, 1)
-		c.locks[key] = held
+		l = &sync.Mutex{}
+		c.locks[key] = l
 	}
 	c.mu.Unlock()
-
-	waitCtx, cancel := context.WithTimeoutCause(ctx, wait, errHistoryNoteWriterBusy)
-	defer cancel()
-	select {
-	case held <- struct{}{}:
-		return func() { <-held }, nil
-	case <-waitCtx.Done():
-		return nil, fmt.Errorf("waiting for the history note lock: %w", context.Cause(waitCtx))
+	if !l.TryLock() {
+		return nil, false
 	}
+	return l.Unlock, true
 }
 
 // SetHistoryNote attaches (or overwrites) the promotion-history note on the given commit SHA and pushes
 // PromoterHistoryNotesRef to origin. The payload is JSON-encoded; GetHistoryNote is the reader.
 //
 // Every identity of the repository pushes the same remote notes ref, so writes in this process take turns
-// on a per-clone lock, waiting at most historyNoteLockWait. A push can still be rejected because a writer
-// outside the process moved the ref; it is retried on top of the new remote state.
+// on a per-clone lock. SetHistoryNote does not wait for it: while another identity holds it, SetHistoryNote
+// writes nothing and returns an error wrapping ErrHistoryNoteBusy, and the caller should try again shortly.
+// A push can still be rejected because a writer outside the process moved the ref; it is retried on top of
+// the new remote state.
 //
 // Writes only the notes ref and its objects; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, payload map[string][]string) error {
@@ -1490,9 +1484,9 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 		return fmt.Errorf("failed to marshal history note payload: %w", err)
 	}
 
-	unlock, err := historyNoteLocks.lock(ctx, g.cloneKey(), historyNoteLockWait)
-	if err != nil {
-		return fmt.Errorf("failed to set history note for sha %q: %w", sha, err)
+	unlock, ok := historyNoteLocks.tryLock(g.cloneKey())
+	if !ok {
+		return fmt.Errorf("history note for sha %q not written: %w", sha, ErrHistoryNoteBusy)
 	}
 	defer unlock()
 

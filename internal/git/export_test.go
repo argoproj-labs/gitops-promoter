@@ -1,10 +1,8 @@
 package git
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/argoproj-labs/gitops-promoter/internal/utils/gitpaths"
 )
@@ -21,14 +19,12 @@ var (
 	FullObjectID         = fullObjectID
 	RunCmdWithEnv        = runCmdWithEnv
 	RemoveStaleLock      = removeStaleLock
-
-	ErrHistoryNoteWriterBusy = errHistoryNoteWriterBusy
 )
 
-// LockHistoryNotes takes the history-note lock of g's clone, as SetHistoryNote does, waiting at most
-// wait, and returns the function that releases it.
-func (g *EnvironmentOperations) LockHistoryNotes(ctx context.Context, wait time.Duration) (func(), error) {
-	return historyNoteLocks.lock(ctx, g.cloneKey(), wait)
+// LockHistoryNotes takes the history-note lock of g's clone, as SetHistoryNote does, and returns the
+// function that releases it, or false when another writer holds it.
+func (g *EnvironmentOperations) LockHistoryNotes() (func(), bool) {
+	return historyNoteLocks.tryLock(g.cloneKey())
 }
 
 // LocalNotesRef exposes localNotesRef to package git_test.

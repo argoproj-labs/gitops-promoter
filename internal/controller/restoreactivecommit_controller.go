@@ -88,6 +88,9 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	// This function applies the resource status via Server-Side Apply at the end of the reconciliation. Don't write status manually.
 	var previousReady *metav1.Condition
 	defer utils.HandleReconciliationResult(ctx, startTime, &rc, r.Client, r.Recorder, constants.RestoreActiveCommitControllerFieldOwner, &result, &err, &previousReady)
+	// Runs before HandleReconciliationResult: a restore or unblock note that must wait for another write to the
+	// repository is a short requeue, not a failed reconcile. Both write the note before anything else moves.
+	defer requeueWhileHistoryNoteBusy(ctx, &result, &err)
 
 	err = r.Get(ctx, req.NamespacedName, &rc)
 	if err != nil {
