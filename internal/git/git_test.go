@@ -1343,6 +1343,24 @@ var _ = Describe("gitChildEnv", func() {
 		Expect(got["no_proxy"]).To(Equal("example.internal"))
 	})
 
+	It("limits how long git waits for a remote that has stopped sending", func() {
+		GinkgoT().Setenv("GIT_HTTP_LOW_SPEED_LIMIT", "")
+		GinkgoT().Setenv("GIT_HTTP_LOW_SPEED_TIME", "")
+
+		got := envMap(git.GitChildEnv("user", "token", nil))
+		Expect(got["GIT_HTTP_LOW_SPEED_LIMIT"]).To(Equal("1"))
+		Expect(got["GIT_HTTP_LOW_SPEED_TIME"]).To(Equal("60"))
+	})
+
+	It("uses the controller's own low-speed limit when it is set", func() {
+		GinkgoT().Setenv("GIT_HTTP_LOW_SPEED_LIMIT", "0")
+		GinkgoT().Setenv("GIT_HTTP_LOW_SPEED_TIME", "300")
+
+		got := envMap(git.GitChildEnv("user", "token", nil))
+		Expect(got["GIT_HTTP_LOW_SPEED_LIMIT"]).To(Equal("0"))
+		Expect(got["GIT_HTTP_LOW_SPEED_TIME"]).To(Equal("300"))
+	})
+
 	It("appends extraEnv after auth vars", func() {
 		clearProxyEnv()
 		env := git.GitChildEnv("user", "token", []string{"GIT_INDEX_FILE=/tmp/index"})
