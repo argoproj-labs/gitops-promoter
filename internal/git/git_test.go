@@ -431,6 +431,22 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		_, err := g.GetBranchSha(ctx, "does-not-exist", "some-sha")
 		Expect(err).To(MatchError(ContainSubstring("couldn't find remote ref")))
 	})
+
+	It("counts git subprocesses per subcommand, with failures", func() {
+		ctx := GinkgoT().Context()
+		before := git.Stats()
+
+		_, err := g.GetBranchSha(ctx, branch, "")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = g.GetBranchSha(ctx, "does-not-exist", "")
+		Expect(err).To(HaveOccurred())
+
+		after := git.Stats()
+		Expect(after["fetch"].Count - before["fetch"].Count).To(BeEquivalentTo(2))
+		Expect(after["fetch"].Failures - before["fetch"].Failures).To(BeEquivalentTo(1))
+		Expect(after["fetch"].Wall).To(BeNumerically(">", before["fetch"].Wall))
+		Expect(after["rev-parse"].Count).To(BeNumerically(">", before["rev-parse"].Count))
+	})
 })
 
 var _ = Describe("LsRemote", func() {

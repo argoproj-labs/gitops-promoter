@@ -786,11 +786,15 @@ func runCmdWithEnvAndStdin(ctx context.Context, gap scms.GitOperationsProvider, 
 	cmd.Stdin = stdin
 	cmd.Dir = directory
 
+	start := time.Now()
 	if err = cmd.Start(); err != nil {
+		commandStats.record(args[0], time.Since(start), nil, true)
 		return "", "failed to start", fmt.Errorf("failed to start git command: %w", err)
 	}
 
-	if err = cmd.Wait(); err != nil {
+	err = cmd.Wait()
+	commandStats.record(args[0], time.Since(start), cmd.ProcessState, err != nil)
+	if err != nil {
 		stdErr := stderrBuf.String()
 		if stdErr != "" {
 			return stdoutBuf.String(), stdErr, fmt.Errorf("%w: %s", err, stdErr)
@@ -940,7 +944,9 @@ func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, propo
 	// Push the computed commit straight to the remote proposed ref; no local branch, no checkout.
 	// origin/<proposed> stays at the pre-push tip until the next fetch. This clone has no fetch
 	// refspec, so git push does not move that remote-tracking ref.
+	pushStart := time.Now()
 	_, stderr, err = g.runCmd(ctx, gitPath, "push", "origin", commitSha+":refs/heads/"+proposedBranch)
+	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPush, metrics.GitOperationResultFromError(err), time.Since(pushStart))
 	g.forgetRemoteRef(branchRef(proposedBranch))
 	g.forgetLocalRef(trackingRef(proposedBranch))
 	if err != nil {
@@ -985,7 +991,9 @@ func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context
 	// Push the computed commit straight to the remote proposed ref; no local branch, no checkout.
 	// origin/<proposed> stays at the pre-push tip until the next fetch. This clone has no fetch
 	// refspec, so git push does not move that remote-tracking ref.
+	pushStart := time.Now()
 	_, stderr, err := g.runCmd(ctx, gitPath, "push", "origin", commitSha+":refs/heads/"+proposedBranch)
+	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPush, metrics.GitOperationResultFromError(err), time.Since(pushStart))
 	g.forgetRemoteRef(branchRef(proposedBranch))
 	g.forgetLocalRef(trackingRef(proposedBranch))
 	if err != nil {
@@ -2144,7 +2152,9 @@ func (g *EnvironmentOperations) commitTree(ctx context.Context, tree string, par
 func (g *EnvironmentOperations) pushCommitWithLease(ctx context.Context, commitSha, branch, expectedTip string) error {
 	lease := "refs/heads/" + branch + ":" + expectedTip
 	refspec := commitSha + ":refs/heads/" + branch
+	start := time.Now()
 	_, stderr, err := g.runCmd(ctx, g.ClonePath(), "push", "--force-with-lease="+lease, "origin", refspec)
+	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPush, metrics.GitOperationResultFromError(err), time.Since(start))
 	g.forgetRemoteRef(branchRef(branch))
 	g.forgetLocalRef(trackingRef(branch))
 	if err != nil {
