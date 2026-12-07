@@ -114,7 +114,10 @@ var _ = Describe("Instance ID migration", Ordered, func() {
 	})
 
 	AfterAll(func() {
-		Expect(migEnv.Stop()).To(Succeed())
+		// migEnv is nil when BeforeAll failed to start the control plane; that failure is already reported.
+		if migEnv != nil {
+			Expect(migEnv.Stop()).To(Succeed())
+		}
 	})
 
 	It("DefaultToMultiInstall_whenRunbookFollowed", func() {
