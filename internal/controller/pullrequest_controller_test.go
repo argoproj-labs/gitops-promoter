@@ -1645,6 +1645,16 @@ var _ = Describe("PullRequest Controller", func() {
 				g.Expect(k8serrors.IsNotFound(err)).To(BeTrue())
 			}, constants.EventuallyTimeout).Should(Succeed())
 
+			// The reconciler resolves the GitRepository from the manager's informer cache, which can
+			// lag the API server. Deleting the PullRequest before the cache drops the GitRepository
+			// lets the reconciler build a provider from the stale copy, close the SCM pull request,
+			// and release the finalizer, so the blocked deletion this spec checks never happens.
+			By("Waiting for the manager's cache to drop the GitRepository")
+			Eventually(func(g Gomega) {
+				err := managerClient.Get(ctx, typeNamespacedName, &promoterv1alpha1.GitRepository{})
+				g.Expect(k8serrors.IsNotFound(err)).To(BeTrue())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
 			By("Deleting the PullRequest")
 			Expect(k8sClient.Delete(ctx, pullRequest)).To(Succeed())
 
