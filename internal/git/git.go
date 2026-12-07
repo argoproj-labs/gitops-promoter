@@ -266,10 +266,17 @@ func (g *EnvironmentOperations) CloneRepo(ctx context.Context) error {
 // surfaces on the reconcile.
 //
 // Many identities write refs in the clone at once, so a held ref lock is waited for (up to ten
-// seconds) rather than failing the command after git's default of a tenth of a second. Automatic gc
-// keeps git's defaults. A clone shared by hundreds of identities holds thousands of refs, and each
-// fetch costs more as packs and loose refs pile up: about a third more with 180 packs than with 50.
-// gc, which packs refs as well as objects, has to run often enough to keep that in check.
+// seconds) rather than failing the command after git's default of a tenth of a second.
+//
+// A clone shared by hundreds of identities holds thousands of refs, and each fetch costs more as packs
+// and loose refs pile up: about a third more with 180 packs than with 50. Automatic gc, which packs
+// refs as well as objects, keeps that in check, so it must not stop:
+//   - repack.writeBitmaps is off. Git writes a bitmap when repacking a bare repository. That fails
+//     in a partial clone as soon as it holds a commit made on top of fetched ones, such as a note or
+//     a merge, and the failed repack fails gc.
+//   - gc.logExpiry is an hour. Background gc records any output in gc.log, even a warning from a
+//     successful run, and skips every automatic gc while that file is younger than gc.logExpiry
+//     (a day by default).
 func (g *EnvironmentOperations) initClone(ctx context.Context, dir string) (string, string, error) {
 	repoURL := g.gap.GetGitHttpsRepoUrl(*g.gitRepo)
 	args := []string{"init", "--bare"}
@@ -303,6 +310,10 @@ func (g *EnvironmentOperations) initClone(ctx context.Context, dir string) (stri
 [core]
 	filesRefLockTimeout = 10000
 	packedRefsTimeout = 10000
+[repack]
+	writeBitmaps = false
+[gc]
+	logExpiry = 1.hour
 `)
 	closeErr := config.Close()
 	if writeErr != nil {

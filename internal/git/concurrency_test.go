@@ -356,6 +356,44 @@ var _ = Describe("Shared clone isolation", func() {
 		Expect(lock).NotTo(BeAnExistingFile())
 		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).To(BeEmpty())
 	})
+
+	// Automatic gc is what keeps packs and loose refs in check in a clone many identities write to. A gc that
+	// fails, here because git cannot write a bitmap for a partial clone, leaves gc.log behind, and git then
+	// skips automatic gc until the log expires.
+	It("lets gc repack the shared clone and pack every identity's refs", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		b := s.newEnv("ChangeTransferPolicy/default/b")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		tips := make([]string, 0, 4)
+		for _, env := range []*git.EnvironmentOperations{a, b} {
+			for _, branch := range []string{s.active, s.proposed} {
+				sha, err := env.GetBranchSha(ctx, branch, "")
+				Expect(err).NotTo(HaveOccurred())
+				tips = append(tips, sha)
+			}
+		}
+		By("writing history notes on top of one written elsewhere, so the clone makes a commit whose parent it fetched")
+		mustGit(s.workDir, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-m", "{}", s.base)
+		mustGit(s.workDir, "push", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+		Expect(a.SetHistoryNote(ctx, tips[0], map[string][]string{"k": {"1"}})).To(Succeed())
+		Expect(b.SetHistoryNote(ctx, tips[1], map[string][]string{"k": {"2"}})).To(Succeed())
+		path := a.ClonePath()
+
+		mustGit(path, "gc", "--quiet")
+		Expect(filepath.Join(path, "gc.log")).NotTo(BeAnExistingFile())
+		packs, err := filepath.Glob(filepath.Join(path, "objects", "pack", "*.pack"))
+		Expect(err).NotTo(HaveOccurred())
+		// A partial clone keeps what it fetched in a promisor pack, apart from the objects it made itself.
+		Expect(len(packs)).To(BeNumerically("<=", 2))
+		looseRefs, err := runGitCmd(path, "for-each-ref", "--format=%(refname)", "refs/")
+		Expect(err).NotTo(HaveOccurred())
+		for ref := range strings.SplitSeq(strings.TrimSpace(looseRefs), "\n") {
+			Expect(filepath.Join(path, filepath.FromSlash(ref))).NotTo(BeAnExistingFile(), "ref %s is still loose", ref)
+		}
+		assertHealthy(path)
+	})
 })
 
 var _ = Describe("removeStaleLock", func() {
