@@ -29,6 +29,7 @@ import (
 	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
+	"k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -50,7 +52,6 @@ type ScheduledCommitStatusReconciler struct {
 	Scheme      *runtime.Scheme
 	Recorder    events.EventRecorder
 	SettingsMgr *settings.Manager
-	EnqueueCTP  CTPEnqueueFunc
 }
 
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=scheduledcommitstatuses,verbs=get;list;watch
@@ -102,7 +103,7 @@ func (r *ScheduledCommitStatusReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, fmt.Errorf("failed to get PromotionStrategy %q: %w", scs.Spec.PromotionStrategyRef.Name, err)
 	}
 
-	transitionedEnvironments, commitStatuses, err := r.processEnvironments(ctx, &scs, &ps)
+	commitStatuses, err := r.processEnvironments(ctx, &scs, &ps)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to process environments: %w", err)
 	}
@@ -113,8 +114,6 @@ func (r *ScheduledCommitStatusReconciler) Reconcile(ctx context.Context, req ctr
 	}
 
 	utils.InheritNotReadyConditionFromObjects(&scs, promoterConditions.CommitStatusesNotReady, commitStatuses...)
-
-	utils.EnqueueChangeTransferPolicies(ctx, r.EnqueueCTP, &ps, transitionedEnvironments, "scheduled window transition")
 
 	requeueDuration := r.calculateRequeueDuration(ctx, &scs)
 
@@ -127,6 +126,11 @@ func (r *ScheduledCommitStatusReconciler) Reconcile(ctx context.Context, req ctr
 //
 //nolint:dupl // Gate controllers share the same SetupWithManager skeleton by design.
 func (r *ScheduledCommitStatusReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
+	// CleanupOrphanedCommitStatuses lists CommitStatuses by their controller owner.
+	if err := utils.RegisterControllerOwnerUIDFieldIndex(ctx, mgr.GetFieldIndexer(), &promoterv1alpha1.CommitStatus{}); err != nil {
+		return fmt.Errorf("ScheduledCommitStatus controller: %w", err)
+	}
+
 	rateLimiter, err := settings.GetRateLimiterDirect[promoterv1alpha1.ScheduledCommitStatusConfiguration, ctrl.Request](ctx, r.SettingsMgr)
 	if err != nil {
 		return fmt.Errorf("failed to get ScheduledCommitStatus rate limiter: %w", err)
@@ -139,7 +143,8 @@ func (r *ScheduledCommitStatusReconciler) SetupWithManager(ctx context.Context, 
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.ScheduledCommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.ScheduledCommitStatusList](r.Client)).
+		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.ScheduledCommitStatusList](r.Client),
+			builder.WithPredicates(scheduledCommitStatusPromotionStrategyPredicate())).
 		Named("scheduledcommitstatus").
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Complete(r)
@@ -149,10 +154,9 @@ func (r *ScheduledCommitStatusReconciler) SetupWithManager(ctx context.Context, 
 	return nil
 }
 
-func (r *ScheduledCommitStatusReconciler) processEnvironments(ctx context.Context, scs *promoterv1alpha1.ScheduledCommitStatus, ps *promoterv1alpha1.PromotionStrategy) ([]string, []*promoterv1alpha1.CommitStatus, error) {
+func (r *ScheduledCommitStatusReconciler) processEnvironments(ctx context.Context, scs *promoterv1alpha1.ScheduledCommitStatus, ps *promoterv1alpha1.PromotionStrategy) ([]*promoterv1alpha1.CommitStatus, error) {
 	logger := log.FromContext(ctx)
 
-	transitionedEnvironments := []string{}
 	commitStatuses := make([]*promoterv1alpha1.CommitStatus, 0, len(scs.Spec.Environments))
 
 	previousPhases := make(map[string]string, len(scs.Status.Environments))
@@ -171,7 +175,7 @@ func (r *ScheduledCommitStatusReconciler) processEnvironments(ctx context.Contex
 		}
 	}
 	if len(mismatchedBranches) > 0 {
-		return nil, nil, fmt.Errorf("branches not found in PromotionStrategy %q: %s",
+		return nil, fmt.Errorf("branches not found in PromotionStrategy %q: %s",
 			ps.Name, strings.Join(mismatchedBranches, ", "))
 	}
 
@@ -201,19 +205,13 @@ func (r *ScheduledCommitStatusReconciler) processEnvironments(ctx context.Contex
 		exclude := mergeWindows(scs.Spec.Exclude, envConfig.Exclude)
 		result, err := evaluateWindows(now, allow, exclude, scs.Spec.Timezone)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to evaluate windows for environment %q: %w", envConfig.Branch, err)
+			return nil, fmt.Errorf("failed to evaluate windows for environment %q: %w", envConfig.Branch, err)
 		}
 
 		phase := result.Phase
 		message := result.Message
 
 		previousPhase := previousPhases[envConfig.Branch]
-		if previousPhase != string(promoterv1alpha1.CommitPhaseSuccess) && phase == promoterv1alpha1.CommitPhaseSuccess {
-			transitionedEnvironments = append(transitionedEnvironments, envConfig.Branch)
-			logger.Info("Scheduled window transitioned to success",
-				"branch", envConfig.Branch,
-				"sha", proposedSha)
-		}
 
 		envWindowStatus := promoterv1alpha1.ScheduledEnvironmentStatus{
 			Branch: envConfig.Branch,
@@ -254,7 +252,7 @@ func (r *ScheduledCommitStatusReconciler) processEnvironments(ctx context.Contex
 			FieldOwner:  constants.ScheduledCommitStatusControllerFieldOwner,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to upsert CommitStatus for environment %q: %w", envConfig.Branch, err)
+			return nil, fmt.Errorf("failed to upsert CommitStatus for environment %q: %w", envConfig.Branch, err)
 		}
 		commitStatuses = append(commitStatuses, cs)
 
@@ -268,7 +266,7 @@ func (r *ScheduledCommitStatusReconciler) processEnvironments(ctx context.Contex
 			"next", result.Next)
 	}
 
-	return transitionedEnvironments, commitStatuses, nil
+	return commitStatuses, nil
 }
 
 func (r *ScheduledCommitStatusReconciler) calculateRequeueDuration(ctx context.Context, scs *promoterv1alpha1.ScheduledCommitStatus) time.Duration {
@@ -517,4 +515,38 @@ func earliestTransition(candidates []transitionCandidate) *transitionCandidate {
 		}
 	}
 	return &earliest
+}
+
+// scheduledCommitStatusPromotionStrategyPredicate limits the PromotionStrategy watch to updates this gate can act on. The
+// reconciler reads the strategy's spec (covered by the generation) and status.environments[].proposed.hydrated, the commit it reports a window for.
+// Everything else in the strategy's status, such as pull request state, health history and conditions,
+// changes far more often and is irrelevant here, and without this filter every such write reconciled every
+// ScheduledCommitStatus referencing the strategy. Creates, deletes and generic events pass unchanged.
+//
+//nolint:dupl // Each gate keeps its own copy so the fields it depends on are visible where it is wired (see #2013).
+func scheduledCommitStatusPromotionStrategyPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldPS, okOld := e.ObjectOld.(*promoterv1alpha1.PromotionStrategy)
+			newPS, okNew := e.ObjectNew.(*promoterv1alpha1.PromotionStrategy)
+			if !okOld || !okNew || oldPS.Generation != newPS.Generation {
+				return true
+			}
+			oldEnvs, newEnvs := oldPS.Status.Environments, newPS.Status.Environments
+			if len(oldEnvs) != len(newEnvs) {
+				return true
+			}
+			oldByBranch := make(map[string]promoterv1alpha1.EnvironmentStatus, len(oldEnvs))
+			for _, env := range oldEnvs {
+				oldByBranch[env.Branch] = env
+			}
+			for _, env := range newEnvs {
+				oldEnv, ok := oldByBranch[env.Branch]
+				if !ok || !equality.Semantic.DeepEqual(oldEnv.Proposed.Hydrated, env.Proposed.Hydrated) {
+					return true
+				}
+			}
+			return false
+		},
+	}
 }

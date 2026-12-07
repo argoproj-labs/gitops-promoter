@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,10 @@ const (
 	envSCMAdminURL = "PROMOTER_TEST_SCM_ADMIN_URL"
 	envSCMCAFile   = "PROMOTER_TEST_SCM_CA_FILE"
 	envSCMToken    = "PROMOTER_TEST_SCM_TOKEN"
+	// envSCMFaultProbability, a fraction in (0, 1], fails that fraction of the provider's API and git
+	// requests with a 500. Fixture git commands send scmserver.NoFaultHeader, so only the controllers
+	// see the faults.
+	envSCMFaultProbability = "PROMOTER_TEST_SCM_FAULT_PROBABILITY"
 
 	defaultSCMAdminURL = "http://127.0.0.1:9000"
 	defaultSCMCAFile   = "bin/scm-server-ca.pem"
@@ -195,6 +200,37 @@ func (t *scmTestTarget) newRepo(ctx context.Context, stem string) testRepo {
 	return repo
 }
 
+// newFork forks parent on the GitHub scmserver into a new repository with the same owner, as in issue #2371. The
+// fork starts with a copy of parent's branches and shares parent's GitHub App installation. It is deleted via
+// DeferCleanup when the current Ginkgo node finishes.
+func (t *scmTestTarget) newFork(ctx context.Context, parent testRepo) testRepo {
+	GinkgoHelper()
+	Expect(t.provider).To(Equal(scmserver.GitHub), "only the GitHub scmserver models forks")
+	info, err := t.admin.CreateRepo(ctx, scmserver.CreateRepoRequest{
+		Provider: t.provider,
+		Owner:    parent.Owner,
+		Name:     parent.Name + "-fork",
+		ForkOf:   parent.ID,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func(cleanupCtx SpecContext) { //nolint:contextcheck // DeferCleanup supplies its own SpecContext for teardown.
+		_ = t.admin.DeleteRepo(cleanupCtx, info.ID)
+	})
+	_, err = t.admin.AddWebhook(ctx, scmserver.WebhookSubscription{
+		Provider: t.provider,
+		Repo:     info.FullName,
+		URL:      fmt.Sprintf("http://127.0.0.1:%d/", webhookReceiverPort),
+	})
+	Expect(err).NotTo(HaveOccurred())
+	return testRepo{
+		Owner:       info.Owner,
+		Name:        info.Name,
+		ID:          info.ID,
+		GitHubAppID: parent.GitHubAppID,
+		CloneURL:    info.CloneURL,
+	}
+}
+
 // scmProviderSpec builds an ScmProviderSpec for the configured target, including SecretRef.
 func (t *scmTestTarget) scmProviderSpec(repo testRepo, secretName string) promoterv1alpha1.ScmProviderSpec {
 	GinkgoHelper()
@@ -328,13 +364,13 @@ func (t *scmTestTarget) expectPromotionMergeCommit(g Gomega, hydrated promoterv1
 	if t.isFake() {
 		g.Expect(hydrated.Author).To(Equal("GitOps Promoter"))
 		g.Expect(hydrated.Subject).To(ContainSubstring("Promote"))
-		g.Expect(hydrated.Body).To(ContainSubstring("This PR promotes changes to"))
+		g.Expect(hydrated.Body).To(ContainSubstring("This commit promotes changes to"))
 		return
 	}
 	message := hydrated.Subject + "\n\n" + hydrated.Body
 	g.Expect(hydrated.Author).NotTo(BeEmpty())
 	g.Expect(message).To(ContainSubstring("Promote"))
-	g.Expect(message).To(ContainSubstring("This PR promotes changes to"))
+	g.Expect(message).To(ContainSubstring("This commit promotes changes to"))
 }
 
 // mergeReportsTargetSha reports whether the provider's Merge returns the resulting target-branch
@@ -408,7 +444,7 @@ func initSCMTargetFromEnv(ctx context.Context) *scmTestTarget {
 
 	Expect(os.Setenv("SSL_CERT_FILE", caFile)).To(Succeed())
 	Expect(os.Setenv("GIT_SSL_CAINFO", caFile)).To(Succeed())
-	Expect(utils.ConfigureDefaultTransportFromEnv()).To(Succeed())
+	Expect(utils.ConfigureDefaultHTTPTransport()).To(Succeed())
 
 	// Health check: a GET that fails would have already failed on Info above; also hit /healthz.
 	resp, err := http.Get(adminURL + "/healthz") //nolint:gosec,noctx // test-only local admin
@@ -440,6 +476,43 @@ func initSCMTargetFromEnv(ctx context.Context) *scmTestTarget {
 		githubKeyPEM: githubKeyPEM,
 		runID:        strings.ToLower(randomString(6)),
 	}
+}
+
+// installSCMFaultRulesFromEnv replaces the scmserver's fault rules with the one PROMOTER_TEST_SCM_FAULT_PROBABILITY
+// asks for, or none. Every Ginkgo process shares the server, so it runs once, on process 1, before any process runs
+// specs. Clearing first keeps a run against a long-lived local server from inheriting an earlier run's rule.
+func installSCMFaultRulesFromEnv(ctx context.Context) {
+	GinkgoHelper()
+	providerName := strings.TrimSpace(os.Getenv(envSCMProvider))
+	if providerName == "" || providerName == "fake" {
+		return
+	}
+	p := scmserver.Provider(providerName)
+	admin := scmserver.NewAdminClient(envOr(envSCMAdminURL, defaultSCMAdminURL))
+	Expect(admin.ClearFaults(ctx)).To(Succeed())
+	if prob, ok := scmFaultProbabilityFromEnv(); ok {
+		_, err := admin.AddFault(ctx, scmserver.FaultRule{
+			Provider: p, Status: http.StatusInternalServerError, Probability: prob, Message: "injected fault",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		By(fmt.Sprintf("failing %g of %s requests with an injected 500", prob, p))
+	}
+}
+
+// scmFaultProbabilityFromEnv parses envSCMFaultProbability. Unset or empty means no faults; any other
+// value outside (0, 1] fails the suite rather than silently running without faults.
+func scmFaultProbabilityFromEnv() (float64, bool) {
+	GinkgoHelper()
+	raw := strings.TrimSpace(os.Getenv(envSCMFaultProbability))
+	if raw == "" {
+		return 0, false
+	}
+	prob, err := strconv.ParseFloat(raw, 64)
+	// Written as a negated range check so NaN, which compares false to everything, is rejected too.
+	if err != nil || !(prob > 0 && prob <= 1) {
+		Fail(fmt.Sprintf("%s=%q must be a number in (0, 1]", envSCMFaultProbability, raw))
+	}
+	return prob, true
 }
 
 func envOr(key, fallback string) string {

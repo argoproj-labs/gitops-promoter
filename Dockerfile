@@ -1,5 +1,5 @@
 # Build the dashboard UI
-FROM node:24.20.0-bullseye-slim@sha256:f7818cba7c85740e6f9dd31553636131d01e9992fb7d112b9b0893afd884d1d6 AS dashboard-builder
+FROM node:26.8.1-bullseye-slim@sha256:ce69d6017624735163d253581f6bfa3c8bf6c1eb1640ca71393be122c0716838 AS dashboard-builder
 WORKDIR /workspace
 
 # Copy package files first for better layer caching
@@ -62,14 +62,14 @@ RUN set -eu; \
     fi; \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a $extra -o gitops-promoter $target
 
-# Use distroless as minimal base image to package the gitops-promoter binary
-# Refer to https://github.com/GoogleContainerTools/distroless for more details
-#FROM gcr.io/distroless/static:nonroot #TODO: figure out smallest/safest way to get git installed
-FROM golang:1.27.2@sha256:820153096fda4de6ac1b7194d12e416b7dd8f4e9a33d17e0345b111b945162d8
+# Runtime image. Keep in sync with release.Dockerfile, which is what releases ship.
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 WORKDIR /
 
-# Install tini to handle process management and prevent process leaks
-RUN apt-get update && apt-get install -y tini && apt-get clean && rm -rf /var/lib/apt/lists/*
+# git is the only program the controller runs. tini reaps the git processes it leaves behind.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git tini \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir /git
 COPY --from=builder /workspace/gitops-promoter .

@@ -155,6 +155,15 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: project
       type:
         scalar: string
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.AzureWorkloadIdentity
+  map:
+    fields:
+    - name: clientID
+      type:
+        scalar: string
+    - name: tenantID
+      type:
+        scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.BasicAuth
   map:
     fields:
@@ -368,6 +377,18 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: pullRequest
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestCommonStatus
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterAzureDevOps
+  map:
+    fields:
+    - name: domain
+      type:
+        scalar: string
+    - name: organization
+      type:
+        scalar: string
+    - name: workloadIdentity
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.AzureWorkloadIdentity
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterScmProvider
   map:
     fields:
@@ -382,10 +403,47 @@ var schemaYAML = typed.YAMLObject(`types:
         namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
     - name: spec
       type:
-        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ScmProviderSpec
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterScmProviderSpec
     - name: status
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ScmProviderStatus
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterScmProviderConfiguration
+  map:
+    fields:
+    - name: mode
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.FeatureMode
+      default: Enabled
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterScmProviderSpec
+  map:
+    fields:
+    - name: azureDevOps
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterAzureDevOps
+    - name: bitbucketCloud
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.BitbucketCloud
+    - name: bitbucketDataCenter
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.BitbucketDataCenter
+    - name: fake
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.Fake
+    - name: forgejo
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.Forgejo
+    - name: gitea
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.Gitea
+    - name: github
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.GitHub
+    - name: gitlab
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.GitLab
+    - name: secretRef
+      type:
+        namedType: io.k8s.api.core.v1.LocalObjectReference
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.CommitBranchState
   map:
     fields:
@@ -595,6 +653,10 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: changeTransferPolicyHistory
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ChangeTransferPolicyHistoryConfiguration
+    - name: clusterScmProvider
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterScmProviderConfiguration
+      default: {}
     - name: commitStatus
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.CommitStatusConfiguration
@@ -607,6 +669,10 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: instanceID
       type:
         scalar: string
+    - name: metrics
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricsConfiguration
+      default: {}
     - name: promotionStrategy
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PromotionStrategyConfiguration
@@ -619,6 +685,10 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: scheduledCommitStatus
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ScheduledCommitStatusConfiguration
+    - name: scope
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ControllerScope
+      default: Cluster
     - name: timedCommitStatus
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.TimedCommitStatusConfiguration
@@ -642,6 +712,8 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: observedGeneration
       type:
         scalar: numeric
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ControllerScope
+  scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.CronWindow
   map:
     fields:
@@ -862,6 +934,8 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: slowDelay
       type:
         namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Duration
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.FeatureMode
+  scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.Forgejo
   map:
     fields:
@@ -1204,6 +1278,22 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: subject
       type:
         scalar: string
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricLabelMode
+  scalar: string
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricsConfiguration
+  map:
+    fields:
+    - name: labels
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricsLabelsConfiguration
+      default: {}
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricsLabelsConfiguration
+  map:
+    fields:
+    - name: gitRepository
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.MetricLabelMode
+      default: All
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ModeSpec
   map:
     fields:
@@ -1493,6 +1583,9 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestTemplate
   map:
     fields:
+    - name: commitMessage
+      type:
+        scalar: string
     - name: description
       type:
         scalar: string
@@ -1987,6 +2080,10 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WebRequestCommitStatusConfiguration
   map:
     fields:
+    - name: namespaceMetadata
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.FeatureMode
+      default: Enabled
     - name: workQueue
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WorkQueue
@@ -1996,12 +2093,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: branch
       type:
         scalar: string
-    - name: lastRequestTime
+    - name: lastRequest
       type:
-        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Time
-    - name: lastResponseStatusCode
-      type:
-        scalar: numeric
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WebRequestCommitStatusLastRequest
     - name: lastSuccessfulSha
       type:
         scalar: string
@@ -2050,6 +2144,21 @@ var schemaYAML = typed.YAMLObject(`types:
               elementType:
                 namedType: __untyped_deduced_
               elementRelationship: separable
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WebRequestCommitStatusLastRequest
+  map:
+    fields:
+    - name: method
+      type:
+        scalar: string
+    - name: responseStatusCode
+      type:
+        scalar: numeric
+    - name: time
+      type:
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Time
+    - name: url
+      type:
+        scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WebRequestCommitStatusLastSuccessfulShaItem
   map:
     fields:
@@ -2071,12 +2180,9 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WebRequestCommitStatusPromotionStrategyContextStatus
   map:
     fields:
-    - name: lastRequestTime
+    - name: lastRequest
       type:
-        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Time
-    - name: lastResponseStatusCode
-      type:
-        scalar: numeric
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WebRequestCommitStatusLastRequest
     - name: lastSuccessfulShas
       type:
         list:

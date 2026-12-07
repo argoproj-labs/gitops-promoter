@@ -12,18 +12,39 @@ GitHub, GitHub Enterprise, GitLab, Forgejo (including Codeberg), Gitea, Bitbucke
 ## Installation
 
 GitOps Promoter publishes several install bundles per release. The **preferred** method
-installs the controller together with the dashboard aggregation API and uses
-[cert-manager](https://cert-manager.io/) to issue and rotate the apiserver serving cert
-automatically — a single apply with nothing else to set up.
+installs the controller together with the dashboard aggregation API. On a cluster-wide install,
+the controller issues, rotates and injects the dashboard API's serving cert using the built-in
+[cert-controller](https://github.com/open-policy-agent/cert-controller) — a single apply with no
+extra dependencies and nothing else to set up. If you already run
+[cert-manager](https://cert-manager.io/), or want to supply your own cert, bundles for those
+are published as well. A namespaced install cannot use the built-in certs: writing the
+`APIService` `caBundle` requires a `ClusterRole` on the controller. Use cert-manager or supply
+the cert yourself.
 
-/// tab | cert-manager (recommended)
+### Cluster-wide
+
+Reconciles resources in all namespaces. This is the default.
+
+/// tab | Built-in certs (recommended)
+
+Installs the controller and the dashboard API in one apply. The controller generates a
+self-signed serving cert for the dashboard API, keeps it rotated, and keeps the `APIService`
+`caBundle` injected automatically — no cert-manager required:
+
+```bash
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard.yaml
+```
+
+///
+
+/// tab | cert-manager
 
 Requires [cert-manager](https://cert-manager.io/) in the cluster. Installs the controller and
 the dashboard API in one apply; cert-manager issues and rotates the serving cert (and keeps the
 `caBundle` injected) automatically:
 
 ```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.45.0/install-with-dashboard-cert-manager.yaml
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-cert-manager.yaml
 ```
 
 ///
@@ -35,18 +56,44 @@ supply the `promoter-apiserver-serving-cert` Secret and patch the `APIService` `
 (see [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs)):
 
 ```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.45.0/install-with-dashboard-byo-cert.yaml
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-byo-cert.yaml
 ```
 
 ///
 
-/// tab | Without the UI
+### Namespaced
 
-Installs only the controller, without the dashboard aggregation API. Choose this if you don't
-need the web UI:
+Reconciles resources only in the `promoter-system` namespace. The controller's reconcile
+permissions are a `Role` in that namespace.
+See [Install modes](advanced-usage/multi-tenancy.md#install-modes) for details and limitations.
+Built-in serving certs are not included. Use cert-manager, or supply the serving cert and
+`caBundle` yourself.
+
+Every namespaced dashboard bundle still grants cluster-scoped permissions for the aggregated
+API: `system:auth-delegator` on the apiserver ServiceAccount, a `RoleBinding` in `kube-system`
+for `extension-apiserver-authentication-reader`, and the metrics proxy role on the controller.
+The controller is not granted `promoter-apiserver-cert-rotation`.
+
+/// tab | cert-manager (recommended)
+
+Requires [cert-manager](https://cert-manager.io/) in the cluster. Installs the controller and
+the dashboard API in one apply; cert-manager issues and rotates the serving cert (and keeps the
+`caBundle` injected) automatically:
 
 ```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.45.0/install-without-ui.yaml
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-cert-manager-namespaced.yaml
+```
+
+///
+
+/// tab | Bring your own cert
+
+Installs the controller and the dashboard API without a cert-manager dependency. After applying,
+supply the `promoter-apiserver-serving-cert` Secret and patch the `APIService` `caBundle` yourself
+(see [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs)):
+
+```bash
+kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.51.0/install-with-dashboard-byo-cert-namespaced.yaml
 ```
 
 ///
@@ -149,7 +196,7 @@ spec:
     name: <your-secret-name> # The secret that contains the GitHub App configuration
   github:
     appID: <your-app-id>
-    installationID: <your-installation-id> # Optional, will query ListInstallations if not provided
+    installationID: <your-installation-id> # Optional, will look up the repository owner's installation if not provided
 ---
 apiVersion: promoter.argoproj.io/v1alpha1
 kind: GitRepository
@@ -575,7 +622,8 @@ To configure a Bitbucket DataCenter/Server webhook:
 
 /// tab | Azure DevOps
 
-To configure Gitops Promoter with Azure Devops, you will need to create a Personal Access Token (PAT).
+To configure Gitops Promoter with Azure Devops, you will need to create a Personal Access Token (PAT). On a
+ClusterScmProvider you can use [Azure workload identity](#azure-workload-identity-clusterscmprovider-only) instead.
 
 **ScmProvider**
 
@@ -602,6 +650,40 @@ spec:
   azureDevOps:
     organization: <your-azdo-organization>
 ```
+
+### Azure workload identity (ClusterScmProvider only)
+
+Instead of a PAT, the controller can authenticate with a Microsoft Entra ID identity through
+[Azure workload identity](https://learn.microsoft.com/azure/aks/workload-identity-overview). This uses the
+controller's own identity, so it is only available on a ClusterScmProvider, which only cluster admins can create.
+
+1. Create a user-assigned managed identity (or an Entra application) and add a federated credential for the
+   controller's service account (`system:serviceaccount:<promoter-namespace>:<controller-service-account>`).
+2. [Add the identity to your Azure DevOps organization](https://learn.microsoft.com/azure/devops/integrate/get-started/authentication/service-principal-managed-identity)
+   and give it 'Contribute', 'Create branch' and 'Contribute to pull requests' permissions on the repositories.
+3. Enable workload identity on the controller: annotate its service account with
+   `azure.workload.identity/client-id: <client-id>` and label its pod with `azure.workload.identity/use: "true"`.
+   The workload identity webhook then injects `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE`.
+
+No secret is needed:
+
+```yaml
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: ClusterScmProvider
+metadata:
+  name: <your-clusterscmprovider-name>
+spec:
+  azureDevOps:
+    organization: <your-azdo-organization>
+    workloadIdentity: {}
+```
+
+`workloadIdentity.clientID` and `workloadIdentity.tenantID` can be set to override the values injected by the
+webhook, for example to use a different identity per ClusterScmProvider. Each identity needs a federated credential
+for the controller's service account. Workload identity only works with Azure DevOps Services, so leave `domain`
+empty.
+
+Reference it from a GitRepository with `scmProviderRef.kind: ClusterScmProvider`.
 
 **GitRepository**
 
@@ -694,43 +776,13 @@ spec:
 
 GitOps Promoter comes with a web UI that you can use to visualize the state of your PromotionStrategy resources.
 
-The UI is backed by the `PromotionStrategyDetails` resource. This resource is backed by a Kubernetes APIService and requires a certificate to be set up. This step is safe to skip if you are not going to use the dashboard.
+The UI is backed by the `PromotionStrategyDetails` resource, which is served by the dashboard
+aggregation API (a Kubernetes `APIService`). Every install bundle above includes it, so there is
+nothing extra to install.
 
-### Install the dashboard API
+### Verify the dashboard API
 
-If you installed one of the `install-with-dashboard-*` bundles above, the
-`PromotionStrategyDetails` APIService is already present — skip to [Launch the UI](#launch-the-ui).
-
-If you installed the `install-without-ui.yaml` bundle, the APIService is not included. Use one of
-the following bundles to set it up for your environment.
-
-/// tab | cert-manager
-
-If [cert-manager](https://cert-manager.io/) is installed in the cluster, this bundle lets it
-issue and rotate the serving cert (and keep the `caBundle` injected) automatically — a single
-apply with nothing else to do:
-
-```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.45.0/install-with-dashboard-cert-manager.yaml
-```
-
-///
-
-/// tab | Bring your own cert
-
-This bundle has no cert-manager dependency. Apply it, then supply the
-`promoter-apiserver-serving-cert` Secret and patch the `APIService` `caBundle` yourself:
-
-```bash
-kubectl apply -f https://github.com/argoproj-labs/gitops-promoter/releases/download/v0.45.0/install-with-dashboard-byo-cert.yaml
-```
-
-See the [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs) page for the
-scripted/manual cert steps and cert rotation.
-
-///
-
-Confirm the API registered and is healthy before launching the UI:
+Confirm the API is registered and healthy before launching the UI:
 
 ```bash
 kubectl get apiservice v1alpha1.view.promoter.argoproj.io   # AVAILABLE should be True
@@ -741,6 +793,10 @@ kubectl get promotionstrategydetails -A
 > If the `APIService` reports `Available=False` with an `x509`/TLS error, the `caBundle`
 > does not match the apiserver's serving cert. See the
 > [Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#verifying-the-install) page.
+
+If you installed with the cert-manager or bring-your-own-cert bundle, see the
+[Dashboard Aggregation API](advanced-usage/dashboard-apiserver.md#serving-certs) page for how the
+serving cert is provided and rotated.
 
 ### Launch the UI
 
@@ -764,4 +820,4 @@ By default, the UI uses your current kubeconfig context. If you want to use a di
 gitops-promoter dashboard --port <your-port> --kubecontext <your-kube-context>
 ```
 
-![Animation of the GitOps Promoter dashboard: a change with its deployment and code commits is promoted through development, staging, and production, then the promotion explorer shows the promotion timeline and the referenced code commit](assets/demo.gif)
+![Animation of the GitOps Promoter dashboard: the Promotion Explorer opens a promotion map where development fans out to two staging regions that both feed production, a new change is promoted through that graph while production waits for the slower staging soak, then the details panel shows the production deployment, its code commit, and where the change is live](assets/demo.gif)

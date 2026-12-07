@@ -2,6 +2,7 @@ package git_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,24 @@ var _ = Describe("RestoreActiveBranch", func() {
 	AfterEach(func() {
 		Expect(os.RemoveAll(tempRepoDir)).To(Succeed())
 		Expect(os.RemoveAll(workDir)).To(Succeed())
+	})
+
+	// Tags named origin/<branch> must not change which active tip a restore builds on.
+	It("restores from the active branch tip, not a tag named origin/<branch>", func() {
+		first := commitFile("version.txt", "one\n", "first")
+		second := commitFile("version.txt", "two\n", "second")
+		third := commitFile("version.txt", "three\n", "third")
+		mustGit(workDir, "branch", "-M", "environment/development")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+		mustGit(workDir, "tag", "origin/environment/development", second)
+		mustGit(workDir, "push", "origin", "refs/tags/origin/environment/development")
+
+		g := newOps()
+		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", first)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(restored.ActiveSha))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", restored.ActiveSha+"^1"))).To(Equal(third))
+		Expect(mustGit(tempRepoDir, "show", restored.ActiveSha+":version.txt")).To(Equal("one\n"))
 	})
 
 	It("restores the active tree, copies the trailers and history note, and leaves proposed in place", func() {
@@ -440,7 +459,10 @@ var _ = Describe("RestoreActiveBranch", func() {
 		// The tip is already this restore and the previous RestoreActiveCommit was released.
 		// A new restore of the same target is refused, and the unblock trailer stays on the note.
 		_, err = g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
-		Expect(err).To(MatchError(ContainSubstring(constants.TrailerRestoreUnblockedAt)))
+		var released *git.RestoreAlreadyReleasedError
+		Expect(errors.As(err, &released)).To(BeTrue())
+		Expect(released.ActiveTip).To(Equal(restored.ActiveSha))
+		Expect(released.TargetSha).To(Equal(v1))
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(restored.ActiveSha))
 
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())

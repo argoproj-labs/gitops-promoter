@@ -54,6 +54,7 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	"github.com/argoproj-labs/gitops-promoter/internal/webhookreceiver"
+	"github.com/argoproj-labs/gitops-promoter/test/scmserver"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -107,6 +108,12 @@ var (
 	// settingsMgr is the manager the suite's reconcilers use. It reads
 	// ControllerConfiguration from the informer cache, not the API.
 	settingsMgr *settings.Manager
+	// managerClient is the suite manager's cache-backed client, with the field indexes the reconcilers
+	// register. Use it to call a reconciler directly from a spec.
+	managerClient client.Client
+	// faultsInjected is true when K8S_FAULT_PROBABILITY or PROMOTER_TEST_SCM_FAULT_PROBABILITY is
+	// enabled. Specs then stop asserting best-effort side effects (see expectEventEmitted).
+	faultsInjected bool
 )
 
 func TestControllers(t *testing.T) {
@@ -123,7 +130,10 @@ func TestControllers(t *testing.T) {
 	RunSpecs(t, "Controller Suite", c)
 }
 
-var _ = BeforeSuite(func() {
+// Process 1 sets up state shared by every process before any process starts its own setup or specs.
+var _ = SynchronizedBeforeSuite(func() {
+	installSCMFaultRulesFromEnv(context.Background())
+}, func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true), zap.Level(zapcore.Level(-4)), func(o *zap.Options) {
 		o.TimeEncoder = zapcore.RFC3339NanoTimeEncoder
 	}))
@@ -176,6 +186,7 @@ var _ = BeforeSuite(func() {
 	// clients created afterwards: the reconcilers, and the partitioned manager tests pass the same cfg.
 	if probability, enabled := k8sfault.MaybeWrap(cfg); enabled {
 		GinkgoWriter.Printf("fault injection enabled for reconciler writes to the Kubernetes API: probability=%.3f\n", probability)
+		faultsInjected = true
 	}
 
 	multiClusterManager, err := mcmanager.New(cfg, kubeconfigProvider, ctrl.Options{
@@ -192,10 +203,12 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	k8sManager := multiClusterManager.GetLocalManager()
+	managerClient = k8sManager.GetClient()
 
-	controllerConfiguration, err := loadShippedControllerConfigurationForTests(settings.ControllerConfigurationName)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(k8sClient.Create(ctx, controllerConfiguration)).To(Succeed())
+	if _, ok := scmFaultProbabilityFromEnv(); ok {
+		faultsInjected = true
+	}
+	Expect(k8sClient.Create(ctx, controllerConfigurationForTests())).To(Succeed())
 	Expect(settings.BootstrapControllerInstanceID(ctx, cfg, "default")).To(Succeed())
 
 	settingsMgr = settings.NewManager(k8sManager.GetClient(), k8sManager.GetAPIReader(), settings.ManagerConfig{
@@ -242,7 +255,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("CommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -251,7 +263,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("TimedCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -318,7 +329,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("GitCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -327,7 +337,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("WebRequestCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -336,7 +345,6 @@ var _ = BeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("ScheduledCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -730,10 +738,9 @@ func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitReposito
 	sha, err := runGitCmd(ctx, gitPath, "rev-parse", defaultBranch)
 	Expect(err).NotTo(HaveOccurred())
 	sha = strings.TrimSpace(sha)
-	// --short=5 aligns with shipped ControllerConfiguration pullRequest.template (trunc 5 on dry SHA).
-	shortSha, err := runGitCmd(ctx, gitPath, "rev-parse", "--short=5", defaultBranch)
-	Expect(err).NotTo(HaveOccurred())
-	shortSha = strings.TrimSpace(shortSha)
+	// Matches the shipped pullRequest.template's trunc 5 on the dry SHA. Not `git rev-parse --short=5`, which
+	// lengthens the prefix when 5 characters are ambiguous in this clone.
+	shortSha := sha[:5]
 
 	for _, environment := range []string{"environment/development-next", "environment/staging-next", "environment/production-next"} {
 		_, err = runGitCmd(ctx, gitPath, "checkout", "-B", environment, "origin/"+environment)
@@ -809,6 +816,52 @@ func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitReposito
 	return sha, shortSha
 }
 
+// controllerConfigurationForTests returns the shipped ControllerConfiguration for a test environment's controllers.
+// With faults injected, the shipped 5m slow delay would stall a spec whose reconciles hit maxFastAttempts errors in a
+// row, so it retries well within the specs' timeouts instead.
+func controllerConfigurationForTests() *promoterv1alpha1.ControllerConfiguration {
+	GinkgoHelper()
+	cc, err := loadShippedControllerConfigurationForTests(settings.ControllerConfigurationName)
+	Expect(err).NotTo(HaveOccurred())
+	if faultsInjected {
+		cc = withSlowDelay(cc, "5s")
+	}
+	return cc
+}
+
+// withSlowDelay returns cc with every fastSlow rate limiter's slowDelay set to delay.
+func withSlowDelay(cc *promoterv1alpha1.ControllerConfiguration, delay string) *promoterv1alpha1.ControllerConfiguration {
+	GinkgoHelper()
+	data, err := json.Marshal(cc)
+	Expect(err).NotTo(HaveOccurred())
+	var obj map[string]any
+	Expect(json.Unmarshal(data, &obj)).To(Succeed())
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if _, ok := v["slowDelay"]; ok {
+				v["slowDelay"] = delay
+			}
+			for _, child := range v {
+				walk(child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(child)
+			}
+		default:
+			// Scalars have no children.
+		}
+	}
+	walk(obj)
+	data, err = json.Marshal(obj)
+	Expect(err).NotTo(HaveOccurred())
+	out := &promoterv1alpha1.ControllerConfiguration{}
+	Expect(json.Unmarshal(data, out)).To(Succeed())
+	return out
+}
+
 func runGitCmd(ctx context.Context, directory string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	var stdoutBuf bytes.Buffer
@@ -819,6 +872,10 @@ func runGitCmd(ctx context.Context, directory string, args ...string) (string, e
 
 	cmd.Env = []string{
 		"GIT_TERMINAL_PROMPT=0",
+		// Exempt fixture traffic from scmserver fault rules, which are meant for the controllers.
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0=" + scmserver.NoFaultHeader + ": 1",
 	}
 	if ca := os.Getenv("GIT_SSL_CAINFO"); ca != "" {
 		cmd.Env = append(cmd.Env, "GIT_SSL_CAINFO="+ca)
@@ -1527,6 +1584,58 @@ func addNoteToEnvironment(ctx context.Context, gitPath, branch, drySha string) (
 
 	// Add git note to the existing commit
 	return pushGitNote(ctx, gitPath, hydratedSha, drySha)
+}
+
+// rehydrateEnvironmentWithoutDryChange simulates a hydrator re-rendering the DRY commit it already
+// hydrated (for example, Argo CD 3.7+ after an upgrade or a remote chart change): it pushes a new
+// hydrated commit that changes manifests (writes relPath with content) but leaves hydrator.metadata
+// untouched, so the commit still names the old dry SHA. The new commit gets a git note for that
+// same dry SHA and a branch-push webhook. Returns the new hydrated commit SHA.
+func rehydrateEnvironmentWithoutDryChange(ctx context.Context, gitPath, branch, relPath, content string) (hydratedSha string, err error) {
+	if _, err = runGitCmd(ctx, gitPath, "fetch", "origin"); err != nil {
+		return "", fmt.Errorf("failed to fetch: %w", err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "checkout", "-B", branch, "origin/"+branch); err != nil {
+		return "", fmt.Errorf("failed to checkout branch %s: %w", branch, err)
+	}
+	beforeSha, err := runGitCmd(ctx, gitPath, "rev-parse", branch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get before SHA: %w", err)
+	}
+	beforeSha = strings.TrimSpace(beforeSha)
+
+	rawMetadata, err := os.ReadFile(path.Join(gitPath, "hydrator.metadata"))
+	if err != nil {
+		return "", fmt.Errorf("failed to read hydrator.metadata: %w", err)
+	}
+	var metadata git.HydratorMetadata
+	if err = json.Unmarshal(rawMetadata, &metadata); err != nil {
+		return "", fmt.Errorf("failed to parse hydrator.metadata: %w", err)
+	}
+
+	if err = os.WriteFile(path.Join(gitPath, relPath), []byte(content), 0o644); err != nil {
+		return "", fmt.Errorf("failed to write %s: %w", relPath, err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "add", relPath); err != nil {
+		return "", fmt.Errorf("failed to add %s: %w", relPath, err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "commit", "-m", "re-hydrate "+branch+" for unchanged dry sha "+metadata.DrySha); err != nil {
+		return "", fmt.Errorf("failed to commit: %w", err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "push", "origin", branch); err != nil {
+		return "", fmt.Errorf("failed to push: %w", err)
+	}
+	hydratedSha, err = runGitCmd(ctx, gitPath, "rev-parse", branch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get hydrated SHA: %w", err)
+	}
+	hydratedSha = strings.TrimSpace(hydratedSha)
+
+	if err = pushGitNote(ctx, gitPath, hydratedSha, metadata.DrySha); err != nil {
+		return "", err
+	}
+	sendWebhookForPush(ctx, beforeSha, branch)
+	return hydratedSha, nil
 }
 
 func createKubeConfig(cfg *rest.Config) ([]byte, error) {

@@ -50,6 +50,8 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils/httpauth"
 	"github.com/argoproj-labs/gitops-promoter/internal/webrequest"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 // WebRequestCommitStatusReconciler reconciles WebRequestCommitStatus resources by running HTTP requests
@@ -60,7 +62,6 @@ type WebRequestCommitStatusReconciler struct {
 	Recorder    events.EventRecorder
 	Scheme      *runtime.Scheme
 	SettingsMgr *settings.Manager
-	EnqueueCTP  CTPEnqueueFunc
 	httpClient  *http.Client
 }
 
@@ -74,8 +75,8 @@ type WebRequestCommitStatusReconciler struct {
 
 // Reconcile fetches the WebRequestCommitStatus and its PromotionStrategy, processes each applicable
 // environment (evaluating trigger and optionally making the HTTP request and validation), upserts
-// CommitStatus resources, cleans up orphaned CommitStatuses, and enqueues ChangeTransferPolicies when
-// an environment transitions to success. Result status and requeue time are updated via the deferred handler.
+// CommitStatus resources, and cleans up orphaned CommitStatuses. Result status and requeue time are updated
+// via the deferred handler.
 func (r *WebRequestCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling WebRequestCommitStatus")
@@ -131,17 +132,16 @@ func (r *WebRequestCommitStatusReconciler) Reconcile(ctx context.Context, req ct
 	// 4. Dispatch based on context mode
 	wr := webrequest.NewReconciler(r, wrcsCommitUpserter{r: r})
 	var (
-		commitStatuses           []*promoterv1alpha1.CommitStatus
-		transitionedEnvironments []string
-		requeueAfter             time.Duration
+		commitStatuses []*promoterv1alpha1.CommitStatus
+		requeueAfter   time.Duration
 	)
 	// Snapshot the per-branch phases persisted by the previous reconcile before the webrequest
 	// reconcile overwrites wrcs.Status, so phase-change events stay transition-only.
 	previousPhases := wrcsPhasesByBranch(&wrcs.Status)
 	if wrcs.Spec.Mode.Context == promoterv1alpha1.ContextPromotionStrategy {
-		commitStatuses, transitionedEnvironments, requeueAfter, err = wr.ReconcileWebRequestCommitStatusPromotionStrategy(ctx, &wrcs, &ps, namespaceMeta)
+		commitStatuses, requeueAfter, err = wr.ReconcileWebRequestCommitStatusPromotionStrategy(ctx, &wrcs, &ps, namespaceMeta)
 	} else {
-		commitStatuses, transitionedEnvironments, requeueAfter, err = wr.ReconcileWebRequestCommitStatusEnvironments(ctx, &wrcs, &ps, namespaceMeta)
+		commitStatuses, requeueAfter, err = wr.ReconcileWebRequestCommitStatusEnvironments(ctx, &wrcs, &ps, namespaceMeta)
 	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to process WebRequestCommitStatus: %w", err)
@@ -159,9 +159,6 @@ func (r *WebRequestCommitStatusReconciler) Reconcile(ctx context.Context, req ct
 	// 6. Inherit conditions from CommitStatus objects
 	utils.InheritNotReadyConditionFromObjects(&wrcs, promoterConditions.CommitStatusesNotReady, commitStatuses...)
 
-	// 7. If any validations transitioned to success, enqueue the corresponding ChangeTransferPolicies to trigger reconciliation
-	utils.EnqueueChangeTransferPolicies(ctx, r.EnqueueCTP, &ps, transitionedEnvironments, "validation transition")
-
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
@@ -169,6 +166,11 @@ func (r *WebRequestCommitStatusReconciler) Reconcile(ctx context.Context, req ct
 // PromotionStrategy so reconciles are triggered when strategy or environment SHAs change), and applies
 // rate limiting and max concurrent reconciles from ControllerConfiguration.
 func (r *WebRequestCommitStatusReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
+	// CleanupOrphanedCommitStatuses lists CommitStatuses by their controller owner.
+	if err := utils.RegisterControllerOwnerUIDFieldIndex(ctx, mgr.GetFieldIndexer(), &promoterv1alpha1.CommitStatus{}); err != nil {
+		return fmt.Errorf("WebRequestCommitStatus controller: %w", err)
+	}
+
 	// Initialize the HTTP client
 	r.httpClient = &http.Client{
 		Timeout: 60 * time.Second, // Default timeout, can be overridden per-request
@@ -188,7 +190,8 @@ func (r *WebRequestCommitStatusReconciler) SetupWithManager(ctx context.Context,
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.WebRequestCommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.WebRequestCommitStatusList](r.Client)).
+		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.WebRequestCommitStatusList](r.Client),
+			builder.WithPredicates(webRequestCommitStatusPromotionStrategyPredicate())).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Named("webrequestcommitstatus").
 		Complete(r)
@@ -208,8 +211,8 @@ func (e wrcsCommitUpserter) EmitCommitStatus(ctx context.Context, wrcs *promoter
 }
 
 // Execute implements webrequest.HTTPEXecutor by performing the real HTTP round-trip.
-func (r *WebRequestCommitStatusReconciler) Execute(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, td webrequest.TemplateData) (webrequest.HTTPResponse, error) {
-	resp, err := r.makeHTTPRequest(ctx, wrcs, td)
+func (r *WebRequestCommitStatusReconciler) Execute(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, rendered webrequest.RenderedHTTPRequest) (webrequest.HTTPResponse, error) {
+	resp, err := r.makeHTTPRequest(ctx, wrcs, rendered)
 	if err != nil {
 		// Edge-triggered rather than transition-gated: repeated identical failures are
 		// aggregated server-side into an EventSeries, and this event is what keeps HTTP
@@ -235,19 +238,13 @@ func wrcsPhasesByBranch(status *promoterv1alpha1.WebRequestCommitStatusStatus) m
 	return phases
 }
 
-// makeHTTPRequest builds and executes the HTTP request from the WebRequestCommitStatus spec. It renders
-// URL, body, and headers from TemplateData, applies authentication (basic, bearer, OAuth2, or TLS), uses the
-// configured timeout, and parses the response body as JSON or plain text. The returned HTTPResponse is used
-// for validation and response expression evaluation.
+// makeHTTPRequest executes a pre-rendered HTTP request. It applies authentication (basic, bearer,
+// OAuth2, TLS, or SCM), uses the configured timeout, and parses the response body as JSON or plain
+// text. The returned HTTPResponse is used for validation and response expression evaluation.
 // When Scm is configured, the rendered URL host is validated against the SCM provider's allowed
 // domains before the request is made, to prevent SCM credentials leaking to unintended hosts.
-func (r *WebRequestCommitStatusReconciler) makeHTTPRequest(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, templateData webrequest.TemplateData) (webrequest.HTTPResponse, error) {
+func (r *WebRequestCommitStatusReconciler) makeHTTPRequest(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, rendered webrequest.RenderedHTTPRequest) (webrequest.HTTPResponse, error) {
 	logger := log.FromContext(ctx)
-
-	rendered, err := webrequest.BuildRenderedHTTPRequestFromTemplates(wrcs, templateData)
-	if err != nil {
-		return webrequest.HTTPResponse{}, fmt.Errorf("failed to render HTTP request templates: %w", err)
-	}
 
 	// When Scm is configured, credentials are sourced directly from the SCM provider, so the
 	// URL host must belong to that provider's allowed domains to prevent credential leakage.
@@ -443,7 +440,7 @@ func (r *WebRequestCommitStatusReconciler) applySCMAuthentication(ctx context.Co
 	scmProvider, secret, gitRepo, err := utils.GetScmProviderSecretAndGitRepositoryFromRepositoryReference(
 		ctx,
 		r.Client,
-		r.SettingsMgr.GetControllerNamespace(),
+		r.SettingsMgr,
 		repositoryRef,
 		&metav1.ObjectMeta{Namespace: namespace},
 	)
@@ -523,7 +520,16 @@ func (r *WebRequestCommitStatusReconciler) upsertCommitStatus(ctx context.Contex
 // getNamespaceMetadata fetches the namespace's labels and annotations for use in templateData, so URL, header,
 // body, and description templates can reference them. Called at the start of Reconcile for the
 // WebRequestCommitStatus's namespace.
+// Returns empty metadata when namespace metadata is disabled.
 func (r *WebRequestCommitStatusReconciler) getNamespaceMetadata(ctx context.Context, namespace string) (webrequest.NamespaceMetadata, error) {
+	mode, err := r.SettingsMgr.GetWebRequestCommitStatusNamespaceMetadata(ctx)
+	if err != nil {
+		return webrequest.NamespaceMetadata{}, fmt.Errorf("failed to get namespace metadata setting: %w", err)
+	}
+	if mode == promoterv1alpha1.FeatureModeDisabled {
+		return webrequest.NamespaceMetadata{}, nil
+	}
+
 	var ns corev1.Namespace
 	if err := r.Get(ctx, client.ObjectKey{Name: namespace}, &ns); err != nil {
 		return webrequest.NamespaceMetadata{}, fmt.Errorf("failed to get namespace %q: %w", namespace, err)
@@ -538,7 +544,7 @@ func (r *WebRequestCommitStatusReconciler) getNamespaceMetadata(ctx context.Cont
 // allowedHostsForScmProvider returns the URL hostname permitted for the given ScmProviderSpec.
 // It may include a port (e.g. "gitlab.corp.example.com:8443"). Matching strips the port from both
 // the configured value and the request URL so that standard-port URLs always match.
-func allowedHostsForScmProvider(spec *promoterv1alpha1.ScmProviderSpec) string {
+func allowedHostsForScmProvider(spec *promoterv1alpha1.ClusterScmProviderSpec) string {
 	switch {
 	case spec.GitHub != nil:
 		if spec.GitHub.Domain != "" {
@@ -654,7 +660,7 @@ func (r *WebRequestCommitStatusReconciler) validateURLHostAgainstScmProvider(
 	}
 
 	// Resolve the ScmProvider (namespaced or cluster-scoped).
-	scmProvider, err := utils.GetScmProviderFromGitRepository(ctx, r.Client, gitRepo, wrcs)
+	scmProvider, err := utils.GetScmProviderFromGitRepository(ctx, r.Client, r.SettingsMgr, gitRepo, wrcs)
 	if err != nil {
 		return "", fmt.Errorf("failed to get ScmProvider for SCM host validation: %w", err)
 	}
@@ -664,4 +670,24 @@ func (r *WebRequestCommitStatusReconciler) validateURLHostAgainstScmProvider(
 		return "", err
 	}
 	return allowed, nil
+}
+
+// webRequestCommitStatusPromotionStrategyPredicate limits the PromotionStrategy watch to updates this gate can
+// act on. Unlike the other gates, WebRequestCommitStatus hands the whole PromotionStrategy to user templates
+// and trigger expressions (TemplateData.PromotionStrategy), so any field of status.environments may matter:
+// the documented examples read proposed.commitStatuses, and templates can read pull request state or health
+// history. The predicate therefore passes an update on a spec change or on any change to status.environments,
+// and drops only what no expression can see: conditions, observedGeneration and instanceID. Creates, deletes
+// and generic events pass unchanged.
+func webRequestCommitStatusPromotionStrategyPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldPS, okOld := e.ObjectOld.(*promoterv1alpha1.PromotionStrategy)
+			newPS, okNew := e.ObjectNew.(*promoterv1alpha1.PromotionStrategy)
+			if !okOld || !okNew || oldPS.Generation != newPS.Generation {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldPS.Status.Environments, newPS.Status.Environments)
+		},
+	}
 }

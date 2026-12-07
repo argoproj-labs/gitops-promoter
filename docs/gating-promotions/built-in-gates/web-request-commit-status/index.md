@@ -170,7 +170,7 @@ The `success.when.expression` is evaluated **every reconcile**, regardless of wh
 | `Phase` | string | Phase from the previous reconcile (`"success"`, `"pending"`, or `"failure"`). Per-environment in `environments` context; aggregate of all branches in `promotionstrategy` context. |
 | `PromotionStrategy` | PromotionStrategy | The full PromotionStrategy spec and status. Use `find(PromotionStrategy.Status.Environments, {.Branch == Branch})` to access per-environment data (e.g. `.Proposed.Hydrated.Sha`). |
 | `WebRequestCommitStatus` | WebRequestCommitStatus | The full WebRequestCommitStatus spec and status (snapshot from the previous reconcile). Access per-branch status via `Status.Environments` or `Status.PromotionStrategyContext`. |
-| `NamespaceMetadata` | object | Labels and annotations of the WebRequestCommitStatus's namespace: `NamespaceMetadata.Labels` and `NamespaceMetadata.Annotations` (`map[string]string`). Same binding as Go templates. |
+| `NamespaceMetadata` | object | Labels and annotations of the WebRequestCommitStatus's namespace: `NamespaceMetadata.Labels` and `NamespaceMetadata.Annotations` (`map[string]string`). Same binding as Go templates. Empty when `ControllerConfiguration.spec.webRequestCommitStatus.namespaceMetadata` is `Disabled`. |
 | `TriggerOutput` | map[string]any | Custom data from the previous `when.output.expression` evaluation (trigger mode only). |
 | `ResponseOutput` | map[string]any | Response data from the previous HTTP request's `response.output.expression` (trigger mode only). |
 | `SuccessOutput` | map[string]any | Custom data from the previous `success.when.output.expression` evaluation. |
@@ -223,9 +223,39 @@ Notable fields:
 
 - **`phasePerBranch`** — list of `{ branch, phase }` entries (Kubernetes list type **map**, merge key **`branch`**) with resolved phase (`success`, `pending`, or `failure`) for every applicable environment. This is always fully populated after reconciliation, regardless of whether the success expression returned a boolean or the object form.
 - **`lastSuccessfulShas`** — list of `{ branch, lastSuccessfulSha }` entries (list type **map**, merge key **`branch`**) recording the last SHA that reached **success** for each branch (used for optimizations below)
-- **`lastRequestTime`**, **`lastResponseStatusCode`**, **`triggerOutput`**, **`responseOutput`**, **`successOutput`** — same roles as per-environment status in the default context, but stored once for the shared request
+- **`lastRequest`** — same role as per-environment `lastRequest` in the default context, but stored once for the shared request (see [Last Request](#last-request-lastrequest) below)
+- **`triggerOutput`**, **`responseOutput`**, **`successOutput`** — same roles as per-environment status in the default context, but stored once for the shared request
 
 In trigger mode, **`triggerOutput`**, **`responseOutput`**, and **`successOutput`** are read from / written to **`promotionStrategyContext`**, not to `status.environments[]`.
+
+### Last Request (`lastRequest`)
+
+After each HTTP request the controller writes a `lastRequest` sub-object to the status. It groups metadata about the most recent outbound call and is set only when a request is actually sent — headers and body are intentionally omitted because they often contain secret values.
+
+| Field | Type | Description |
+|---|---|---|
+| `time` | RFC 3339 timestamp | When the request was made |
+| `method` | string | HTTP method used (e.g. `GET`, `POST`) |
+| `url` | string | Fully-rendered `spec.httpRequest.urlTemplate`, including any `HTTPRequestVariables` substitutions |
+| `responseStatusCode` | integer | HTTP status code returned by the server |
+
+**Location in status:**
+
+- **`environments` context** — `status.environments[].lastRequest`, one entry per environment.
+- **`promotionstrategy` context** — `status.promotionStrategyContext.lastRequest`, shared across all environments.
+
+All fields are empty until the first HTTP request fires. The entire sub-object carries forward unchanged on reconciles that skip the HTTP call (polling interval not elapsed, trigger returned false, or polling fast-path), so `time` and `responseStatusCode` always reflect the most recent actual request, not the current reconcile. Use `url` to verify that Go template logic and `HTTPRequestVariables` expressions resolve to the expected endpoint.
+
+```yaml
+status:
+  environments:
+    - branch: env/dev
+      lastRequest:
+        time: "2026-10-24T09:12:03Z"
+        method: GET
+        url: https://api.example.com/alerts?branch=env%2Fdev
+        responseStatusCode: 200
+```
 
 ### Polling optimization (`reportOn: proposed` only)
 
@@ -233,17 +263,17 @@ When **`mode.polling`** is set, **`reportOn` is `proposed`**, and context is **`
 
 ### Delivery semantics: at-least-once, not exactly-once
 
-The controller dedupes HTTP requests by comparing fresh state (e.g. each branch's current `Proposed.Hydrated.Sha`) against state it persisted in the `WebRequestCommitStatus.status` on the **previous** reconcile (e.g. `environments[].triggerOutput.trackedSha`, `environments[].lastRequestTime`, `promotionStrategyContext.lastSuccessfulShas`). The persisted state is written via a Server-Side Apply at the **end** of a reconcile and read from the controller's informer cache at the **start** of the next reconcile. There is a small but unavoidable window between those two events:
+The controller dedupes HTTP requests by comparing fresh state (e.g. each branch's current `Proposed.Hydrated.Sha`) against state it persisted in the `WebRequestCommitStatus.status` on the **previous** reconcile (e.g. `environments[].triggerOutput.trackedSha`, `environments[].lastRequest.time`, `promotionStrategyContext.lastSuccessfulShas`). The persisted state is written via a Server-Side Apply at the **end** of a reconcile and read from the controller's informer cache at the **start** of the next reconcile. There is a small but unavoidable window between those two events:
 
 1. Reconcile A writes status to the API server.
 2. The API server publishes the change to watchers; the controller's informer cache observes it.
 3. Reconcile B starts and reads from the cache.
 
-If reconcile B starts before its cache has observed A's status update — which can happen under cache-propagation lag, controller restarts, status-write retries (transient API errors, conflict retries, OpenAPI/CEL validation rejections that the controller retries with conditions-only fallback), or a brief WRCS object recreate — B will evaluate `trigger.when.expression` as if A's `triggerOutput`, `responseOutput`, and `lastRequestTime` had never been written, and may re-fire the HTTP request.
+If reconcile B starts before its cache has observed A's status update — which can happen under cache-propagation lag, controller restarts, status-write retries (transient API errors, conflict retries, OpenAPI/CEL validation rejections that the controller retries with conditions-only fallback), or a brief WRCS object recreate — B will evaluate `trigger.when.expression` as if A's `triggerOutput`, `responseOutput`, and `lastRequest.time` had never been written, and may re-fire the HTTP request.
 
 The same caveat applies to:
 
-- **Polling mode's `lastRequestTime` short-circuit.** If a reconcile starts before the previous reconcile's `lastRequestTime` is visible in cache, the within-interval skip cannot fire and the HTTP request is repeated.
+- **Polling mode's `lastRequest.time` short-circuit.** If a reconcile starts before the previous reconcile's `lastRequest.time` is visible in cache, the within-interval skip cannot fire and the HTTP request is repeated.
 - **`promotionstrategy`-context polling fast-path** (skip when every branch already succeeded for its current SHA). Same cache-propagation window — the fast path may not fire on a reconcile that hasn't yet seen the prior `lastSuccessfulShas` write.
 - **`success.when` carry-forward.** The success expression sees `Response == nil` plus the prior `Phase` / `ResponseOutput` / `SuccessOutput`. Stale cache means stale carry-forward inputs.
 
@@ -339,7 +369,7 @@ spec:
 How it works:
 
 - `success.when.variables` is the single source of truth: it computes `tag`, `runId`, and `ok` once per reconcile.
-- On **fire** reconciles (HTTP response present), it reads from `Response.Body`. On **carry-forward** reconciles (`Response == nil`), it returns last reconcile's `SuccessOutput` verbatim — so the description/URL stay stable and `ok` is preserved without a separate `Phase == "success"` check.
+- On **fire** reconciles (HTTP response present), it reads from `Response.Body`. On **carry-forward** reconciles (`Response == nil`), it returns last reconcile's `SuccessOutput` verbatim — so the description/URL stay stable and `ok` is preserved without a separate `Phase == "success"` check. In polling mode with `reportOn: proposed`, a reconcile for a SHA that already succeeded skips the request and is also a carry-forward reconcile.
 - The boolean `expression: 'Variables.ok'` reuses the same value — no duplicate `Response != nil ? ... : ...` ladder.
 - `output: 'Variables'` persists the whole map to `SuccessOutput`, which is what the next carry-forward reconcile reads back as `prev`.
 - `descriptionTemplate` / `urlTemplate` reference the same map via `.SuccessVariables.tag` and `.SuccessVariables.runId`.

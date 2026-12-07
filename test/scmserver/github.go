@@ -40,6 +40,8 @@ func (s *Server) githubRoutes(mux *http.ServeMux) {
 	app("GET /app/installations", s.githubListInstallations)
 	app("POST /app/installations/{id}/access_tokens", s.githubCreateInstallationToken)
 	app("GET /repos/{owner}/{repo}/installation", s.githubRepoInstallation)
+	app("GET /orgs/{account}/installation", s.githubAccountInstallation)
+	app("GET /users/{account}/installation", s.githubAccountInstallation)
 
 	api("GET /repos/{owner}/{repo}", s.githubGetRepo)
 	api("GET /repos/{owner}/{repo}/pulls", s.githubListPulls)
@@ -167,6 +169,20 @@ func (s *Server) githubRepoInstallation(w http.ResponseWriter, r *http.Request, 
 	writeProviderError(w, GitHub, http.StatusNotFound, "Not Found")
 }
 
+// githubAccountInstallation serves both the organization and user installation endpoints. Installations do not
+// record whether their account is an organization or a user, so either endpoint finds any account.
+func (s *Server) githubAccountInstallation(w http.ResponseWriter, r *http.Request, app *githubApp) {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	for _, inst := range app.installations {
+		if strings.EqualFold(inst.account, r.PathValue("account")) {
+			writeJSON(w, http.StatusOK, githubInstallationJSON(app, inst))
+			return
+		}
+	}
+	writeProviderError(w, GitHub, http.StatusNotFound, "Not Found")
+}
+
 // githubRepo resolves the repository of a request. Installation tokens only see repositories of their installation's
 // account; others get 404, as on GitHub.
 func (s *Server) githubRepo(w http.ResponseWriter, r *http.Request, who principal) (*repo, bool) {
@@ -252,6 +268,7 @@ func (s *Server) githubRepoJSON(r *repo, base string) map[string]any {
 		"clone_url":      base + "/" + r.fullName() + ".git",
 		"default_branch": r.defaultBranch,
 		"visibility":     "private",
+		"fork":           r.parent != nil,
 		"created_at":     formatTime(r.createdAt, githubTimeFormat),
 	}
 }
@@ -378,15 +395,19 @@ func (s *Server) githubListPulls(w http.ResponseWriter, r *http.Request, who pri
 	if state == "" {
 		state = "open"
 	}
-	headOwner, headBranch, hasOwner := strings.Cut(q.Get("head"), ":")
-	if !hasOwner {
-		headBranch, headOwner = headOwner, ""
-	}
+	// GitHub silently ignores a head filter without an owner and lists every pull request.
+	headOwner, headBranch, filterHead := strings.Cut(q.Get("head"), ":")
 	base := q.Get("base")
 	now := s.now()
 
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
+	// Pull requests here are never cross-repository, so a head that resolves to another repository of the fork
+	// network, or to none, matches nothing.
+	var headRepo *repo
+	if filterHead {
+		headRepo = s.store.githubHeadRepoLocked(rp, headOwner)
+	}
 	prs := s.store.prs[rp.id]
 	matches := make([]*pullRequest, 0, len(prs))
 	for _, pr := range slices.Backward(prs) { // newest first, GitHub's default sort
@@ -396,7 +417,7 @@ func (s *Server) githubListPulls(w http.ResponseWriter, r *http.Request, who pri
 		if state != "all" && (state == "open") != (pr.state == prOpen) {
 			continue
 		}
-		if q.Get("head") != "" && (pr.source != headBranch || (headOwner != "" && !strings.EqualFold(headOwner, rp.owner))) {
+		if filterHead && (headRepo != pr.repo || pr.source != headBranch) {
 			continue
 		}
 		if base != "" && pr.target != base {

@@ -20,13 +20,19 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.2"
+          # The module and build caches are restored by the next step under a per-job key.
+          cache: false
+      - name: Cache Go modules and build output
+        uses: $/.github/actions/cache-go-modules
+      - name: Cache Makefile tools
+        uses: $/.github/actions/cache-make-tools
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.1'
+          node-version: '26.14.0'
           cache: 'npm'
           cache-dependency-path: |
             ui/shared/package-lock.json
@@ -54,7 +60,17 @@ jobs:
       - name: Lint Docs
         run: . .venv/bin/activate && make lint-docs
       - name: Get dependencies
-        run: go mod download
+        run: |
+          for attempt in 1 2 3; do
+            if go mod download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "go mod download failed; retrying in 5 seconds (attempt $((attempt + 1))/3)"
+              sleep 5
+            fi
+          done
+          exit 1
       - name: Restore build output from cache
         id: cache-build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -70,23 +86,32 @@ jobs:
           fi
           echo "ui/web/static directory exists ✓"
       - name: Build
+        id: build
         if: steps.cache-build.outputs.cache-hit != 'true'
         run: make
+      # The test steps below run even when an earlier check or test step failed, so every suite
+      # still reports its results and coverage to Codecov. Only a failed Build skips them.
       - name: Frontend shared unit tests
+        if: ${{ !cancelled() && steps.build.outcome != 'failure' }}
         run: make test-ui-test-shared
       - name: Frontend components-lib unit tests
+        if: ${{ !cancelled() && steps.build.outcome != 'failure' }}
         run: make test-ui-test-components-lib
       - name: Frontend extension unit tests
+        if: ${{ !cancelled() && steps.build.outcome != 'failure' }}
         run: make test-unit-test-extension
       - name: Frontend dashboard unit tests
+        if: ${{ !cancelled() && steps.build.outcome != 'failure' }}
         run: make test-ui-test-dashboard
       - name: Run Integration Tests
+        if: ${{ !cancelled() && steps.build.outcome != 'failure' }}
         run: make test-parallel
         env:
           # 2% of reconciler writes to the envtest API server fail with a synthetic 500. Reads, watches,
           # and lease writes are exempt. See internal/k8sfault.
           K8S_FAULT_PROBABILITY: "0.02"
       - name: Fuzz replay (seeds f.Add + testdata/fuzz corpus; no exploratory fuzz)
+        if: ${{ !cancelled() && steps.build.outcome != 'failure' }}
         run: make fuzz-replay
       - name: Generate code coverage artifacts
         if: ${{ !cancelled() }}
@@ -113,6 +138,7 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       - name: Upload UI coverage to codecov.io
+        if: ${{ !cancelled() }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           # Vitest lcov (repo-root SF: via lcov projectRoot). One flag for the whole UI upload:
@@ -125,12 +151,32 @@ jobs:
           fail_ci_if_error: false
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-      - name: Upload test results to codecov.io
+      - name: Upload Go test results to codecov.io
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
+          # Ginkgo JUnit report from make test-parallel.
           report_type: test_results
-          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit.xml
+          flags: integration
+          name: integration
+          disable_search: true
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      - name: Upload UI test results to codecov.io
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          # Vitest JUnit reports (reporters in each vitest.config).
+          report_type: test_results
+          files: ui/shared/junit.xml,ui/components-lib/junit.xml,ui/dashboard/junit.xml,ui/extension/junit.xml
+          flags: ui
+          name: ui
+          disable_search: true
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -139,7 +185,7 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.2"
       - name: Lint
@@ -157,9 +203,15 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.2"
+          # The module and build caches are restored by the next step under a per-job key.
+          cache: false
+      - name: Cache Go modules and build output
+        uses: $/.github/actions/cache-go-modules
+      - name: Cache Makefile tools
+        uses: $/.github/actions/cache-make-tools
       - name: go mod tidy
         run: |
           go mod tidy
@@ -192,9 +244,9 @@ jobs:
             exit 1
           fi
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26.14.0'
           cache: 'npm'
           cache-dependency-path: |
             ui/codegen/package-lock.json
@@ -214,9 +266,15 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.2"
+          # The module and build caches are restored by the next step under a per-job key.
+          cache: false
+      - name: Cache Go modules and build output
+        uses: $/.github/actions/cache-go-modules
+      - name: Cache Makefile tools
+        uses: $/.github/actions/cache-make-tools
       - name: Run Nilaway
         run: make nilaway-no-test
   deadcode:
@@ -227,8 +285,14 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.2"
+          # The module and build caches are restored by the next step under a per-job key.
+          cache: false
+      - name: Cache Go modules and build output
+        uses: $/.github/actions/cache-go-modules
+      - name: Cache Makefile tools
+        uses: $/.github/actions/cache-make-tools
       - name: Run deadcode
         run: make deadcode

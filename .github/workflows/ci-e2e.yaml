@@ -28,22 +28,27 @@ jobs:
     # The suite builds two images and promotes through every provider of the test SCM server.
     timeout-minutes: 30
     steps:
+      # Checkout comes first: the cache steps below key on go.sum and the Makefile, which have to be in
+      # the workspace when they run.
+      - name: Checkout Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.2'
-          # see https://github.com/actions/setup-go?tab=readme-ov-file#caching-dependency-files-and-build-outputs
-          cache-dependency-path: |
-            go.sum
+          # The module and build caches are restored by the next step under a per-job key.
+          cache: false
+      - name: Cache Go modules and build output
+        uses: $/.github/actions/cache-go-modules
+      - name: Cache Makefile tools
+        uses: $/.github/actions/cache-make-tools
       - name: Create k8s Kind Cluster
-        uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: kind
           version: v0.33.0
           node_image: kindest/node:v${{ matrix.kubernetes-minor-version }}
           kubectl_version: v${{ matrix.kubernetes-minor-version }}
-      - name: Checkout Repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run E2E-Tests
         run: |
           if [ -z "$JOB_INDEX" ]; then
@@ -57,6 +62,20 @@ jobs:
           # the version list, so a Renovate bump of a kindest/node patch does not drop the upload. The other legs
           # run the release-shaped image.
           E2E_COVERAGE: ${{ strategy.job-index == 1 && '1' || '0' }}
+      - name: Upload e2e test results to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          # Ginkgo JUnit report from make test-e2e. Every matrix leg uploads, flagged by Kubernetes version,
+          # so a flake on one version is not hidden by a pass on another.
+          report_type: test_results
+          files: e2e-junit.xml
+          flags: e2e-k8s-${{ matrix.kubernetes-minor-version }}
+          name: e2e-k8s-${{ matrix.kubernetes-minor-version }}
+          disable_search: true
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       - name: Convert e2e coverage
         id: e2e-coverage
         if: ${{ !cancelled() && strategy.job-index == 1 }}

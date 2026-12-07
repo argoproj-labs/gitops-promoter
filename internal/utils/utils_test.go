@@ -853,60 +853,6 @@ var _ = Describe("HandleReconciliationResult fallback status apply", func() {
 	})
 })
 
-var _ = Describe("EnqueueChangeTransferPolicies", func() {
-	var (
-		ctx      context.Context
-		ps       *promoterv1alpha1.PromotionStrategy
-		enqueued []string // collects "namespace/name" pairs passed to enqueueCTP
-	)
-
-	BeforeEach(func() {
-		ctx = context.Background()
-		ps = &promoterv1alpha1.PromotionStrategy{
-			Name:      "my-strategy",
-			Namespace: "my-namespace",
-		}
-		enqueued = nil
-	})
-
-	It("enqueues the expected CTP names for each transitioned branch", func() {
-		branches := []string{"main", "staging"}
-		utils.EnqueueChangeTransferPolicies(ctx, func(namespace, name string) {
-			enqueued = append(enqueued, namespace+"/"+name)
-		}, ps, branches, "validation transition")
-
-		expected := []string{
-			"my-namespace/" + utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "main")),
-			"my-namespace/" + utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "staging")),
-		}
-		Expect(enqueued).To(Equal(expected))
-	})
-
-	It("does nothing when transitionedBranches is empty", func() {
-		utils.EnqueueChangeTransferPolicies(ctx, func(namespace, name string) {
-			enqueued = append(enqueued, namespace+"/"+name)
-		}, ps, nil, "validation transition")
-
-		Expect(enqueued).To(BeEmpty())
-	})
-
-	It("does not panic when enqueueCTP is nil", func() {
-		Expect(func() {
-			utils.EnqueueChangeTransferPolicies(ctx, nil, ps, []string{"main"}, "validation transition")
-		}).NotTo(Panic())
-	})
-
-	It("uses the CTP name derived from the promotion strategy name and branch", func() {
-		var capturedName string
-		utils.EnqueueChangeTransferPolicies(ctx, func(namespace, name string) {
-			capturedName = name
-		}, ps, []string{"main"}, "validation transition")
-
-		expected := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "main"))
-		Expect(capturedName).To(Equal(expected))
-	})
-})
-
 var _ = Describe("GetChangeTransferPolicyHistoryName", func() {
 	It("appends -history to the CTP name without hashing", func() {
 		ctpName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "environment/dev"))
@@ -919,5 +865,84 @@ var _ = Describe("GetChangeTransferPolicyHistoryName", func() {
 		Expect(len(name)).To(BeNumerically("<=", 253))
 		Expect(name).To(HaveSuffix("-history"))
 		Expect(name).To(ContainSubstring(ctpName[len(ctpName)-8:]))
+	})
+})
+
+var _ = Describe("GetScmProviderFromGitRepository", func() {
+	const controllerNamespace = "promoter-system"
+	ctx := context.Background()
+	gitRepo := &promoterv1alpha1.GitRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
+		Spec: promoterv1alpha1.GitRepositorySpec{
+			ScmProviderRef: promoterv1alpha1.ScmProviderObjectReference{Kind: promoterv1alpha1.ClusterScmProviderKind, Name: "cluster-scm"},
+		},
+	}
+
+	controllerConfiguration := func(mode promoterv1alpha1.FeatureMode) *promoterv1alpha1.ControllerConfiguration {
+		cc := &promoterv1alpha1.ControllerConfiguration{
+			ObjectMeta: metav1.ObjectMeta{Name: settings.ControllerConfigurationName, Namespace: controllerNamespace},
+		}
+		cc.Spec.ClusterScmProvider.Mode = mode
+		return cc
+	}
+
+	It("returns an error without reading the ClusterScmProvider when ClusterScmProvider support is disabled", func() {
+		providerGets := 0
+		fakeClient := fake.NewClientBuilder().WithScheme(utils.GetScheme()).
+			WithObjects(controllerConfiguration(promoterv1alpha1.FeatureModeDisabled)).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*promoterv1alpha1.ClusterScmProvider); ok {
+						providerGets++
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+		settingsMgr := settings.NewManager(fakeClient, fakeClient, settings.ManagerConfig{ControllerNamespace: controllerNamespace})
+
+		_, err := utils.GetScmProviderFromGitRepository(ctx, fakeClient, settingsMgr, gitRepo, gitRepo)
+		Expect(err).To(MatchError(ContainSubstring("ClusterScmProvider support is disabled")))
+		Expect(providerGets).To(Equal(0))
+	})
+
+	It("reads the ClusterScmProvider when ClusterScmProvider support is enabled", func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(utils.GetScheme()).
+			WithObjects(
+				controllerConfiguration(promoterv1alpha1.FeatureModeEnabled),
+				&promoterv1alpha1.ClusterScmProvider{ObjectMeta: metav1.ObjectMeta{Name: "cluster-scm"}},
+			).Build()
+		settingsMgr := settings.NewManager(fakeClient, fakeClient, settings.ManagerConfig{ControllerNamespace: controllerNamespace})
+
+		provider, err := utils.GetScmProviderFromGitRepository(ctx, fakeClient, settingsMgr, gitRepo, gitRepo)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(provider.GetName()).To(Equal("cluster-scm"))
+	})
+})
+
+var _ = Describe("UpsertChangeTransferPolicyList", func() {
+	const name = "app-environment-development"
+	ctp := func(namespace, sha string) promoterv1alpha1.ChangeTransferPolicy {
+		c := promoterv1alpha1.ChangeTransferPolicy{}
+		c.Namespace = namespace
+		c.Name = name
+		c.Status.Active.Hydrated.Sha = sha
+		return c
+	}
+
+	It("keeps same-named policies from different namespaces as separate entries", func() {
+		merged := utils.UpsertChangeTransferPolicyList(nil,
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-a", "x")},
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-b", "x")},
+		)
+		Expect(merged).To(HaveLen(2))
+	})
+
+	It("replaces a policy seen again with the later copy", func() {
+		merged := utils.UpsertChangeTransferPolicyList(nil,
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-a", "old")},
+			[]promoterv1alpha1.ChangeTransferPolicy{ctp("team-a", "new")},
+		)
+		Expect(merged).To(HaveLen(1))
+		Expect(merged[0].Status.Active.Hydrated.Sha).To(Equal("new"))
 	})
 })

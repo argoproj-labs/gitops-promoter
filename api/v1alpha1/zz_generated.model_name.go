@@ -61,6 +61,11 @@ func (in AzureDevOpsRepo) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AzureWorkloadIdentity) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.AzureWorkloadIdentity"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in BasicAuth) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.BasicAuth"
 }
@@ -151,13 +156,28 @@ func (in ChangeTransferPolicyStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClusterAzureDevOps) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ClusterAzureDevOps"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ClusterScmProvider) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ClusterScmProvider"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClusterScmProviderConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ClusterScmProviderConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ClusterScmProviderList) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ClusterScmProviderList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClusterScmProviderSpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ClusterScmProviderSpec"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -436,6 +456,16 @@ func (in HydratorMetadata) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MetricsConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.MetricsConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MetricsLabelsConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.MetricsLabelsConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ModeSpec) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ModeSpec"
 }
@@ -641,6 +671,11 @@ func (in ScmProviderSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ScmProviderSpecCommon) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ScmProviderSpecCommon"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ScmProviderStatus) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ScmProviderStatus"
 }
@@ -713,6 +748,11 @@ func (in WebRequestCommitStatusConfiguration) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in WebRequestCommitStatusEnvironmentStatus) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.WebRequestCommitStatusEnvironmentStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in WebRequestCommitStatusLastRequest) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.WebRequestCommitStatusLastRequest"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

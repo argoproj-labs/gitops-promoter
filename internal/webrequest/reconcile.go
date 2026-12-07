@@ -19,7 +19,6 @@ package webrequest
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -152,12 +151,7 @@ func reconcileOutcomeFromHTTPResponse(
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("failed to evaluate success.when.variables: %w", err)
 	}
-	var successVars map[string]any
-	if v, ok := exprData["Variables"]; ok {
-		if vm, ok := v.(map[string]any); ok {
-			successVars = vm
-		}
-	}
+	successVars := successWhenVariables(exprData)
 	phase, phasePerBranch, err := resolvePhaseFromSuccessWhen(ctx, evaluator, wrcs, exprData)
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("failed to evaluate validation expression: %w", err)
@@ -194,12 +188,7 @@ func reconcileOutcomeWithoutNewResponse(
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("failed to evaluate success.when.variables: %w", err)
 	}
-	var successVars map[string]any
-	if v, ok := exprData["Variables"]; ok {
-		if vm, ok := v.(map[string]any); ok {
-			successVars = vm
-		}
-	}
+	successVars := successWhenVariables(exprData)
 	phase, phasePerBranch, err := resolvePhaseFromSuccessWhen(ctx, evaluator, wrcs, exprData)
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("failed to evaluate success.when expression: %w", err)
@@ -218,7 +207,29 @@ func reconcileOutcomeWithoutNewResponse(
 		ResponseDataJSON:       lastState.ResponseOutput,
 		SuccessDataJSON:        successDataJSON,
 		SuccessVariables:       successVars,
+		RenderedURL:            lastState.RenderedURL,
+		Method:                 lastState.Method,
 	}, nil
+}
+
+// successWhenVariables returns the success.when.variables result that enrichWhenExprEnv added to exprData,
+// or nil when success.when.variables is not configured.
+func successWhenVariables(exprData map[string]any) map[string]any {
+	vars, _ := exprData["Variables"].(map[string]any)
+	return vars
+}
+
+// skippedSuccessVariables evaluates success.when.variables for an environment whose HTTP request is skipped
+// because its SHA already succeeded, so the CommitStatus description and URL templates still see
+// .SuccessVariables. There is no response to evaluate against: an expression that needs one is left unset.
+func skippedSuccessVariables(ctx context.Context, evaluator *ExpressionEvaluator, wrcs *promoterv1alpha1.WebRequestCommitStatus, td TemplateData) map[string]any {
+	exprData, err := evaluator.enrichWhenExprEnv(ctx, wrcs.Spec.Success.When, successWhenExprData(td, nil))
+	if err != nil {
+		log.FromContext(ctx).Info("Could not evaluate success.when.variables without an HTTP response; .SuccessVariables is unset in the CommitStatus templates. Guard Response with Response != nil and fall back to SuccessOutput",
+			"branch", td.Branch, "error", err)
+		return nil
+	}
+	return successWhenVariables(exprData)
 }
 
 // applyHTTPExecutionDecision runs the HTTP executor when decision.ShouldFire; otherwise reconciles
@@ -246,11 +257,23 @@ func applyHTTPExecutionDecision(
 	}
 	td.HTTPRequestVariables = httpReqVars
 
-	resp, err := exec.Execute(ctx, wrcs, td)
+	rendered, err := BuildRenderedHTTPRequestFromTemplates(wrcs, td)
+	if err != nil {
+		return reconcileOutcome{}, fmt.Errorf("failed to render HTTP request: %w", err)
+	}
+
+	resp, err := exec.Execute(ctx, wrcs, rendered)
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("HTTP request execution: %w", err)
 	}
-	return reconcileOutcomeFromHTTPResponse(ctx, evaluator, wrcs, td, resp)
+
+	outcome, err := reconcileOutcomeFromHTTPResponse(ctx, evaluator, wrcs, td, resp)
+	if err != nil {
+		return reconcileOutcome{}, fmt.Errorf("failed to evaluate httpResponse for status: %w", err)
+	}
+	outcome.RenderedURL = rendered.URL
+	outcome.Method = rendered.Method
+	return outcome, nil
 }
 
 // resolvePhaseFromSuccessWhen evaluates spec.success.when.expression for the current mode.context.
@@ -345,24 +368,16 @@ func BuildRenderedHTTPRequestFromTemplates(wrcs *promoterv1alpha1.WebRequestComm
 
 // ReconcileWebRequestCommitStatusEnvironments runs the per-environment WebRequestCommitStatus reconcile logic
 // and writes the result into wrcs.Status.Environments and wrcs.Status.PromotionStrategyContext (cleared).
-// Conditions and observedGeneration on wrcs are managed by the caller. Returns the upserted CommitStatuses,
-// the branches that transitioned to success this reconcile, and the requeue duration for ctrl.Result.
-func (r *Reconciler) ReconcileWebRequestCommitStatusEnvironments(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, ps *promoterv1alpha1.PromotionStrategy, namespaceMeta NamespaceMetadata) (commitStatuses []*promoterv1alpha1.CommitStatus, transitionedBranches []string, requeueAfter time.Duration, err error) {
+// Conditions and observedGeneration on wrcs are managed by the caller. Returns the upserted CommitStatuses
+// and the requeue duration for ctrl.Result.
+func (r *Reconciler) ReconcileWebRequestCommitStatusEnvironments(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, ps *promoterv1alpha1.PromotionStrategy, namespaceMeta NamespaceMetadata) (commitStatuses []*promoterv1alpha1.CommitStatus, requeueAfter time.Duration, err error) {
 	logger := log.FromContext(ctx)
 
-	if wrcs == nil {
-		return nil, nil, 0, errors.New("WebRequestCommitStatus is required")
-	}
+	wrcsSnapshot := &promoterv1alpha1.WebRequestCommitStatus{}
+	wrcs.DeepCopyInto(wrcsSnapshot)
 
-	wrcsSnapshot := wrcs.DeepCopy()
-	if wrcsSnapshot == nil {
-		return nil, nil, 0, fmt.Errorf("unexpected nil from DeepCopy for WebRequestCommitStatus %s/%s", wrcs.Namespace, wrcs.Name)
-	}
-
-	lastReconciledStatus := wrcsSnapshot.Status.DeepCopy()
-	if lastReconciledStatus == nil {
-		lastReconciledStatus = &promoterv1alpha1.WebRequestCommitStatusStatus{}
-	}
+	var lastReconciledStatus promoterv1alpha1.WebRequestCommitStatusStatus
+	wrcsSnapshot.Status.DeepCopyInto(&lastReconciledStatus)
 	statusByEnv := make(map[string]*promoterv1alpha1.WebRequestCommitStatusEnvironmentStatus, len(lastReconciledStatus.Environments))
 	for i := range lastReconciledStatus.Environments {
 		statusByEnv[lastReconciledStatus.Environments[i].Branch] = &lastReconciledStatus.Environments[i]
@@ -372,12 +387,20 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusEnvironments(ctx context.Con
 	applicableEnvs := utils.GetApplicableEnvironments(ps, wrcs.Spec.Key, wrcs.Spec.ReportOn)
 	currentShas, err := getCurrentShasByBranch(applicableEnvs, psEnvStatusMap, wrcs.Spec.ReportOn)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("failed to resolve current SHAs: %w", err)
+		return nil, 0, fmt.Errorf("failed to resolve current SHAs: %w", err)
 	}
 
 	wrcs.Status.PromotionStrategyContext = nil
 	wrcs.Status.Environments = make([]promoterv1alpha1.WebRequestCommitStatusEnvironmentStatus, 0, len(applicableEnvs))
 	commitStatuses = make([]*promoterv1alpha1.CommitStatus, 0, len(applicableEnvs))
+	// The status is written even when this reconcile fails partway. Keep the last reconciled status of the
+	// environments it did not reach, or their HTTP dedupe state is lost and the next reconcile re-sends
+	// their requests.
+	defer func() {
+		if err != nil {
+			wrcs.Status.Environments = withUnreachedEnvironments(wrcs.Status.Environments, applicableEnvs, statusByEnv)
+		}
+	}()
 
 	for _, env := range applicableEnvs {
 		branch := env.Branch
@@ -405,9 +428,10 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusEnvironments(ctx context.Con
 			if lastReconciledEnvStatus != nil && lastState.Phase == string(promoterv1alpha1.CommitPhaseSuccess) && lastSuccessfulSha == reportedSha {
 				logger.V(4).Info("Skipping already successful SHA in polling mode", "branch", branch, "sha", reportedSha)
 				wrcs.Status.Environments = append(wrcs.Status.Environments, *lastReconciledEnvStatus)
+				td.SuccessVariables = skippedSuccessVariables(ctx, defaultExpressionEvaluator, wrcs, td)
 				cs, err := r.commitEmitter.EmitCommitStatus(ctx, wrcs, ps.Spec.RepositoryReference.Name, branch, reportedSha, promoterv1alpha1.CommitPhaseSuccess, td)
 				if err != nil {
-					return nil, nil, 0, fmt.Errorf("failed to upsert CommitStatus for skipped environment %q: %w", branch, err)
+					return nil, 0, fmt.Errorf("failed to upsert CommitStatus for skipped environment %q: %w", branch, err)
 				}
 				commitStatuses = append(commitStatuses, cs)
 				continue
@@ -416,38 +440,42 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusEnvironments(ctx context.Con
 
 		decision, err := resolveHTTPExecutionDecision(ctx, defaultExpressionEvaluator, wrcs.Spec.Mode, td, lastState.LastRequestTime)
 		if err != nil {
-			return nil, nil, 0, fmt.Errorf("trigger decision for environment %q: %w", branch, err)
+			return nil, 0, fmt.Errorf("trigger decision for environment %q: %w", branch, err)
 		}
 		td.TriggerVariables = decision.TriggerVariables
 
 		result, err := applyHTTPExecutionDecision(ctx, defaultExpressionEvaluator, wrcs, td, decision, lastState, r.httpExec)
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, 0, err
 		}
 		if result.Phase == promoterv1alpha1.CommitPhaseSuccess {
 			lastSuccessfulSha = reportedSha
 		}
 
-		if lastState.Phase != string(promoterv1alpha1.CommitPhaseSuccess) && result.Phase == promoterv1alpha1.CommitPhaseSuccess {
-			transitionedBranches = append(transitionedBranches, branch)
-			logger.Info("Validation transitioned to success", "branch", branch, "sha", reportedSha)
-		}
-
 		triggerDataJSON, err := marshalJSONMap(decision.NewTriggerData)
 		if err != nil {
-			return nil, nil, 0, fmt.Errorf("failed to marshal trigger data: %w", err)
+			return nil, 0, fmt.Errorf("failed to marshal trigger data: %w", err)
+		}
+
+		// result.RenderedURL and result.Method are already the correct values: the fire path sets
+		// them from the freshly rendered request; the no-fire path carries forward the last values
+		// via reconcileOutcomeWithoutNewResponse. No ShouldFire guard needed here.
+		lastRequest := promoterv1alpha1.WebRequestCommitStatusLastRequest{
+			Method:             result.Method,
+			URL:                result.RenderedURL,
+			Time:               result.LastRequestTime,
+			ResponseStatusCode: result.LastResponseStatusCode,
 		}
 
 		wrcs.Status.Environments = append(wrcs.Status.Environments, promoterv1alpha1.WebRequestCommitStatusEnvironmentStatus{
-			Branch:                 branch,
-			ReportedSha:            reportedSha,
-			LastSuccessfulSha:      lastSuccessfulSha,
-			Phase:                  result.Phase,
-			LastRequestTime:        result.LastRequestTime,
-			LastResponseStatusCode: result.LastResponseStatusCode,
-			TriggerOutput:          triggerDataJSON,
-			ResponseOutput:         result.ResponseDataJSON,
-			SuccessOutput:          result.SuccessDataJSON,
+			Branch:            branch,
+			ReportedSha:       reportedSha,
+			LastSuccessfulSha: lastSuccessfulSha,
+			Phase:             result.Phase,
+			LastRequest:       lastRequest,
+			TriggerOutput:     triggerDataJSON,
+			ResponseOutput:    result.ResponseDataJSON,
+			SuccessOutput:     result.SuccessDataJSON,
 		})
 
 		commitTd := td.withLatestOutputs(result.ResponseDataJSON, decision.NewTriggerData, result.SuccessDataJSON)
@@ -456,7 +484,7 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusEnvironments(ctx context.Con
 		commitTd.SuccessVariables = result.SuccessVariables
 		cs, err := r.commitEmitter.EmitCommitStatus(ctx, wrcs, ps.Spec.RepositoryReference.Name, branch, reportedSha, result.Phase, commitTd)
 		if err != nil {
-			return nil, nil, 0, fmt.Errorf("failed to upsert CommitStatus for environment %q: %w", branch, err)
+			return nil, 0, fmt.Errorf("failed to upsert CommitStatus for environment %q: %w", branch, err)
 		}
 		commitStatuses = append(commitStatuses, cs)
 
@@ -464,7 +492,7 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusEnvironments(ctx context.Con
 	}
 
 	requeueAfter = requeueDurationForMode(wrcs.Spec.Mode)
-	return commitStatuses, transitionedBranches, requeueAfter, nil
+	return commitStatuses, requeueAfter, nil
 }
 
 // requeueDurationForMode matches controller WebRequestCommitStatus requeue behavior for WRCS mode spec.
@@ -480,14 +508,10 @@ func requeueDurationForMode(mode promoterv1alpha1.ModeSpec) time.Duration {
 
 // ReconcileWebRequestCommitStatusPromotionStrategy runs context=promotionstrategy reconcile logic
 // and writes the result into wrcs.Status.PromotionStrategyContext (and clears wrcs.Status.Environments).
-// Conditions and observedGeneration on wrcs are managed by the caller. Returns the upserted CommitStatuses,
-// the branches that transitioned to success this reconcile, and the requeue duration for ctrl.Result.
-func (r *Reconciler) ReconcileWebRequestCommitStatusPromotionStrategy(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, ps *promoterv1alpha1.PromotionStrategy, namespaceMeta NamespaceMetadata) (commitStatuses []*promoterv1alpha1.CommitStatus, transitionedBranches []string, requeueAfter time.Duration, err error) {
+// Conditions and observedGeneration on wrcs are managed by the caller. Returns the upserted CommitStatuses
+// and the requeue duration for ctrl.Result.
+func (r *Reconciler) ReconcileWebRequestCommitStatusPromotionStrategy(ctx context.Context, wrcs *promoterv1alpha1.WebRequestCommitStatus, ps *promoterv1alpha1.PromotionStrategy, namespaceMeta NamespaceMetadata) (commitStatuses []*promoterv1alpha1.CommitStatus, requeueAfter time.Duration, err error) {
 	logger := log.FromContext(ctx)
-
-	if wrcs == nil {
-		return nil, nil, 0, errors.New("WebRequestCommitStatus is required")
-	}
 
 	applicableEnvs := utils.GetApplicableEnvironments(ps, wrcs.Spec.Key, wrcs.Spec.ReportOn)
 	if len(applicableEnvs) == 0 {
@@ -495,18 +519,16 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusPromotionStrategy(ctx contex
 		// (e.g. PromotionStrategy or WRCS spec changes) or informer resync—not on a polling interval.
 		wrcs.Status.Environments = nil
 		wrcs.Status.PromotionStrategyContext = nil
-		return nil, nil, 0, nil
+		return nil, 0, nil
 	}
 
-	wrcsSnapshot := wrcs.DeepCopy()
-	if wrcsSnapshot == nil {
-		return nil, nil, 0, fmt.Errorf("unexpected nil from DeepCopy for WebRequestCommitStatus %s/%s", wrcs.Namespace, wrcs.Name)
-	}
+	wrcsSnapshot := &promoterv1alpha1.WebRequestCommitStatus{}
+	wrcs.DeepCopyInto(wrcsSnapshot)
 
 	psEnvStatusMap := getEnvsByBranch(ps)
 	currentShaPerBranch, err := getCurrentShasByBranch(applicableEnvs, psEnvStatusMap, wrcs.Spec.ReportOn)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("failed to resolve current SHAs (context=promotionstrategy): %w", err)
+		return nil, 0, fmt.Errorf("failed to resolve current SHAs (context=promotionstrategy): %w", err)
 	}
 
 	lastReconciledCtxStatus := wrcsSnapshot.Status.PromotionStrategyContext.DeepCopy()
@@ -524,19 +546,21 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusPromotionStrategy(ctx contex
 				ResponseOutput:         lastState.ResponseData,
 				SuccessOutput:          lastState.SuccessData,
 			}
+			// Evaluate once without a Branch, as the shared request does, so every environment sees the same result.
+			baseTd.SuccessVariables = skippedSuccessVariables(ctx, defaultExpressionEvaluator, wrcs, baseTd)
 			commitStatuses = make([]*promoterv1alpha1.CommitStatus, 0, len(applicableEnvs))
 			for _, env := range applicableEnvs {
 				perEnvTd := baseTd
 				perEnvTd.Branch = env.Branch
 				cs, err := r.commitEmitter.EmitCommitStatus(ctx, wrcs, ps.Spec.RepositoryReference.Name, env.Branch, currentShaPerBranch[env.Branch], promoterv1alpha1.CommitPhaseSuccess, perEnvTd)
 				if err != nil {
-					return nil, nil, 0, fmt.Errorf("failed to upsert CommitStatus for skipped environment %q (context=promotionstrategy): %w", env.Branch, err)
+					return nil, 0, fmt.Errorf("failed to upsert CommitStatus for skipped environment %q (context=promotionstrategy): %w", env.Branch, err)
 				}
 				commitStatuses = append(commitStatuses, cs)
 			}
 			wrcs.Status.Environments = nil
 			wrcs.Status.PromotionStrategyContext = wrcsSnapshot.Status.PromotionStrategyContext.DeepCopy()
-			return commitStatuses, nil, requeueDurationForMode(wrcs.Spec.Mode), nil
+			return commitStatuses, requeueDurationForMode(wrcs.Spec.Mode), nil
 		}
 	}
 
@@ -552,46 +576,48 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusPromotionStrategy(ctx contex
 
 	decision, err := resolveHTTPExecutionDecision(ctx, defaultExpressionEvaluator, wrcs.Spec.Mode, td, lastState.LastRequestTime)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("trigger decision (context=promotionstrategy): %w", err)
+		return nil, 0, fmt.Errorf("trigger decision (context=promotionstrategy): %w", err)
 	}
 	td.TriggerVariables = decision.TriggerVariables
 
 	result, err := applyHTTPExecutionDecision(ctx, defaultExpressionEvaluator, wrcs, td, decision, lastState, r.httpExec)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, 0, err
 	}
 
 	triggerDataJSON, err := marshalJSONMap(decision.NewTriggerData)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("failed to marshal trigger data: %w", err)
+		return nil, 0, fmt.Errorf("failed to marshal trigger data: %w", err)
 	}
 
 	lastSuccessfulShas := lastSuccessfulShasForPromotionStrategyContext(
 		applicableEnvs, lastReconciledCtxStatus, result.Phase, result.PhasePerBranch, currentShaPerBranch,
 	)
-	for _, env := range applicableEnvs {
-		branch := env.Branch
-		envPhase := resolvePhaseForBranch(branch, result.Phase, result.PhasePerBranch)
-		lastReconciledEnvPhase := resolvePhaseForBranch(branch, promoterv1alpha1.CommitStatusPhase(lastState.Phase), lastState.PhasePerBranch)
-		if lastReconciledEnvPhase != promoterv1alpha1.CommitPhaseSuccess && envPhase == promoterv1alpha1.CommitPhaseSuccess {
-			transitionedBranches = append(transitionedBranches, branch)
-		}
-	}
-	if len(transitionedBranches) > 0 {
-		logger.Info("Validation transitioned to success (context=promotionstrategy)", "branches", transitionedBranches)
-	}
-
 	resolvedPhases := getPhasesByBranch(applicableEnvs, result.Phase, result.PhasePerBranch)
 
-	psc := &promoterv1alpha1.WebRequestCommitStatusPromotionStrategyContextStatus{
-		PhasePerBranch:         phasePerBranchSliceFromMap(resolvedPhases),
-		LastRequestTime:        result.LastRequestTime,
-		LastResponseStatusCode: result.LastResponseStatusCode,
-		TriggerOutput:          triggerDataJSON,
-		ResponseOutput:         result.ResponseDataJSON,
-		SuccessOutput:          result.SuccessDataJSON,
-		LastSuccessfulShas:     lastSuccessfulShasSliceFromMap(lastSuccessfulShas),
+	// result.RenderedURL and result.Method are already the correct values: the fire path sets
+	// them from the freshly rendered request; the no-fire path carries forward the last values
+	// via reconcileOutcomeWithoutNewResponse. No ShouldFire guard needed here.
+	lastRequest := promoterv1alpha1.WebRequestCommitStatusLastRequest{
+		Method:             result.Method,
+		URL:                result.RenderedURL,
+		Time:               result.LastRequestTime,
+		ResponseStatusCode: result.LastResponseStatusCode,
 	}
+
+	psc := &promoterv1alpha1.WebRequestCommitStatusPromotionStrategyContextStatus{
+		PhasePerBranch:     phasePerBranchSliceFromMap(resolvedPhases),
+		LastRequest:        lastRequest,
+		TriggerOutput:      triggerDataJSON,
+		ResponseOutput:     result.ResponseDataJSON,
+		SuccessOutput:      result.SuccessDataJSON,
+		LastSuccessfulShas: lastSuccessfulShasSliceFromMap(lastSuccessfulShas),
+	}
+
+	// Record the result before emitting CommitStatuses: the status is written even when an emit fails, and
+	// the request this reconcile may have sent must not be sent again.
+	wrcs.Status.Environments = nil
+	wrcs.Status.PromotionStrategyContext = psc
 
 	commitTd := td.withLatestOutputs(result.ResponseDataJSON, decision.NewTriggerData, result.SuccessDataJSON)
 	commitTd.TriggerVariables = decision.TriggerVariables
@@ -605,12 +631,29 @@ func (r *Reconciler) ReconcileWebRequestCommitStatusPromotionStrategy(ctx contex
 		perEnvTd.Phase = string(envPhase)
 		cs, err := r.commitEmitter.EmitCommitStatus(ctx, wrcs, ps.Spec.RepositoryReference.Name, branch, currentShaPerBranch[branch], envPhase, perEnvTd)
 		if err != nil {
-			return nil, nil, 0, fmt.Errorf("failed to upsert CommitStatus for environment %q (context=promotionstrategy): %w", branch, err)
+			return nil, 0, fmt.Errorf("failed to upsert CommitStatus for environment %q (context=promotionstrategy): %w", branch, err)
 		}
 		commitStatuses = append(commitStatuses, cs)
 	}
 
-	wrcs.Status.Environments = nil
-	wrcs.Status.PromotionStrategyContext = psc
-	return commitStatuses, transitionedBranches, requeueDurationForMode(wrcs.Spec.Mode), nil
+	return commitStatuses, requeueDurationForMode(wrcs.Spec.Mode), nil
+}
+
+// withUnreachedEnvironments appends to reconciled the last reconciled status of each applicable environment that
+// reconciled does not include, in applicable order.
+func withUnreachedEnvironments(
+	reconciled []promoterv1alpha1.WebRequestCommitStatusEnvironmentStatus,
+	applicableEnvs []promoterv1alpha1.Environment,
+	lastByBranch map[string]*promoterv1alpha1.WebRequestCommitStatusEnvironmentStatus,
+) []promoterv1alpha1.WebRequestCommitStatusEnvironmentStatus {
+	reached := make(map[string]bool, len(reconciled))
+	for _, env := range reconciled {
+		reached[env.Branch] = true
+	}
+	for _, env := range applicableEnvs {
+		if last, ok := lastByBranch[env.Branch]; ok && !reached[env.Branch] {
+			reconciled = append(reconciled, *last)
+		}
+	}
+	return reconciled
 }
