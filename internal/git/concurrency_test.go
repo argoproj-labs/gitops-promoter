@@ -256,6 +256,49 @@ var _ = Describe("Shared clone isolation", func() {
 		Expect(got).To(Equal(second))
 	})
 
+	It("moves its tracking ref without fetching when another identity has fetched the remote tip", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		b := s.newEnv("ChangeTransferPolicy/default/b")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		_, err := b.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		second, err := s.advanceProposed(1)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("a fetching a tip no ref in the clone points at")
+		Expect(a.SnapshotRemoteRefs(ctx, s.proposed)).To(Succeed())
+		before := git.Stats()["fetch"].Count
+		got, err := a.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(second))
+		Expect(git.Stats()["fetch"].Count).To(Equal(before + 1))
+
+		By("b reusing it without a fetch")
+		Expect(b.SnapshotRemoteRefs(ctx, s.proposed)).To(Succeed())
+		before = git.Stats()["fetch"].Count
+		got, err = b.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(second))
+		Expect(git.Stats()["fetch"].Count).To(Equal(before))
+		Expect(strings.TrimSpace(mustGit(b.ClonePath(), "rev-parse", b.TrackingRef(s.proposed)))).To(Equal(second))
+
+		By("the same for the history notes another identity has fetched")
+		mustGit(s.workDir, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-f", "-m", `{"Remote":["x"]}`, second)
+		mustGit(s.workDir, "push", "-f", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+		Expect(a.SnapshotRemoteRefs(ctx, s.proposed)).To(Succeed())
+		Expect(a.FetchNotes(ctx)).To(Succeed())
+		Expect(b.SnapshotRemoteRefs(ctx, s.proposed)).To(Succeed())
+		before = git.Stats()["fetch"].Count
+		Expect(b.FetchNotes(ctx)).To(Succeed())
+		Expect(git.Stats()["fetch"].Count).To(Equal(before))
+		note, err := b.GetHistoryNote(ctx, second)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(map[string][]string{"Remote": {"x"}}))
+		assertHealthy(b.ClonePath())
+	})
+
 	It("keeps a note one identity added locally when another identity fetches notes", func() {
 		a := s.newEnv("ChangeTransferPolicy/default/a")
 		b := s.newEnv("ChangeTransferPolicy/default/b")

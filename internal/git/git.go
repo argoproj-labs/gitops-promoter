@@ -546,8 +546,9 @@ func (g *EnvironmentOperations) localRefShas(ctx context.Context, refs ...string
 // remote SHA comes from the SnapshotRemoteRefs snapshot when the branch was part of it, otherwise
 // from a live ls-remote taken here, right before the fetch would run. Comparing against the
 // identity's own ref keeps the skip decision self-contained: it never relies on a SHA observed by a
-// different identity or recorded by an earlier reconcile. When another identity already fetched the
-// commit, the fetch still runs but finds every object present and downloads no pack.
+// different identity or recorded by an earlier reconcile. When the tracking ref differs but another
+// ref in the shared clone already points at the remote SHA, the fetch is skipped too and only the
+// tracking ref moves (see adoptLocalTip): another identity has fetched that commit already.
 //
 // lastKnownHydratedSha is the tip the caller observed on a previous reconcile. When the branch is not
 // in the snapshot and lastKnownHydratedSha is empty (no SHA has been observed yet, so a fetch is
@@ -586,6 +587,14 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 		}
 		if local[tracking] == remoteSha {
 			logger.V(4).Info("local branch already matches remote, skipping fetch", "branch", branch, "sha", remoteSha)
+			return remoteSha, nil
+		}
+		adopted, err := g.adoptLocalTip(ctx, tracking, remoteSha)
+		if err != nil {
+			logger.V(4).Info("could not reuse the remote tip from the shared clone, fetching", "branch", branch, "error", err)
+		}
+		if adopted {
+			logger.V(4).Info("remote tip already in the shared clone, moved the tracking ref without fetching", "branch", branch, "sha", remoteSha)
 			return remoteSha, nil
 		}
 	}
@@ -1223,7 +1232,8 @@ func (g *EnvironmentOperations) PromotionHistoryNotesMatchSnapshot(ctx context.C
 }
 
 // FetchNotes brings this identity's copies of the notes refs (HydratorNotesRef,
-// PromoterHistoryNotesRef) up to date with the remote. A ref is only fetched when its remote tip differs from the local one; the remote tips
+// PromoterHistoryNotesRef) up to date with the remote. A ref is only fetched when its remote tip differs from the local one
+// and no other ref in the shared clone points at that tip already (see adoptLocalTip); the remote tips
 // come from the SnapshotRemoteRefs snapshot (used by at most one FetchNotes call), or from a single
 // ls-remote taken here when there is none.
 // A notes ref missing on the remote is not an error.
@@ -1287,11 +1297,47 @@ func (g *EnvironmentOperations) FetchNotes(ctx context.Context) error {
 			logger.V(4).Info("Git notes ref unchanged on remote, skipping fetch", "ref", ref)
 			continue
 		}
+		adopted, err := g.adoptLocalTip(ctx, g.localNotesRef(ref), remoteSha)
+		if err != nil {
+			logger.V(4).Info("could not reuse the remote notes from the shared clone, fetching", "ref", ref, "error", err)
+		}
+		if adopted {
+			logger.V(4).Info("Remote notes already in the shared clone, moved the local notes ref without fetching", "ref", ref)
+			continue
+		}
 		if err := g.fetchNotesRef(ctx, ref); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// adoptLocalTip points this identity's ref at sha without fetching when another ref in the shared clone already
+// points at sha, and reports whether it did. It returns false, with no error, when no other ref points there.
+//
+// A ref in the clone only ever points at a commit whose history is complete in the clone, as far as the
+// clone's partial-clone filter keeps it: fetch checks connectivity before it moves a ref, and the commits the
+// promoter writes (notes, merges, restores) are made on top of fetched ones. A fetch of sha would therefore
+// download nothing and only move the ref, which is all this does. Only a ref counts, not a bare object, since an
+// object can be present while parts of its history are not.
+//
+// Writes only the given ref; never mutates the clone's index/worktree/HEAD.
+func (g *EnvironmentOperations) adoptLocalTip(ctx context.Context, ref, sha string) (bool, error) {
+	gitPath := g.ClonePath()
+	stdout, stderr, err := g.runCmd(ctx, gitPath, "for-each-ref", "--count=1", "--format=%(refname)", "--points-at="+sha)
+	if err != nil {
+		return false, fmt.Errorf("failed to look for refs at %q: %w (stderr: %s)", sha, err, stderr)
+	}
+	if strings.TrimSpace(stdout) == "" {
+		return false, nil
+	}
+	_, stderr, err = g.runCmd(ctx, gitPath, "update-ref", ref, sha)
+	g.forgetLocalRef(ref)
+	if err != nil {
+		return false, fmt.Errorf("failed to point %q at %q: %w (stderr: %s)", ref, sha, err, stderr)
+	}
+	g.localRefs[ref] = sha
+	return true, nil
 }
 
 // fetchNotesRef fetches a single remote notes ref into this identity's copy of it, tolerating a
