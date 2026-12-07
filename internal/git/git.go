@@ -266,9 +266,10 @@ func (g *EnvironmentOperations) CloneRepo(ctx context.Context) error {
 // surfaces on the reconcile.
 //
 // Many identities write refs in the clone at once, so a held ref lock is waited for (up to ten
-// seconds) rather than failing the command after git's default of a tenth of a second. Every fetch
-// adds a pack or loose objects, so automatic gc repacks after 200 packs instead of 50, which keeps
-// whole-repository repacks rarer in a busy clone.
+// seconds) rather than failing the command after git's default of a tenth of a second. Automatic gc
+// keeps git's defaults. A clone shared by hundreds of identities holds thousands of refs, and each
+// fetch costs more as packs and loose refs pile up: about a third more with 180 packs than with 50.
+// gc, which packs refs as well as objects, has to run often enough to keep that in check.
 func (g *EnvironmentOperations) initClone(ctx context.Context, dir string) (string, string, error) {
 	repoURL := g.gap.GetGitHttpsRepoUrl(*g.gitRepo)
 	args := []string{"init", "--bare"}
@@ -302,8 +303,6 @@ func (g *EnvironmentOperations) initClone(ctx context.Context, dir string) (stri
 [core]
 	filesRefLockTimeout = 10000
 	packedRefsTimeout = 10000
-[gc]
-	autoPackLimit = 200
 `)
 	closeErr := config.Close()
 	if writeErr != nil {
