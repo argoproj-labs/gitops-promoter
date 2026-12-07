@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -393,6 +394,109 @@ var _ = Describe("Shared clone isolation", func() {
 			Expect(filepath.Join(path, filepath.FromSlash(ref))).NotTo(BeAnExistingFile(), "ref %s is still loose", ref)
 		}
 		assertHealthy(path)
+	})
+})
+
+var _ = Describe("History note writes", func() {
+	var (
+		s   *sharedRepo
+		ctx context.Context
+	)
+
+	BeforeEach(func() {
+		s = buildConflictRepo()
+		ctx = context.Background()
+	})
+
+	// Every identity pushes the one remote history notes ref. Without turns, concurrent writers reject
+	// each other's pushes and use up their retries; with them, each writer pushes exactly once.
+	It("lets identities write history notes at once without rejecting each other's pushes", func() {
+		const identities = 8
+		envs := make([]*git.EnvironmentOperations, identities)
+		shas := make([]string, identities)
+		for i := range envs {
+			branch := fmt.Sprintf("proposed-%d", i)
+			s.addProposedBranch(branch)
+			envs[i] = s.newEnv(fmt.Sprintf("ChangeTransferPolicy/default/ctp-%d", i))
+			Expect(envs[i].CloneRepo(ctx)).To(Succeed())
+			sha, err := envs[i].GetBranchSha(ctx, branch, "")
+			Expect(err).NotTo(HaveOccurred())
+			shas[i] = sha
+		}
+		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
+
+		before := git.Stats()["push"]
+		errs := runConcurrently(identities, func(i int) error {
+			return envs[i].SetHistoryNote(ctx, shas[i], map[string][]string{"Writer": {strconv.Itoa(i)}})
+		})
+		for i, err := range errs {
+			Expect(err).NotTo(HaveOccurred(), "identity %d", i)
+		}
+		after := git.Stats()["push"]
+		Expect(after.Count-before.Count).To(BeEquivalentTo(identities), "a writer pushed more than once")
+		Expect(after.Failures - before.Failures).To(BeZero())
+
+		for i, sha := range shas {
+			note := mustGit(s.bareRepo, "notes", "--ref="+git.PromoterHistoryNotesRef, "show", sha)
+			Expect(strings.TrimSpace(note)).To(Equal(fmt.Sprintf(`{"Writer":["%d"]}`, i)))
+		}
+		assertHealthy(envs[0].ClonePath())
+	})
+
+	It("waits for the writer ahead of it, and gives up when its context ends or the wait runs out", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		b := s.newEnv("ChangeTransferPolicy/default/b")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		sha, err := b.GetBranchSha(ctx, s.active, "")
+		Expect(err).NotTo(HaveOccurred())
+
+		unlock, err := a.LockHistoryNotes(ctx, time.Second)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("b's write giving up when its context ends")
+		shortCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		err = b.SetHistoryNote(shortCtx, sha, map[string][]string{"Writer": {"b"}})
+		Expect(err).To(MatchError(context.DeadlineExceeded))
+		Expect(mustGit(s.bareRepo, "for-each-ref", git.PromoterHistoryNotesRef)).To(BeEmpty(), "b pushed without the lock")
+
+		By("b giving up when the wait runs out")
+		_, err = b.LockHistoryNotes(ctx, 10*time.Millisecond)
+		Expect(err).To(MatchError(git.ErrHistoryNoteWriterBusy))
+
+		By("b writing once a has finished")
+		done := make(chan error, 1)
+		go func() { done <- b.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"b"}}) }()
+		Consistently(done, 200*time.Millisecond).ShouldNot(Receive())
+		unlock()
+		Eventually(done, 10*time.Second).Should(Receive(Not(HaveOccurred())))
+		note, err := b.GetHistoryNote(ctx, sha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(map[string][]string{"Writer": {"b"}}))
+	})
+
+	It("does not make writers of different clones wait for each other", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		otherRepo := s.repo.DeepCopy()
+		otherRepo.Spec.ScmProviderRef.Name = "other-provider"
+		b := git.NewEnvironmentOperations(otherRepo, s.gap, "ChangeTransferPolicy/default/a")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(a.RemoveClone()).To(Succeed())
+			Expect(b.RemoveClone()).To(Succeed())
+		})
+		sha, err := b.GetBranchSha(ctx, s.active, "")
+		Expect(err).NotTo(HaveOccurred())
+
+		unlock, err := a.LockHistoryNotes(ctx, time.Second)
+		Expect(err).NotTo(HaveOccurred())
+		defer unlock()
+		shortCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		Expect(b.SetHistoryNote(shortCtx, sha, map[string][]string{"Writer": {"b"}})).To(Succeed())
 	})
 })
 
