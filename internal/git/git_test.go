@@ -447,6 +447,43 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		Expect(after["fetch"].Wall).To(BeNumerically(">", before["fetch"].Wall))
 		Expect(after["rev-parse"].Count).To(BeNumerically(">", before["rev-parse"].Count))
 	})
+
+	// git resolves origin/<branch> to a tag named origin/<branch> before the remote-tracking ref, and anyone
+	// who can push a tag can create one. A branch is read by the full name of its tracking ref (TrackingRef),
+	// and fetches bring no tags.
+	It("reads the branch tip, not a tag named origin/<branch>", func() {
+		ctx := GinkgoT().Context()
+		first := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "tag", "origin/"+branch, first)
+		mustGit(workDir, "push", "origin", "refs/tags/origin/"+branch)
+
+		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha": "dry-sha-2"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "commit", "-am", "Second commit")
+		second := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "origin", branch)
+
+		sha, err := g.GetBranchSha(ctx, branch, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sha).To(Equal(second))
+		history, err := g.GetRevListFirstParent(ctx, g.TrackingRef(branch), 10)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(history).To(Equal([]string{second, first}))
+	})
+
+	It("does not fetch a tag named origin/<branch> into the clone", func() {
+		ctx := GinkgoT().Context()
+		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha": "dry-sha-2"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "commit", "-am", "Second commit")
+		second := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "origin", branch)
+		mustGit(workDir, "tag", "origin/"+branch, second)
+		mustGit(workDir, "push", "origin", "refs/tags/origin/"+branch)
+
+		sha, err := g.GetBranchSha(ctx, branch, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sha).To(Equal(second))
+		Expect(strings.TrimSpace(mustGit(g.ClonePath(), "for-each-ref", "refs/tags"))).To(BeEmpty())
+	})
 })
 
 var _ = Describe("LsRemote", func() {
@@ -605,6 +642,61 @@ var _ = Describe("LsRemote", func() {
 			Expect(err.Error()).To(ContainSubstring("missing branches:"))
 			Expect(err.Error()).To(ContainSubstring("environment/prod"))
 			Expect(err.Error()).To(ContainSubstring("environment/staging"))
+		})
+	})
+
+	// ls-remote matches a pattern against the tail of each ref name, so a bare branch name also
+	// selects every branch whose name ends with it.
+	Context("When another branch's name ends with a requested branch", func() {
+		repo := &v1alpha1.GitRepository{
+			Spec: v1alpha1.GitRepositorySpec{
+				GitHub:         &v1alpha1.GitHubRepo{Owner: "test-owner", Name: "testrepo"},
+				ScmProviderRef: v1alpha1.ScmProviderObjectReference{Kind: "ScmProvider", Name: "testprovider"},
+			},
+			Name:      "testrepo",
+			Namespace: "default",
+		}
+
+		pushBranch := func(branch, file string) string {
+			GinkgoHelper()
+			_, err := runGitCmd(workDir, "checkout", "-b", branch)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(filepath.Join(workDir, file), []byte(branch), 0o644)).To(Succeed())
+			_, err = runGitCmd(workDir, "add", file)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = runGitCmd(workDir, "commit", "-m", "Commit on "+branch)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = runGitCmd(workDir, "push", "origin", branch)
+			Expect(err).NotTo(HaveOccurred())
+			sha, err := runGitCmd(workDir, "rev-parse", "HEAD")
+			Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(sha)
+		}
+
+		It("finds a branch when another branch's name ends with it", func() {
+			devSha := pushBranch("environment/development", "dev.txt")
+			teamSha := pushBranch("team/environment/development", "team.txt")
+			Expect(teamSha).NotTo(Equal(devSha))
+			gap := &fakeGitProvider{tempDirPath: tempRepoDir}
+
+			shas, err := git.LsRemote(context.Background(), gap, repo, "environment/development")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(shas).To(Equal(map[string]string{"environment/development": devSha}))
+
+			shas, err = git.LsRemote(context.Background(), gap, repo, "team/environment/development", "environment/development")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(shas).To(Equal(map[string]string{
+				"environment/development":      devSha,
+				"team/environment/development": teamSha,
+			}))
+		})
+
+		It("reports a branch as missing when only a longer branch name ends with it", func() {
+			pushBranch("team/environment/prod", "team.txt")
+			gap := &fakeGitProvider{tempDirPath: tempRepoDir}
+
+			_, err := git.LsRemote(context.Background(), gap, repo, "environment/prod")
+			Expect(err).To(MatchError(ContainSubstring("missing branches: [environment/prod]")))
 		})
 	})
 })
@@ -826,6 +918,31 @@ var _ = Describe("HasConflict", func() {
 		hasConflict, err := g.HasConflict(GinkgoT().Context(), "second", "active")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hasConflict).To(BeTrue())
+	})
+
+	// Tags named origin/<branch> must not change which commit a conflict is resolved against.
+	It("resolves the conflict on the proposed branch, not on a tag named origin/<branch>", func() {
+		createBranch("active", map[string]string{
+			"apps/app-one/config.yaml": "version: active\n",
+		}, "active app-one")
+		createBranch("proposed", map[string]string{
+			"apps/app-one/config.yaml": "version: proposed\n",
+		}, "proposed app-one")
+		mustGit(workDir, "tag", "origin/proposed", "HEAD")
+		mustGit(workDir, "push", "origin", "refs/tags/origin/proposed")
+
+		prepareEnvOps()
+		proposed := strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/proposed"))
+
+		hasConflict, err := g.HasConflict(GinkgoT().Context(), "proposed", "active")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hasConflict).To(BeTrue())
+
+		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed", "active")).To(Succeed())
+
+		resolved := strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/proposed"))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", resolved+"^1"))).To(Equal(proposed))
+		Expect(mustGit(tempRepoDir, "show", resolved+":apps/app-one/config.yaml")).To(Equal("version: proposed\n"))
 	})
 })
 

@@ -47,6 +47,49 @@ func (f *fixture) pushToSource(ctx context.Context, content string) string {
 	return res.SHA
 }
 
+// forkFixture forks parent's repository into a new repository of the same owner, as in issue #2371, and builds the
+// promoter's providers for the fork. The fork starts with the parent's branches.
+func forkFixture(ctx context.Context, parent *fixture) *fixture {
+	GinkgoHelper()
+	repo, err := srv.CreateRepo(ctx, scmserver.CreateRepoRequest{
+		Provider: parent.provider, Owner: parent.repo.Owner, Name: parent.repo.Name + "-fork", ForkOf: parent.repo.ID,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	f := &fixture{provider: parent.provider, repo: repo, baseSHA: parent.baseSHA, headSHA: parent.headSHA}
+	f.buildObjects(ctx)
+	return f
+}
+
+// githubGet sends an authenticated GET to the GitHub REST API at path (relative to /api/v3) and returns the status
+// code and body.
+func githubGet(ctx context.Context, path string) (int, []byte) {
+	GinkgoHelper()
+	url := "https://" + srv.Domain(scmserver.GitHub) + "/api/v3" + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	Expect(err).NotTo(HaveOccurred())
+	req.Header.Set("Authorization", "token "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	Expect(err).NotTo(HaveOccurred())
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	Expect(err).NotTo(HaveOccurred())
+	return resp.StatusCode, body
+}
+
+// githubListPullNumbers lists the pull requests of GitHub repository fullName with query and returns their numbers
+// as strings, the form the promoter stores in status.id.
+func githubListPullNumbers(ctx context.Context, fullName, query string) []string {
+	GinkgoHelper()
+	code, body := githubGet(ctx, "/repos/"+fullName+"/pulls?"+query)
+	Expect(code).To(Equal(http.StatusOK), string(body))
+	results := gjson.GetBytes(body, "#.number").Array()
+	numbers := make([]string, 0, len(results))
+	for _, n := range results {
+		numbers = append(numbers, n.String())
+	}
+	return numbers
+}
+
 // requestsMatching returns logged requests of provider p whose method matches and path contains fragment.
 func requestsMatching(p scmserver.Provider, method, fragment string) []scmserver.RequestRecord {
 	var out []scmserver.RequestRecord
@@ -147,9 +190,10 @@ var _ = Describe("provider quirks", func() {
 			preview := f.serverPR(ctx, prObj.Status.ID).PreviewMergeSHA
 			Expect(preview).NotTo(BeEmpty())
 
-			result, err := f.prs.Merge(ctx, prObj)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.CommitSHA).To(BeEmpty(), "Azure DevOps does not report the merge commit when completion is requested")
+			status, body := f.azure(ctx, http.MethodPatch, "/pullRequests/"+prObj.Status.ID,
+				`{"status":"completed","lastMergeSourceCommit":{"commitId":"`+f.headSHA+`"}}`)
+			Expect(status).To(Equal(http.StatusOK), body)
+			Expect(gjson.Get(body, "status").String()).To(Equal("active"))
 
 			By("reporting the pull request as open, and as the open pull request, while completion is queued")
 			Consistently(func(g Gomega) {
@@ -171,6 +215,22 @@ var _ = Describe("provider quirks", func() {
 				g.Expect(got.MergedTargetSHA).To(Equal(f.branchSHA(ctx, targetBranch)))
 			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
 			Expect(f.branchSHA(ctx, targetBranch)).NotTo(Equal(preview))
+		})
+
+		It("waits in Merge for a queued completion to land and reports the merge commit", func(ctx SpecContext) {
+			withBehavior(scmserver.AzureDevOps, func(b *scmserver.Behavior) { b.CompletionDelay = scmserver.D(1500 * time.Millisecond) })
+			f := newFixture(ctx, scmserver.AzureDevOps)
+			prObj := f.createPR(ctx, "await-complete")
+			Eventually(func(g Gomega) {
+				g.Expect(f.serverPR(ctx, prObj.Status.ID).MergeabilityKnown).To(BeTrue())
+			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
+			preview := f.serverPR(ctx, prObj.Status.ID).PreviewMergeSHA
+
+			result, err := f.prs.Merge(ctx, prObj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("merged"))
+			Expect(result.CommitSHA).To(Equal(f.branchSHA(ctx, targetBranch)))
+			Expect(result.CommitSHA).NotTo(Equal(preview))
 		})
 
 		It("refuses to complete a conflicting pull request", func(ctx SpecContext) {
@@ -215,7 +275,7 @@ var _ = Describe("provider quirks", func() {
 			}))
 			_, err = f.prs.Merge(ctx, prObj)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(f.serverPR(ctx, prObj.Status.ID).CompletionQueued).To(BeTrue())
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("merged"))
 		})
 
 		It("adds an iteration for every source branch update, and a status for an older iteration no longer meets the policy", func(ctx SpecContext) {
@@ -245,10 +305,10 @@ var _ = Describe("provider quirks", func() {
 			Expect(err).NotTo(HaveOccurred())
 			_, err = f.prs.Merge(ctx, prObj)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(f.serverPR(ctx, prObj.Status.ID).CompletionQueued).To(BeTrue())
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("merged"))
 		})
 
-		It("can accept a completion that fails later, when asked to model it that way", func(ctx SpecContext) {
+		It("fails Merge when an accepted completion fails later, when asked to model it that way", func(ctx SpecContext) {
 			withBehavior(scmserver.AzureDevOps, func(b *scmserver.Behavior) {
 				b.CompletionDelay = scmserver.D(0)
 				b.MergeabilityDelay = scmserver.D(0)
@@ -262,12 +322,13 @@ var _ = Describe("provider quirks", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			_, err = f.prs.Merge(ctx, prObj)
-			Expect(err).NotTo(HaveOccurred(), "the completion request is accepted; the conflict surfaces asynchronously")
-			Eventually(func(g Gomega) {
-				info := f.serverPR(ctx, prObj.Status.ID)
-				g.Expect(info.CompletionQueued).To(BeFalse())
-				g.Expect(info.CompletionFailure).To(ContainSubstring("merge conflicts"))
-			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
+			Expect(err).To(MatchError(And(
+				ContainSubstring("could not be completed"),
+				ContainSubstring("merge conflicts"),
+			)), "the completion request is accepted; the conflict surfaces asynchronously")
+			info := f.serverPR(ctx, prObj.Status.ID)
+			Expect(info.CompletionQueued).To(BeFalse())
+			Expect(info.CompletionFailure).To(ContainSubstring("merge conflicts"))
 			got, err := f.prs.Get(ctx, prObj)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got.State).To(Equal(v1alpha1.PullRequestOpen))
@@ -674,6 +735,38 @@ var _ = Describe("provider quirks", func() {
 			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
 		})
 
+		It("resolves an owner:branch head filter to the owner's repository nearest the fork network root", func(ctx SpecContext) {
+			parent := newFixture(ctx, scmserver.GitHub)
+			fork := forkFixture(ctx, parent)
+			Expect(fork.branchSHA(ctx, sourceBranch)).To(Equal(parent.headSHA), "a fork starts with its parent's branches")
+			code, body := githubGet(ctx, "/repos/"+fork.repo.FullName)
+			Expect(code).To(Equal(http.StatusOK))
+			Expect(gjson.GetBytes(body, "fork").Bool()).To(BeTrue())
+
+			parentPR := parent.createPR(ctx, "parent")
+			forkPR := fork.pullRequest("fork")
+			forkID, err := fork.prs.Create(ctx, forkPR.Spec.Title, sourceBranch, targetBranch, forkPR.Spec.Description, forkPR)
+			Expect(err).NotTo(HaveOccurred())
+			forkPR.Status.ID = forkID
+			got, err := fork.prs.Get(ctx, forkPR)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.State).To(Equal(v1alpha1.PullRequestOpen), "the pull request is created on the fork")
+
+			qualified := "state=open&base=" + targetBranch + "&head=" + fork.repo.Owner + ":" + sourceBranch
+			Expect(githubListPullNumbers(ctx, fork.repo.FullName, qualified)).To(BeEmpty(),
+				"the owner owns both repositories, so the head names the parent's branch and the fork's pull request is not listed")
+			Expect(githubListPullNumbers(ctx, parent.repo.FullName, qualified)).To(ConsistOf(parentPR.Status.ID))
+			Expect(githubListPullNumbers(ctx, fork.repo.FullName, "state=open&base="+targetBranch)).To(ConsistOf(forkID))
+		})
+
+		It("ignores a head filter without an owner", func(ctx SpecContext) {
+			f := newFixture(ctx, scmserver.GitHub)
+			prObj := f.createPR(ctx, "bare-head")
+
+			Expect(githubListPullNumbers(ctx, f.repo.FullName, "state=open&head=no-such-branch")).To(ConsistOf(prObj.Status.ID))
+			Expect(githubListPullNumbers(ctx, f.repo.FullName, "state=open&head="+f.repo.Owner+":no-such-branch")).To(BeEmpty())
+		})
+
 		It("blocks merges on missing required statuses until they succeed", func(ctx SpecContext) {
 			f := newFixture(ctx, scmserver.GitHub)
 			Expect(admin.SetProtection(ctx, f.repo.ID, targetBranch, scmserver.ProtectionRequest{RequiredStatuses: []string{"promoter-gate"}})).To(Succeed())
@@ -989,20 +1082,23 @@ var _ = Describe("pull request webhooks", func() {
 			Expect(actions).To(ConsistOf(want.actions()))
 			Expect(merged).To(Equal(1), "exactly one event carries the merged pull request")
 
-			// The server's delivery log records the pull request events alongside the pushes.
-			var logged []string
-			for _, d := range srv.WebhookDeliveries() {
-				if d.Repo == f.repo.FullName && d.Event == "pull_request" {
-					Expect(d.Number).To(Equal(number))
-					Expect(d.StatusCode).To(Equal(http.StatusNoContent))
-					logged = append(logged, d.Action)
-				}
-			}
+			// The server's delivery log records the pull request events alongside the pushes. A delivery is logged
+			// only after the sink's response is read, so the sink can see an event before the log does.
 			wantLogged := []string{"opened", "closed", "merged"}
 			if want.reopened != "" {
 				wantLogged = append(wantLogged, "reopened")
 			}
-			Expect(logged).To(ConsistOf(wantLogged))
+			Eventually(func(g Gomega) {
+				var logged []string
+				for _, d := range srv.WebhookDeliveries() {
+					if d.Repo == f.repo.FullName && d.Event == "pull_request" {
+						g.Expect(d.Number).To(Equal(number))
+						g.Expect(d.StatusCode).To(Equal(http.StatusNoContent))
+						logged = append(logged, d.Action)
+					}
+				}
+				g.Expect(logged).To(ConsistOf(wantLogged))
+			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
 		},
 		// https://docs.github.com/webhooks/webhook-events-and-payloads#pull_request
 		Entry("GitHub", scmserver.GitHub, webhookreceiver.ProviderGitHub,

@@ -212,21 +212,23 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest promoterv1alpha
 		return scms.FindOpenResult{}, fmt.Errorf("failed to get git repository from object: %w", err)
 	}
 
-	// The list endpoint cannot filter by branch, so read every page of open pull requests. Stopping at the first
-	// page would report a pull request on a later page as closed once a repository has more open pull requests than
-	// one page holds (30 by default).
-	owner, name := repo.Spec.Forgejo.Owner, repo.Spec.Forgejo.Name
-	for page := 1; page <= maxPullRequestPages; page++ {
-		start := time.Now()
-		prs, resp, err := pr.foregejoClient.ListRepoPullRequests(owner, name, forgejo.ListPullRequestsOptions{
+	// The list endpoint returns one page, 30 pull requests by default and newest first. Read every page
+	// until the branch pair turns up: a repository with many open pull requests (other applications,
+	// other environments) would otherwise push this one off the first page, and a miss here is read as
+	// merged or closed outside the controller.
+	for page := 1; ; page++ {
+		options := forgejo.ListPullRequestsOptions{
 			ListOptions: forgejo.ListOptions{Page: page, PageSize: pullRequestPageSize},
 			State:       forgejo.StateOpen,
-		})
+		}
+
+		start := time.Now()
+		prs, resp, err := pr.foregejoClient.ListRepoPullRequests(repo.Spec.Forgejo.Owner, repo.Spec.Forgejo.Name, options)
 		if resp != nil {
 			metrics.RecordSCMCall(ctx, repo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, resp.StatusCode, time.Since(start), nil)
 		}
 		if err != nil {
-			return scms.FindOpenResult{}, fmt.Errorf("failed to list pull requests: %w", err)
+			return scms.FindOpenResult{}, fmt.Errorf("failed to list pull requests (page %d): %w", page, err)
 		}
 		if resp != nil {
 			logger.V(4).Info("forgejo response status", "status", resp.Status, "page", page)
@@ -252,25 +254,37 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest promoterv1alpha
 			}, nil
 		}
 
-		// The last page is an empty one, or a short one with no Link to a next page. A server whose largest page is
-		// below pullRequestPageSize sends short pages that do link a next one.
-		hasNext := resp != nil && resp.NextPage > page
-		if len(prs) == 0 || (!hasNext && len(prs) < pullRequestPageSize) {
+		if !hasNextPullRequestPage(resp, len(prs)) {
 			return scms.FindOpenResult{}, nil
 		}
+		if page >= maxPullRequestPages {
+			return scms.FindOpenResult{}, fmt.Errorf("no open pull request from %q to %q in the first %d pages of open pull requests",
+				pullRequest.Spec.SourceBranch, pullRequest.Spec.TargetBranch, maxPullRequestPages)
+		}
 	}
-
-	// Reporting "not found" here would mark a pull request that may still be open as merged or closed.
-	return scms.FindOpenResult{}, fmt.Errorf("no matching open pull request in the first %d pages of open pull requests in %s/%s",
-		maxPullRequestPages, owner, name)
 }
 
-// pullRequestPageSize is the page size FindOpen asks for: the largest page Forgejo serves by default (MAX_RESPONSE_ITEMS).
-const pullRequestPageSize = 50
+const (
+	// pullRequestPageSize is the largest page the pull request list endpoint serves by default.
+	pullRequestPageSize = 50
+	// maxPullRequestPages bounds FindOpen's walk, in case a server keeps reporting a next page. Hitting
+	// it is an error, not a miss, because a miss would be read as the pull request having been closed.
+	maxPullRequestPages = 200
+)
 
-// maxPullRequestPages bounds the pages FindOpen reads, so a server that ignores the page parameter cannot keep it
-// looping.
-const maxPullRequestPages = 100
+// hasNextPullRequestPage reports whether the list has another page after this one. The pulls endpoint
+// sends a Link header when there is more than one page, and the SDK parses it into resp.NextPage; that
+// stays right on a server configured to serve smaller pages than pullRequestPageSize. Without a Link
+// header, a full page may still be followed by another.
+func hasNextPullRequestPage(resp *forgejo.Response, count int) bool {
+	if count == 0 {
+		return false
+	}
+	if resp != nil && (resp.FirstPage > 0 || resp.PrevPage > 0 || resp.NextPage > 0 || resp.LastPage > 0) {
+		return resp.NextPage > 0
+	}
+	return count >= pullRequestPageSize
+}
 
 // Get fetches a pull request by status.id.
 func (pr *PullRequest) Get(ctx context.Context, pullRequest promoterv1alpha1.PullRequest) (scms.GetPullRequestResult, error) {

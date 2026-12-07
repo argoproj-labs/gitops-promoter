@@ -34,12 +34,14 @@ import (
 	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
+	"github.com/argoproj-labs/gitops-promoter/test/scmserver"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -1313,6 +1315,68 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(changeTransferPolicy.Status.Active.CommitStatuses[0].Phase).To(Equal("success"))
 				}, constants.EventuallyTimeout).Should(Succeed())
 			})
+
+			// The CommitStatus here cannot be published (its GitRepository does not exist), which stands in
+			// for an SCM outage. The policy must still see each phase change through its CommitStatus watch,
+			// with no manual enqueue, well before its periodic requeue (shipped default 5m) could fire.
+			It("sees CommitStatus phase changes in both directions without an SCM publish", func() {
+				By("Adding a pending commit and waiting for the policy to record the active hydrated SHA")
+				makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+				var activeSha string
+				Eventually(func(g Gomega) {
+					sha, err := runGitCmd(ctx, gitPath, "rev-parse", "origin/"+changeTransferPolicy.Spec.ActiveBranch)
+					g.Expect(err).NotTo(HaveOccurred())
+					activeSha = strings.TrimSpace(sha)
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Active.Hydrated.Sha).To(Equal(activeSha))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				// Opening the promotion pull request wakes the policy a few times through its PullRequest
+				// watch. Wait for that to settle, so the phase changes below can only reach the policy
+				// through the CommitStatus watch.
+				By("Waiting for the policy to stop reconciling")
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					rv := changeTransferPolicy.ResourceVersion
+					g.Consistently(func(g Gomega) {
+						current := &promoterv1alpha1.ChangeTransferPolicy{}
+						g.Expect(k8sClient.Get(ctx, typeNamespacedName, current)).To(Succeed())
+						g.Expect(current.ResourceVersion).To(Equal(rv))
+					}, 3*time.Second, 250*time.Millisecond).Should(Succeed())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				expectActivePhase := func(phase promoterv1alpha1.CommitStatusPhase) {
+					GinkgoHelper()
+					Eventually(func(g Gomega) {
+						g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+						g.Expect(changeTransferPolicy.Status.Active.CommitStatuses).To(HaveLen(1))
+						g.Expect(changeTransferPolicy.Status.Active.CommitStatuses[0].Key).To(Equal(healthCheckCSKey))
+						g.Expect(changeTransferPolicy.Status.Active.CommitStatuses[0].Phase).To(Equal(string(phase)))
+					}, constants.EventuallyTimeout).Should(Succeed())
+				}
+				setPhase := func(phase promoterv1alpha1.CommitStatusPhase) {
+					GinkgoHelper()
+					Eventually(func(g Gomega) {
+						g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(commitStatus), commitStatus)).To(Succeed())
+						commitStatus.Spec.Phase = phase
+						g.Expect(k8sClient.Update(ctx, commitStatus)).To(Succeed())
+					}, constants.EventuallyTimeout).Should(Succeed())
+				}
+
+				By("Creating the CommitStatus as pending")
+				commitStatus.Spec.Sha = activeSha
+				commitStatus.Spec.Phase = promoterv1alpha1.CommitPhasePending
+				Expect(k8sClient.Create(ctx, commitStatus)).To(Succeed())
+				expectActivePhase(promoterv1alpha1.CommitPhasePending)
+
+				By("Moving the CommitStatus to success")
+				setPhase(promoterv1alpha1.CommitPhaseSuccess)
+				expectActivePhase(promoterv1alpha1.CommitPhaseSuccess)
+
+				By("Moving the CommitStatus away from success")
+				setPhase(promoterv1alpha1.CommitPhaseFailure)
+				expectActivePhase(promoterv1alpha1.CommitPhaseFailure)
+			})
 		})
 
 		Context("When handling PR lifecycle and finalizers", func() {
@@ -2556,6 +2620,110 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				}, constants.EventuallyTimeout).Should(Succeed())
 			})
 		})
+
+		// Issue #2371: on GitHub, a repository forked from a parent with the same owner and the same environment branch
+		// names. GitHub resolves an "owner:branch" head filter to the parent's branch, so when FindOpen used that filter
+		// the promoter never found the pull request it opened on the fork. It treated the pull request as externally
+		// merged or closed, closed it, and the ChangeTransferPolicy opened another one, until GitHub refused more than 100
+		// pull requests for the head SHA.
+		Context("When the repository is a GitHub fork owned by its parent's owner", func() {
+			var (
+				scmSecret            *v1.Secret
+				scmProvider          *promoterv1alpha1.ScmProvider
+				gitRepo              *promoterv1alpha1.GitRepository
+				changeTransferPolicy *promoterv1alpha1.ChangeTransferPolicy
+				fork                 testRepo
+			)
+
+			BeforeEach(func() {
+				if scmTarget.provider != scmserver.GitHub {
+					Skip("needs the GitHub scmserver, the only provider that models fork networks")
+				}
+
+				name := "gh-fork-" + utils.KubeSafeUniqueName(randomString(15))
+				parent := scmTarget.newRepo(ctx, name)
+				By("giving the parent the environment branches the fork will also use")
+				setupInitialTestGitRepoOnServer(ctx, &promoterv1alpha1.GitRepository{
+					Spec: scmTarget.gitRepositorySpec(parent, promoterv1alpha1.ScmProviderObjectReference{}),
+				})
+				fork = scmTarget.newFork(ctx, parent)
+
+				scmSecret = &v1.Secret{Name: name, Namespace: "default", Data: scmTarget.secretData(fork)}
+				scmProvider = &promoterv1alpha1.ScmProvider{
+					Name:      name,
+					Namespace: "default",
+					Spec:      scmTarget.scmProviderSpec(fork, name),
+				}
+				gitRepo = &promoterv1alpha1.GitRepository{
+					Name:      name,
+					Namespace: "default",
+					Spec: scmTarget.gitRepositorySpec(fork, promoterv1alpha1.ScmProviderObjectReference{
+						Kind: promoterv1alpha1.ScmProviderKind,
+						Name: name,
+					}),
+				}
+				changeTransferPolicy = &promoterv1alpha1.ChangeTransferPolicy{
+					Name:      name,
+					Namespace: "default",
+					Spec: promoterv1alpha1.ChangeTransferPolicySpec{
+						RepositoryReference: promoterv1alpha1.ObjectReference{Name: name},
+						ProposedBranch:      testBranchDevelopmentNext,
+						ActiveBranch:        testBranchDevelopment,
+						AutoMerge:           new(false),
+					},
+				}
+
+				Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+				Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+				Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+				Expect(k8sClient.Create(ctx, changeTransferPolicy)).To(Succeed())
+			})
+
+			AfterEach(func() {
+				if scmTarget.provider != scmserver.GitHub {
+					return
+				}
+				Expect(k8sClient.Delete(ctx, changeTransferPolicy)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, gitRepo)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, scmProvider)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
+			})
+
+			It("keeps the pull request it opened instead of closing and recreating it", func() {
+				// Any FindOpen after the create starts the loop. Nothing in this spec changes the PullRequest after it is
+				// opened, so make the periodic resync (5m by default) come around within the Consistently window.
+				setPullRequestRequeueDuration(ctx, time.Second)
+				gitPath := GinkgoT().TempDir()
+				By("hydrating a change on the fork")
+				_, _ = makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+
+				prKey := types.NamespacedName{
+					Name:      utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, testBranchDevelopmentNext, testBranchDevelopment)),
+					Namespace: "default",
+				}
+				By("waiting for the promoter to open a pull request on the fork")
+				var firstID string
+				Eventually(func(g Gomega) {
+					var pr promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+					g.Expect(pr.Status.ID).NotTo(BeEmpty())
+					firstID = pr.Status.ID
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("checking that the promoter keeps that pull request open and opens no other")
+				Consistently(func(g Gomega) {
+					prs, err := scmTarget.admin.PullRequests(ctx, fork.ID, "")
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(prs).To(HaveLen(1), "the promoter closed its pull request and opened another")
+					g.Expect(prs[0].State).To(Equal("open"))
+
+					var pr promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+					g.Expect(pr.Status.ID).To(Equal(firstID))
+				}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+			})
+		})
 	})
 })
 
@@ -3056,6 +3224,29 @@ var _ = Describe("pullRequestUpdateEnqueuesChangeTransferPolicyPredicate", func(
 		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPR, ObjectNew: newPR})).To(BeFalse())
 	})
 
+	It("enqueues when the Ready condition catches up to the current generation", func() {
+		oldPR := readyPR(metav1.ConditionTrue, string(promoterConditions.ReconciliationSuccess))
+		oldPR.Generation = 2
+		newPR := oldPR.DeepCopy()
+		newPR.Status.Conditions[0].ObservedGeneration = 2
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPR, ObjectNew: newPR})).To(BeTrue())
+	})
+
+	It("ignores Ready observedGeneration changes while the condition is still behind", func() {
+		oldPR := readyPR(metav1.ConditionTrue, string(promoterConditions.ReconciliationSuccess))
+		oldPR.Generation = 3
+		newPR := oldPR.DeepCopy()
+		newPR.Status.Conditions[0].ObservedGeneration = 2
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPR, ObjectNew: newPR})).To(BeFalse())
+	})
+
+	It("ignores Ready updates when the condition was already current", func() {
+		oldPR := readyPR(metav1.ConditionTrue, string(promoterConditions.ReconciliationSuccess))
+		newPR := oldPR.DeepCopy()
+		newPR.Status.Conditions[0].LastTransitionTime = metav1.Now()
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPR, ObjectNew: newPR})).To(BeFalse())
+	})
+
 	It("ignores unrelated finalizer changes when the CTP finalizer is unchanged", func() {
 		oldPR := &promoterv1alpha1.PullRequest{
 			Generation: 1,
@@ -3065,6 +3256,129 @@ var _ = Describe("pullRequestUpdateEnqueuesChangeTransferPolicyPredicate", func(
 		newPR := oldPR.DeepCopy()
 		newPR.Finalizers = append(slices.Clone(newPR.Finalizers), promoterv1alpha1.PullRequestFinalizer)
 		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPR, ObjectNew: newPR})).To(BeFalse())
+	})
+})
+
+var _ = Describe("commitStatusPhaseChangedPredicate", func() {
+	p := commitStatusPhaseChangedPredicate()
+
+	commitStatus := func(sha string, phase promoterv1alpha1.CommitStatusPhase, key, description string) *promoterv1alpha1.CommitStatus {
+		return &promoterv1alpha1.CommitStatus{
+			Labels: map[string]string{promoterv1alpha1.CommitStatusLabel: key},
+			Spec: promoterv1alpha1.CommitStatusSpec{
+				Sha:         sha,
+				Phase:       phase,
+				Description: description,
+			},
+		}
+	}
+
+	It("passes creates except those from the informer's initial list", func() {
+		cs := commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", "")
+		Expect(p.Create(event.CreateEvent{Object: cs})).To(BeTrue())
+		Expect(p.Create(event.CreateEvent{Object: cs, IsInInitialList: true})).To(BeFalse())
+	})
+
+	DescribeTable("filters updates to the changes a ChangeTransferPolicy acts on",
+		func(oldCS, newCS *promoterv1alpha1.CommitStatus, want bool) {
+			Expect(p.Update(event.UpdateEvent{ObjectOld: oldCS, ObjectNew: newCS})).To(Equal(want))
+		},
+		Entry("pending to success",
+			commitStatus("abc", promoterv1alpha1.CommitPhasePending, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""), true),
+		Entry("success to failure",
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhaseFailure, "k", ""), true),
+		Entry("success to pending",
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhasePending, "k", ""), true),
+		Entry("pending to failure, which does not cross the success boundary",
+			commitStatus("abc", promoterv1alpha1.CommitPhasePending, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhaseFailure, "k", ""), false),
+		Entry("failure to pending, which does not cross the success boundary",
+			commitStatus("abc", promoterv1alpha1.CommitPhaseFailure, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhasePending, "k", ""), false),
+		Entry("failure to success",
+			commitStatus("abc", promoterv1alpha1.CommitPhaseFailure, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""), true),
+		Entry("same phase on a new SHA",
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""),
+			commitStatus("def", promoterv1alpha1.CommitPhaseSuccess, "k", ""), true),
+		Entry("commit-status key label change",
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "other", ""), true),
+		Entry("description-only change",
+			commitStatus("abc", promoterv1alpha1.CommitPhasePending, "k", "1/3 healthy"),
+			commitStatus("abc", promoterv1alpha1.CommitPhasePending, "k", "2/3 healthy"), false),
+		Entry("no change (for example a status-only write)",
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""),
+			commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", ""), false),
+	)
+
+	It("passes deletes and drops generic events", func() {
+		cs := commitStatus("abc", promoterv1alpha1.CommitPhaseSuccess, "k", "")
+		Expect(p.Delete(event.DeleteEvent{Object: cs})).To(BeTrue())
+		Expect(p.Generic(event.GenericEvent{Object: cs})).To(BeFalse())
+	})
+})
+
+var _ = Describe("changeTransferPoliciesForShas", func() {
+	var (
+		ctx context.Context
+		c   ctrlclient.Client
+	)
+
+	ctp := func(namespace, name, activeSha, proposedSha string) *promoterv1alpha1.ChangeTransferPolicy {
+		policy := &promoterv1alpha1.ChangeTransferPolicy{}
+		policy.Namespace = namespace
+		policy.Name = name
+		policy.Status.Active.Hydrated.Sha = activeSha
+		policy.Status.Proposed.Hydrated.Sha = proposedSha
+		return policy
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		scheme := runtime.NewScheme()
+		Expect(promoterv1alpha1.AddToScheme(scheme)).To(Succeed())
+		c = ctrlfake.NewClientBuilder().WithScheme(scheme).
+			WithIndex(&promoterv1alpha1.ChangeTransferPolicy{}, ctpActiveHydratedShaIndex, func(o ctrlclient.Object) []string {
+				return []string{o.(*promoterv1alpha1.ChangeTransferPolicy).Status.Active.Hydrated.Sha} //nolint:forcetypeassert // test index
+			}).
+			WithIndex(&promoterv1alpha1.ChangeTransferPolicy{}, ctpProposedHydratedShaIndex, func(o ctrlclient.Object) []string {
+				return []string{o.(*promoterv1alpha1.ChangeTransferPolicy).Status.Proposed.Hydrated.Sha} //nolint:forcetypeassert // test index
+			}).
+			WithObjects(
+				ctp("ns1", "active-abc", "abc", "zzz"),
+				ctp("ns2", "proposed-abc", "yyy", "abc"),
+				ctp("ns1", "both-abc", "abc", "abc"),
+				ctp("ns1", "on-def", "def", "xxx"),
+				ctp("ns1", "unstarted", "", ""),
+			).Build()
+	})
+
+	It("returns each policy whose active or proposed SHA matches, once, across namespaces", func() {
+		Expect(changeTransferPoliciesForShas(ctx, c, "abc")).To(ConsistOf(
+			types.NamespacedName{Namespace: "ns1", Name: "active-abc"},
+			types.NamespacedName{Namespace: "ns2", Name: "proposed-abc"},
+			types.NamespacedName{Namespace: "ns1", Name: "both-abc"},
+		))
+	})
+
+	It("covers both the previous and the current SHA of a moved CommitStatus", func() {
+		Expect(changeTransferPoliciesForShas(ctx, c, "abc", "def")).To(ConsistOf(
+			types.NamespacedName{Namespace: "ns1", Name: "active-abc"},
+			types.NamespacedName{Namespace: "ns2", Name: "proposed-abc"},
+			types.NamespacedName{Namespace: "ns1", Name: "both-abc"},
+			types.NamespacedName{Namespace: "ns1", Name: "on-def"},
+		))
+	})
+
+	It("never looks up an empty SHA", func() {
+		Expect(changeTransferPoliciesForShas(ctx, c, "")).To(BeEmpty())
+		Expect(changeTransferPoliciesForShas(ctx, c, "", "def")).To(ConsistOf(
+			types.NamespacedName{Namespace: "ns1", Name: "on-def"},
+		))
 	})
 })
 

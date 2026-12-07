@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -196,7 +197,30 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	return scms.MergeResult{CommitSHA: mergeResult.GetSHA()}, nil
 }
 
+// pullRequestStateOpen is the state GitHub reports for an open pull request.
+const pullRequestStateOpen = "open"
+
 // FindOpen checks if a pull request is open and returns its status.
+//
+// GitHub's API head filter cannot be trusted on its own, so every candidate it returns is verified here by repository
+// and branch:
+//   - "owner:branch" names the head by owner, not repository. When the owner has more than one repository in a fork
+//     network, GitHub picks one of them: on a fork owned by its parent's owner it matched the parent's branch and never
+//     the fork's own pull request (issue #2371). GitHub does not document this; the closest public account is
+//     https://github.com/cli/cli/issues/6462, where the filter returns nothing for same-organization forks, a GitHub CLI
+//     maintainer calls it a known API problem "tracked internally", and GitHub's fix (head_repo) exists only for
+//     creating pull requests, not for listing them.
+//   - A head without an owner is silently ignored, and every pull request on the base branch is returned (#1417).
+//
+// To keep the common case cheap, FindOpen first lists with the owner:branch head filter and verifies the results. Only
+// when nothing verifies does it scan every open pull request on the target branch. Page-number pagination is not a
+// snapshot, so a pull request can shift across a page boundary and be skipped when another one closes mid-scan; that
+// needs more than 100 open pull requests on the target branch and is accepted. FindOpen deliberately does not fall
+// back to Get: a pull request the list endpoint hides while Get reports it open is a contradiction the PullRequest
+// controller surfaces as an error, not one to paper over here.
+//
+// The head repository is compared by ID against the base repository, not by name: GitHub redirects a renamed or
+// transferred repository but reports the new name in the payload, which would no longer equal the configured one.
 func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRequest) (scms.FindOpenResult, error) {
 	logger := log.FromContext(ctx)
 	logger.V(4).Info("Finding Open Pull Request")
@@ -205,43 +229,108 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 	if err != nil || gitRepo == nil {
 		return scms.FindOpenResult{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
+	owner, name := gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name
+	fullName := owner + "/" + name
+	isOurs := func(candidate *github.PullRequest) bool {
+		return isSameRepositoryHead(candidate, pullRequest.Spec.SourceBranch, fullName)
+	}
 
-	start := time.Now()
-	pullRequests, response, err := pr.client.PullRequests.List(
-		ctx, gitRepo.Spec.GitHub.Owner,
-		gitRepo.Spec.GitHub.Name,
-		&github.PullRequestListOptions{Base: pullRequest.Spec.TargetBranch, Head: fmt.Sprintf("%s:%s", gitRepo.Spec.GitHub.Owner, pullRequest.Spec.SourceBranch), State: "open"})
-	if response != nil {
-		metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
-	}
+	// Narrow first. The result may be empty or hold another repository's pull request, so it is verified below.
+	narrowed, found, err := pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
+		Base:        pullRequest.Spec.TargetBranch,
+		Head:        fmt.Sprintf("%s:%s", owner, pullRequest.Spec.SourceBranch),
+		State:       pullRequestStateOpen,
+		ListOptions: github.ListOptions{PerPage: 100},
+	}, isOurs)
 	if err != nil {
-		return scms.FindOpenResult{}, fmt.Errorf("failed to list pull requests: %w", err)
+		return scms.FindOpenResult{}, err
 	}
-	logger.Info("github rate limit",
-		"limit", response.Rate.Limit,
-		"remaining", response.Rate.Remaining,
-		"reset", response.Rate.Reset,
-		"url", response.Request.URL)
-	logger.V(4).Info("github response status",
-		"status", response.Status)
-	if len(pullRequests) > 0 {
-		pr0 := pullRequests[0]
-		scmLabels := make([]string, 0, len(pr0.Labels))
-		for _, label := range pr0.Labels {
-			if label != nil && label.Name != "" {
-				scmLabels = append(scmLabels, label.Name)
+	if found {
+		return toFindOpenResult(narrowed), nil
+	}
+
+	scanned, found, err := pr.listOpenMatching(ctx, gitRepo, &github.PullRequestListOptions{
+		Base:        pullRequest.Spec.TargetBranch,
+		State:       pullRequestStateOpen,
+		ListOptions: github.ListOptions{PerPage: 100},
+	}, isOurs)
+	if err != nil {
+		return scms.FindOpenResult{}, err
+	}
+	if found {
+		return toFindOpenResult(scanned), nil
+	}
+	return scms.FindOpenResult{}, nil
+}
+
+// listOpenMatching pages through the pull request list for opts and returns the first one for which match is true.
+func (pr *PullRequest) listOpenMatching(ctx context.Context, gitRepo *v1alpha1.GitRepository, opts *github.PullRequestListOptions, match func(*github.PullRequest) bool) (*github.PullRequest, bool, error) {
+	logger := log.FromContext(ctx)
+	for {
+		start := time.Now()
+		pullRequests, response, err := pr.client.PullRequests.List(ctx, gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, opts)
+		if response != nil {
+			metrics.RecordSCMCall(ctx, gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to list pull requests: %w", err)
+		}
+		logger.Info("github rate limit",
+			"limit", response.Rate.Limit,
+			"remaining", response.Rate.Remaining,
+			"reset", response.Rate.Reset,
+			"url", response.Request.URL)
+		logger.V(4).Info("github response status",
+			"status", response.Status)
+
+		for _, candidate := range pullRequests {
+			if match(candidate) {
+				return candidate, true, nil
 			}
 		}
-		return scms.FindOpenResult{
-			Found:          true,
-			ID:             strconv.Itoa(*pr0.Number),
-			CreationTime:   pr0.CreatedAt.Time,
-			SCMLabels:      scmLabels,
-			LabelsReported: true,
-		}, nil
+		if response.NextPage == 0 {
+			return nil, false, nil
+		}
+		opts.Page = response.NextPage
 	}
+}
 
-	return scms.FindOpenResult{}, nil
+// isSameRepositoryHead reports whether candidate comes from branch source of the repository it targets, as opposed to
+// a same-named branch on another fork. Repositories are compared by ID, which survives a rename or transfer; the full
+// name is only a fallback for payloads without IDs.
+func isSameRepositoryHead(candidate *github.PullRequest, source, fullName string) bool {
+	head := candidate.GetHead()
+	if head.GetRef() != source {
+		return false
+	}
+	headRepo := head.GetRepo() // nil when the head fork was deleted
+	if headRepo == nil {
+		return false
+	}
+	baseRepo := candidate.GetBase().GetRepo()
+	if headRepo.GetID() != 0 && baseRepo.GetID() != 0 {
+		return headRepo.GetID() == baseRepo.GetID()
+	}
+	return strings.EqualFold(headRepo.GetFullName(), fullName)
+}
+
+func toFindOpenResult(candidate *github.PullRequest) scms.FindOpenResult {
+	if candidate == nil {
+		return scms.FindOpenResult{}
+	}
+	scmLabels := make([]string, 0, len(candidate.Labels))
+	for _, label := range candidate.Labels {
+		if label != nil && label.Name != "" {
+			scmLabels = append(scmLabels, label.Name)
+		}
+	}
+	return scms.FindOpenResult{
+		Found:          true,
+		ID:             strconv.Itoa(candidate.GetNumber()),
+		CreationTime:   candidate.GetCreatedAt().Time,
+		SCMLabels:      scmLabels,
+		LabelsReported: true,
+	}
 }
 
 // Get fetches a pull request by status.id.

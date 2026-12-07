@@ -194,7 +194,6 @@ func (b *bench) startControllers(ctx context.Context) {
 	b.enqueueCTP = ctpReconciler.GetEnqueueFunc()
 	must(t, (&controller.CommitStatusReconciler{
 		Client: kc, Scheme: scheme, Recorder: rec("CommitStatus"), SettingsMgr: settingsMgr,
-		EnqueueCTP: ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, mgr))
 	must(t, (&controller.DependentsSuccessfulCommitStatusReconciler{
 		Client: kc, Scheme: scheme, Recorder: rec("DependentsSuccessfulCommitStatus"), SettingsMgr: settingsMgr,

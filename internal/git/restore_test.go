@@ -63,6 +63,24 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(os.RemoveAll(workDir)).To(Succeed())
 	})
 
+	// Tags named origin/<branch> must not change which active tip a restore builds on.
+	It("restores from the active branch tip, not a tag named origin/<branch>", func() {
+		first := commitFile("version.txt", "one\n", "first")
+		second := commitFile("version.txt", "two\n", "second")
+		third := commitFile("version.txt", "three\n", "third")
+		mustGit(workDir, "branch", "-M", "environment/development")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+		mustGit(workDir, "tag", "origin/environment/development", second)
+		mustGit(workDir, "push", "origin", "refs/tags/origin/environment/development")
+
+		g := newOps()
+		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", first)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(restored.ActiveSha))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", restored.ActiveSha+"^1"))).To(Equal(third))
+		Expect(mustGit(tempRepoDir, "show", restored.ActiveSha+":version.txt")).To(Equal("one\n"))
+	})
+
 	It("restores the active tree, copies the trailers and history note, and leaves proposed in place", func() {
 		v1 := commitFile("version.txt", "v1\n", "version v1\n\nPull-request-id: 9\nPull-request-url: https://example.com/pr/9\nSigned-off-by: A <a@example.com>\nSigned-off-by: B <b@example.com>\n")
 		mustGit(workDir, "branch", "-M", "environment/development")

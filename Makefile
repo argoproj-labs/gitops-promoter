@@ -563,8 +563,9 @@ GOLANGCI_LINT_VERSION ?= v2.15.0
 DEADCODE_VERSION ?= v0.52.0
 DEADCODE_FILTER ?= github.com/argoproj-labs/gitops-promoter/internal
 MOCKERY_VERSION ?= v3.8.1
-NILAWAY_VERSION ?= latest
-GORELEASER_VERSION ?= v2.20.2
+# nilaway has no tagged releases; pin a commit on main so cached CI binaries stay in sync (Renovate bumps it).
+NILAWAY_VERSION ?= ebc0be1f5d123bf060b9a749155c42096f9bb388
+GORELEASER_VERSION ?= v2.20.5
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
