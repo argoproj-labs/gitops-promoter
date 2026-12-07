@@ -925,7 +925,7 @@ func (r *ChangeTransferPolicyReconciler) handlePRFinalizerRemoval(ctx context.Co
 	// around. A failure here keeps the finalizer so the next reconcile retries; SetHistoryNote's overwrite
 	// semantics make the retry idempotent.
 	if err := r.ensurePromotionHistoryNote(ctx, ctp, gitOperations, &livePR); err != nil {
-		// Another write to the repository being in progress is not a failure: Reconcile requeues shortly.
+		// A note that waited too long behind other writes to the repository is not a failure: Reconcile requeues.
 		if !errors.Is(err, git.ErrHistoryNoteBusy) {
 			r.Recorder.Eventf(ctp, nil, "Warning", constants.PromotionHistoryNoteFailedReason, "WritingPromotionHistoryNote", constants.PromotionHistoryNoteFailedMessage, livePR.Name, err)
 		}

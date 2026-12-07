@@ -3,6 +3,7 @@ package git
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/argoproj-labs/gitops-promoter/internal/utils/gitpaths"
 )
@@ -21,10 +22,34 @@ var (
 	RemoveStaleLock      = removeStaleLock
 )
 
-// LockHistoryNotes takes the history-note lock of g's clone, as SetHistoryNote does, and returns the
-// function that releases it, or false when another writer holds it.
-func (g *EnvironmentOperations) LockHistoryNotes() (func(), bool) {
-	return historyNoteLocks.tryLock(g.cloneKey())
+// HoldHistoryNoteWriter makes g's clone look as if a history-note batch were in flight, so SetHistoryNote
+// calls on that clone queue behind it. The returned function ends the pretend batch and chooses the first
+// queued writer to write the next one. It returns false when a batch is really in flight.
+func (g *EnvironmentOperations) HoldHistoryNoteWriter() (func(), bool) {
+	w := historyNoteWriters.get(g.cloneKey())
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.busy {
+		return nil, false
+	}
+	w.busy = true
+	return w.handOff, true
+}
+
+// QueuedHistoryNotes returns the number of notes waiting for a batch on g's clone.
+func (g *EnvironmentOperations) QueuedHistoryNotes() int {
+	w := historyNoteWriters.get(g.cloneKey())
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.queue)
+}
+
+// SetHistoryNoteMaxWait changes how long SetHistoryNote waits for its batch, and returns the function that
+// restores the previous value.
+func SetHistoryNoteMaxWait(d time.Duration) func() {
+	previous := historyNoteMaxWait
+	historyNoteMaxWait = d
+	return func() { historyNoteMaxWait = previous }
 }
 
 // LocalNotesRef exposes localNotesRef to package git_test.

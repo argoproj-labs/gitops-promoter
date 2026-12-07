@@ -36,12 +36,12 @@
 // retrying (re-fetching and recomputing) eventually succeeds.
 //
 // History notes are the one remote ref that every identity of a repository writes, so in a
-// monorepo those pushes would race all the time. SetHistoryNote therefore holds a per-clone lock
-// for its fetch, add and push, so writers in this process take turns instead of failing each
-// other's pushes. It never waits for the lock: while another identity is writing it returns
-// ErrHistoryNoteBusy, and the caller tries again shortly instead of holding a worker. Writers
-// elsewhere (another process, or a clone of the same URL through another SCM provider) can still
-// race, and the push retry handles them.
+// monorepo those pushes would race all the time. SetHistoryNote therefore writes notes in batches
+// per clone: while one batch is in flight, writers queue their notes, and then one of them writes
+// every queued note with one fetch and one push. A writer waits for at most the batch in flight
+// and its own; if its note is not taken within a bound, it gives up with ErrHistoryNoteBusy and
+// the caller tries again later. Writers elsewhere (another process, or a clone of the same URL
+// through another SCM provider) can still race, and the push retry handles them.
 //
 // A git process that is killed while it holds a ref lock leaves the lock file behind, and in a
 // shared repository a stale packed-refs.lock would block every identity's ref deletions. A command
@@ -99,7 +99,6 @@ import (
 	"sync"
 	"time"
 
-	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
@@ -1463,133 +1462,6 @@ func (g *EnvironmentOperations) GetHistoryNote(ctx context.Context, sha string) 
 
 	logger.V(4).Info("Got history note", "sha", sha, "trailers", trailers)
 	return trailers, nil
-}
-
-// setHistoryNoteMaxAttempts bounds the fetch/add/push retry loop in SetHistoryNote. Writers in this process
-// take turns (see historyNoteLocks), but the remote notes ref can still move under a writer outside it; each
-// retry re-fetches the ref and re-applies the note on top of the latest remote state.
-const setHistoryNoteMaxAttempts = 3
-
-// setHistoryNoteRetryBaseDelay is the base delay before each in-loop retry after a rejected notes push.
-// Actual sleep is Jitter(base*attempt, 1.0): ~50–100ms before attempt 2, ~100–200ms before attempt 3
-// (~150–300ms total sleep when all three push attempts are rejected).
-const setHistoryNoteRetryBaseDelay = 50 * time.Millisecond
-
-// ErrHistoryNoteBusy is returned by SetHistoryNote, before it fetches or writes anything, while another
-// identity in this process is writing a history note to the same repository. The write is one fetch, add and
-// push, so a caller should try again shortly; a controller requeues rather than wait.
-var ErrHistoryNoteBusy = errors.New("another history note write to the same repository is in progress")
-
-// historyNoteLocks serializes history-note writes per shared clone within the process. Every identity of a
-// repository pushes the same remote notes ref; without turns, concurrent writers reject each other's pushes
-// and burn their retries.
-var historyNoteLocks = &cloneLocks{locks: make(map[gitpaths.Key]*sync.Mutex)}
-
-// cloneLocks holds one lock per shared clone. Entries are never removed: there is one per repository and
-// SCM provider, like the clone registry.
-type cloneLocks struct {
-	locks map[gitpaths.Key]*sync.Mutex
-	mu    sync.Mutex
-}
-
-// tryLock takes key's lock if it is free and returns the function that releases it. It never waits: when
-// the lock is held it returns false.
-func (c *cloneLocks) tryLock(key gitpaths.Key) (func(), bool) {
-	c.mu.Lock()
-	l, ok := c.locks[key]
-	if !ok {
-		l = &sync.Mutex{}
-		c.locks[key] = l
-	}
-	c.mu.Unlock()
-	if !l.TryLock() {
-		return nil, false
-	}
-	return l.Unlock, true
-}
-
-// SetHistoryNote attaches (or overwrites) the promotion-history note on the given commit SHA and pushes
-// PromoterHistoryNotesRef to origin. The payload is JSON-encoded; GetHistoryNote is the reader.
-//
-// Every identity of the repository pushes the same remote notes ref, so writes in this process take turns
-// on a per-clone lock. SetHistoryNote does not wait for it: while another identity holds it, SetHistoryNote
-// writes nothing and returns an error wrapping ErrHistoryNoteBusy, and the caller should try again shortly.
-// A push can still be rejected because a writer outside the process moved the ref; it is retried on top of
-// the new remote state.
-//
-// Writes only the notes ref and its objects; never mutates the clone's index/worktree/HEAD.
-func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, payload map[string][]string) error {
-	logger := log.FromContext(ctx)
-	gitPath := g.ClonePath()
-	if gitPath == "" {
-		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
-	}
-
-	payloadJSON, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("failed to marshal history note payload: %w", err)
-	}
-
-	unlock, ok := historyNoteLocks.tryLock(g.cloneKey())
-	if !ok {
-		return fmt.Errorf("history note for sha %q not written: %w", sha, ErrHistoryNoteBusy)
-	}
-	defer unlock()
-
-	var lastErr error
-	for attempt := 1; attempt <= setHistoryNoteMaxAttempts; attempt++ {
-		// Force-fetch deliberately discards any local note state so the add below re-applies on top of the
-		// latest remote state.
-		if err := g.fetchNotesRef(ctx, PromoterHistoryNotesRef); err != nil {
-			return err
-		}
-
-		// -f overwrites an existing note, which keeps retried reconciles idempotent.
-		localRef := g.localNotesRef(PromoterHistoryNotesRef)
-		_, stderr, err := g.runCmd(ctx, gitPath, "notes", "--ref="+localRef, "add", "-f", "-m", string(payloadJSON), sha)
-		g.forgetLocalRef(localRef)
-		// LoadHistoryNotes may have cached the previous note for this commit. Drop it so a later
-		// GetHistoryNote reads the note just written instead of the pre-write text.
-		delete(g.historyNotes, strings.ToLower(sha))
-		if err != nil {
-			logger.Error(err, "Failed to add history note", "sha", sha, "stderr", stderr)
-			return fmt.Errorf("failed to add history note for sha %q: %w", sha, err)
-		}
-
-		start := time.Now()
-		_, stderr, err = g.runCmd(ctx, gitPath, "push", "origin", localRef+":"+PromoterHistoryNotesRef)
-		metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPushNotes, metrics.GitOperationResultFromError(err), time.Since(start))
-		if err == nil {
-			g.forgetRemoteRef(PromoterHistoryNotesRef)
-			logger.V(4).Info("Pushed history note", "sha", sha, "attempt", attempt)
-			return nil
-		}
-
-		lastErr = fmt.Errorf("failed to push history note for sha %q: %w", sha, err)
-		if !isRetryableHistoryNotePushStderr(stderr) {
-			logger.Error(err, "Failed to push history note", "sha", sha, "stderr", stderr)
-			return lastErr
-		}
-		logger.V(4).Info("History note push rejected, retrying", "sha", sha, "attempt", attempt, "stderr", stderr)
-		if attempt < setHistoryNoteMaxAttempts {
-			delay := wait.Jitter(time.Duration(attempt)*setHistoryNoteRetryBaseDelay, 1.0)
-			select {
-			case <-ctx.Done():
-				return fmt.Errorf("failed to push history note for sha %q: %w", sha, ctx.Err())
-			case <-time.After(delay):
-			}
-		}
-	}
-
-	return fmt.Errorf("failed to push history note after %d attempts: %w", setHistoryNoteMaxAttempts, lastErr)
-}
-
-func isRetryableHistoryNotePushStderr(stderr string) bool {
-	return strings.Contains(stderr, "non-fast-forward") ||
-		strings.Contains(stderr, "fetch first") ||
-		strings.Contains(stderr, "[rejected]") ||
-		strings.Contains(stderr, "cannot lock ref") ||
-		strings.Contains(stderr, "remote rejected")
 }
 
 // CommitIsAncestor reports whether ancestor is an ancestor of descendant.

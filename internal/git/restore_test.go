@@ -272,7 +272,8 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(v1))
 	})
 
-	It("pushes nothing while another identity is writing a history note to the repository", func() {
+	It("pushes nothing when its history note cannot be written in time", func() {
+		DeferCleanup(git.SetHistoryNoteMaxWait(50 * time.Millisecond))
 		v1 := commitFile("version.txt", "v1\n", "version v1")
 		v2 := commitFile("version.txt", "v2\n", "version v2")
 		mustGit(workDir, "branch", "-M", "environment/development")
@@ -280,14 +281,14 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		g := newOps()
 		other := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: tempRepoDir}, "ChangeTransferPolicy/default/other")
-		unlock, ok := other.LockHistoryNotes()
+		release, ok := other.HoldHistoryNoteWriter()
 		Expect(ok).To(BeTrue())
 		_, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
 		Expect(err).To(MatchError(git.ErrHistoryNoteBusy))
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(v2))
 		Expect(mustGit(tempRepoDir, "for-each-ref", git.PromoterHistoryNotesRef)).To(BeEmpty())
 
-		unlock()
+		release()
 		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(restored.ActiveSha))

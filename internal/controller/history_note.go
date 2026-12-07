@@ -28,14 +28,16 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
 )
 
-// historyNoteBusyRequeue is the base delay before a reconcile that found another history note write to the
-// same repository in progress runs again. A write is one fetch, add and push, so the writer ahead of it has
-// normally finished. The delay is jittered up to twice this, so the waiting reconciles do not all return at once.
+// historyNoteBusyRequeue is the base delay before a reconcile whose history note could not be written in time
+// runs again. SetHistoryNote has already waited for the batches ahead of it, so this only spreads out the
+// retries. The delay is jittered up to twice this, so the reconciles that gave up do not all return at once.
 const historyNoteBusyRequeue = time.Second
 
 // requeueWhileHistoryNoteBusy turns a reconcile that stopped on git.ErrHistoryNoteBusy into a short requeue
-// instead of a failure. The reconcile wrote nothing, and trying again shortly is the expected outcome, so it
-// returns no error: the object does not go Ready=False, and the rate limiter's backoff does not start.
+// instead of a failure. SetHistoryNote returns that error when the history-note batches of other objects on the
+// same repository kept its note waiting too long. The reconcile wrote nothing, and trying again is the expected
+// outcome, so it returns no error: the object does not go Ready=False, and the rate limiter's backoff does not
+// start.
 //
 // Defer it after utils.HandleReconciliationResult, so that it runs first and that function sees the
 // rewritten result.
