@@ -212,44 +212,65 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest promoterv1alpha
 		return scms.FindOpenResult{}, fmt.Errorf("failed to get git repository from object: %w", err)
 	}
 
-	options := forgejo.ListPullRequestsOptions{
-		State: forgejo.StateOpen,
-	}
-
-	start := time.Now()
-	prs, resp, err := pr.foregejoClient.ListRepoPullRequests(repo.Spec.Forgejo.Owner, repo.Spec.Forgejo.Name, options)
-	if resp != nil {
-		metrics.RecordSCMCall(ctx, repo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, resp.StatusCode, time.Since(start), nil)
-	}
-	if err != nil {
-		return scms.FindOpenResult{}, fmt.Errorf("failed to list pull requests: %w", err)
-	}
-	if resp != nil {
-		logger.V(4).Info("forgejo response status", "status", resp.Status)
-	}
-
-	for _, prItem := range prs {
-		if prItem.Head.Name != pullRequest.Spec.SourceBranch ||
-			prItem.Base.Name != pullRequest.Spec.TargetBranch {
-			continue
+	// The list endpoint cannot filter by branch, so read every page of open pull requests. Stopping at the first
+	// page would report a pull request on a later page as closed once a repository has more open pull requests than
+	// one page holds (30 by default).
+	owner, name := repo.Spec.Forgejo.Owner, repo.Spec.Forgejo.Name
+	for page := 1; page <= maxPullRequestPages; page++ {
+		start := time.Now()
+		prs, resp, err := pr.foregejoClient.ListRepoPullRequests(owner, name, forgejo.ListPullRequestsOptions{
+			ListOptions: forgejo.ListOptions{Page: page, PageSize: pullRequestPageSize},
+			State:       forgejo.StateOpen,
+		})
+		if resp != nil {
+			metrics.RecordSCMCall(ctx, repo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, resp.StatusCode, time.Since(start), nil)
 		}
-		scmLabels := make([]string, 0, len(prItem.Labels))
-		for _, label := range prItem.Labels {
-			if label != nil {
-				scmLabels = append(scmLabels, label.Name)
+		if err != nil {
+			return scms.FindOpenResult{}, fmt.Errorf("failed to list pull requests: %w", err)
+		}
+		if resp != nil {
+			logger.V(4).Info("forgejo response status", "status", resp.Status, "page", page)
+		}
+
+		for _, prItem := range prs {
+			if prItem.Head.Name != pullRequest.Spec.SourceBranch ||
+				prItem.Base.Name != pullRequest.Spec.TargetBranch {
+				continue
 			}
+			scmLabels := make([]string, 0, len(prItem.Labels))
+			for _, label := range prItem.Labels {
+				if label != nil {
+					scmLabels = append(scmLabels, label.Name)
+				}
+			}
+			return scms.FindOpenResult{
+				Found:          true,
+				ID:             strconv.FormatInt(prItem.Index, 10),
+				CreationTime:   *prItem.Created,
+				SCMLabels:      scmLabels,
+				LabelsReported: true,
+			}, nil
 		}
-		return scms.FindOpenResult{
-			Found:          true,
-			ID:             strconv.FormatInt(prItem.Index, 10),
-			CreationTime:   *prItem.Created,
-			SCMLabels:      scmLabels,
-			LabelsReported: true,
-		}, nil
+
+		// The last page is an empty one, or a short one with no Link to a next page. A server whose largest page is
+		// below pullRequestPageSize sends short pages that do link a next one.
+		hasNext := resp != nil && resp.NextPage > page
+		if len(prs) == 0 || (!hasNext && len(prs) < pullRequestPageSize) {
+			return scms.FindOpenResult{}, nil
+		}
 	}
 
-	return scms.FindOpenResult{}, nil
+	// Reporting "not found" here would mark a pull request that may still be open as merged or closed.
+	return scms.FindOpenResult{}, fmt.Errorf("no matching open pull request in the first %d pages of open pull requests in %s/%s",
+		maxPullRequestPages, owner, name)
 }
+
+// pullRequestPageSize is the page size FindOpen asks for: the largest page Forgejo serves by default (MAX_RESPONSE_ITEMS).
+const pullRequestPageSize = 50
+
+// maxPullRequestPages bounds the pages FindOpen reads, so a server that ignores the page parameter cannot keep it
+// looping.
+const maxPullRequestPages = 100
 
 // Get fetches a pull request by status.id.
 func (pr *PullRequest) Get(ctx context.Context, pullRequest promoterv1alpha1.PullRequest) (scms.GetPullRequestResult, error) {
