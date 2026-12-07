@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -737,6 +738,30 @@ var _ = Describe("provider quirks", func() {
 			g.Expect(info.State).To(Equal("merged"))
 			g.Expect(info.MergeCommitSHA).To(Equal(mergeSHA))
 		}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
+	})
+
+	It("accepts a push bigger than git's post buffer, which git sends chunked", func(ctx SpecContext) {
+		f := newFixture(ctx, scmserver.GitHub)
+		dir := filepath.Join(GinkgoT().TempDir(), "clone")
+		out, err := git(ctx, "", "clone", "--quiet", f.authenticatedCloneURL(ctx), dir)
+		Expect(err).NotTo(HaveOccurred(), out)
+		noise := make([]byte, 64<<10)
+		_, err = rand.Read(noise)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "big.bin"), noise, 0o600)).To(Succeed())
+		out, err = git(ctx, dir, "add", "big.bin")
+		Expect(err).NotTo(HaveOccurred(), out)
+		out, err = git(ctx, dir, "commit", "--quiet", "-m", "big")
+		Expect(err).NotTo(HaveOccurred(), out)
+
+		// A post buffer smaller than the pack makes git send the push with Transfer-Encoding: chunked.
+		out, err = git(ctx, dir, "-c", "http.postBuffer=1024", "push", "--quiet", "origin", "HEAD:refs/heads/big-push")
+		Expect(err).NotTo(HaveOccurred(), out)
+		local, err := git(ctx, dir, "rev-parse", "HEAD")
+		Expect(err).NotTo(HaveOccurred())
+		remote, err := git(ctx, dir, "ls-remote", "origin", "refs/heads/big-push")
+		Expect(err).NotTo(HaveOccurred(), remote)
+		Expect(strings.Fields(remote)).To(HaveExactElements(strings.TrimSpace(local), "refs/heads/big-push"))
 	})
 
 	It("injects provider-native errors with fault rules", func(ctx SpecContext) {

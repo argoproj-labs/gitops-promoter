@@ -334,6 +334,17 @@ func (g *gitCLI) serveSmartHTTP(w http.ResponseWriter, r *http.Request, relDir, 
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/" + filepath.ToSlash(relDir) + rest
 	r2.URL.RawPath = ""
+	if r.ContentLength < 0 {
+		// git sends a request body larger than http.postBuffer (1 MiB by default), such as a big push, chunked, and
+		// net/http/cgi answers a chunked request with 400. Spool the body so git-http-backend gets a CONTENT_LENGTH.
+		body, size, err := spoolBody(r.Body)
+		if err != nil {
+			http.Error(w, "read request body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer func() { _ = body.Close(); _ = os.Remove(body.Name()) }()
+		r2.Body, r2.ContentLength, r2.TransferEncoding = body, size, nil
+	}
 	handler := &cgi.Handler{
 		Path: g.binary,
 		Root: "/",
@@ -346,6 +357,25 @@ func (g *gitCLI) serveSmartHTTP(w http.ResponseWriter, r *http.Request, relDir, 
 		Stderr: io.Discard,
 	}
 	handler.ServeHTTP(w, r2)
+}
+
+// spoolBody copies a request body of unknown length to a temporary file and returns the file, rewound, with its size.
+// The caller closes and removes the file.
+func spoolBody(body io.Reader) (*os.File, int64, error) {
+	f, err := os.CreateTemp("", "scmserver-body-*")
+	if err != nil {
+		return nil, 0, fmt.Errorf("create spool file: %w", err)
+	}
+	size, err := io.Copy(f, body)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return nil, 0, fmt.Errorf("spool request body: %w", err)
+	}
+	return f, size, nil
 }
 
 // gitRequest is a parsed git smart HTTP request path.
