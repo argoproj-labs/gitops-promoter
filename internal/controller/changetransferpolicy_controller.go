@@ -857,7 +857,15 @@ func (r *ChangeTransferPolicyReconciler) setPullRequestState(ctx context.Context
 	// If PR is being deleted and has our finalizer, we need to ensure the CTP status is persisted.
 	// The status will be persisted by the defer in Reconcile, and then on the next reconcile
 	// (triggered by enqueue below) the finalizer will be removed by handlePRFinalizerRemoval.
-	if !pr.Items[0].DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(&pr.Items[0], promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer) {
+	//
+	// Enqueue only once the PR's deletion outcome is recorded: handlePRFinalizerRemoval keeps the finalizer
+	// until then, so an earlier reconcile could only wait and enqueue again. Until the outcome is recorded,
+	// the PullRequest controller's status update that records it wakes this CTP through
+	// pullRequestUpdateEnqueuesChangeTransferPolicyPredicate. With SCMs that do not return the merge commit
+	// SHA from a merge (Gitea, Forgejo), that takes another PullRequest reconcile after the delete.
+	if !pr.Items[0].DeletionTimestamp.IsZero() &&
+		controllerutil.ContainsFinalizer(&pr.Items[0], promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer) &&
+		pullRequestStatusIsFinalized(&pr.Items[0]) {
 		logger.V(4).Info("PR being deleted with CTP finalizer, CTP status will be persisted and finalizer removed on next reconcile")
 		// Enqueue a reconcile to trigger finalizer removal after status is persisted
 		if r.enqueueFunc != nil {
@@ -2174,6 +2182,10 @@ func changeTransferPolicyPredicate() predicate.Predicate {
 //   - Update when metadata.generation changes (spec was patched — title, commit.message, state, etc.)
 //   - Update when the CTP pull-request finalizer is added or removed
 //   - Update when status.state changes (open, merged, closed, or cleared on external close)
+//   - Update when status.mergedTargetSha changes. SCMs that do not return the merge commit SHA from a merge
+//     (Gitea, Forgejo) leave it empty when the PR is marked merged, and the PullRequest controller reads it
+//     from the SCM after deleting the PR. That update leaves status.state unchanged, but it is what makes the
+//     PR's deletion outcome final, which the CTP waits for before releasing its finalizer.
 //   - Update when status.id is first set ("" → non-empty; PR now exists on the SCM)
 //   - Update when the Ready condition's status changes (including appearing or disappearing). The CTP
 //     inherits a not-Ready PR's condition, so without this a CTP whose PR recovers from a transient
@@ -2213,6 +2225,9 @@ func pullRequestUpdateEnqueuesChangeTransferPolicyPredicate() predicate.Predicat
 				return true
 			}
 			if oldPR.Status.State != newPR.Status.State {
+				return true
+			}
+			if oldPR.Status.MergedTargetSha != newPR.Status.MergedTargetSha {
 				return true
 			}
 			if oldPR.Status.ID == "" && newPR.Status.ID != "" {
