@@ -87,6 +87,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -787,6 +788,9 @@ func fetchArgs(refspecs ...string) []string {
 // ten seconds, so a lock this old was left by a git process that was killed while holding it.
 const staleLockAge = time.Minute
 
+// staleLockMu serializes removeStaleLock's removals, so that a lock found stale is only removed once.
+var staleLockMu sync.Mutex
+
 var lockExistsPattern = regexp.MustCompile(`Unable to create '([^']+\.lock)': File exists`)
 
 // removeStaleLock removes the lock file named in a git error when it lies inside the clone at dir
@@ -809,6 +813,27 @@ func removeStaleLock(ctx context.Context, dir, stderr string) bool {
 	}
 	info, err := os.Stat(lock)
 	if err != nil || time.Since(info.ModTime()) < staleLockAge {
+		return false
+	}
+
+	// Several commands can fail on the same stale lock. Once one removes it, its retry can take a new
+	// lock at the same path, which the others must not remove. Removals are serialized, and the lock is
+	// removed only if it is still the file that was found stale: a new lock is a different file. Every
+	// writer to the clone runs in this process, so nothing else removes the stale lock in between.
+	staleLockMu.Lock()
+	defer staleLockMu.Unlock()
+	current, err := os.Stat(lock)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// Another command removed it, so a retry can go ahead.
+		return true
+	case err != nil:
+		return false
+	case !os.SameFile(info, current):
+		// Another command removed it and a new lock took its place. Leave that one to its owner: the retry
+		// waits for it with the clone's lock timeout.
+		return true
+	case time.Since(current.ModTime()) < staleLockAge:
 		return false
 	}
 	if err := os.Remove(lock); err != nil {
@@ -1783,6 +1808,10 @@ type RestoreResult struct {
 //	Promoter-restored-from: T'
 //	# copy T's note from the prefetch above
 //	# when that note is absent, empty, or not valid JSON, build it from T's commit trailers (cached above)
+//	# The note goes through SetHistoryNote's batch. The three commands below are the ones a restore that
+//	# leads its own batch runs, with its own <t>. When another identity leads the batch, they run with that
+//	# identity's token instead, and the restore only points its own notes ref at the pushed notes commit:
+//	#   git update-ref refs/notes/promoter/<t>/promoter.history <pushed notes commit>
 //	git fetch origin +refs/notes/promoter.history:refs/notes/promoter/<t>/promoter.history
 //	git notes --ref=refs/notes/promoter/<t>/promoter.history add -f -m '<json>' <restoreSha>
 //	git push origin refs/notes/promoter/<t>/promoter.history:refs/notes/promoter.history

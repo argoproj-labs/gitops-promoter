@@ -33,6 +33,8 @@ var _ = Describe("RestoreActiveBranch", func() {
 		GinkgoHelper()
 		g := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: tempRepoDir}, "default/restore-"+strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD")))
 		Expect(g.CloneRepo(GinkgoT().Context())).To(Succeed())
+		// ReleaseRefs leaves the shared clone in place, so remove it once the spec is done.
+		DeferCleanup(func() { Expect(g.RemoveClone()).To(Succeed()) })
 		return g
 	}
 

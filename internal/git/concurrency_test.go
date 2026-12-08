@@ -42,10 +42,14 @@ var _ = Describe("Concurrency (gitops-promoter#1495)", func() {
 		}
 		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
 
+		// Comparing paths alone would pass if every identity made a clone and the last one replaced the
+		// registry entry, so count the git init commands as well.
+		initsBefore := git.Stats()["init"].Count
 		errs := runConcurrently(identities, func(i int) error { return envs[i].CloneRepo(ctx) })
 		for i, err := range errs {
 			Expect(err).NotTo(HaveOccurred(), "identity %d clone", i)
 		}
+		Expect(git.Stats()["init"].Count-initsBefore).To(BeEquivalentTo(1), "clones initialized")
 		for i, env := range envs {
 			Expect(env.ClonePath()).To(Equal(envs[0].ClonePath()), "identity %d", i)
 		}
@@ -405,6 +409,9 @@ var _ = Describe("Shared clone isolation", func() {
 	// fails, here because git cannot write a bitmap for a partial clone, leaves gc.log behind, and git then
 	// skips automatic gc until the log expires.
 	It("lets gc repack the shared clone and pack every identity's refs", func() {
+		// Without this the source ignores the blob:none filter and sends every blob, and the clone is not
+		// the partial clone this spec is about.
+		mustGit(s.bareRepo, "config", "uploadpack.allowFilter", "true")
 		a := s.newEnv("ChangeTransferPolicy/default/a")
 		b := s.newEnv("ChangeTransferPolicy/default/b")
 		Expect(a.CloneRepo(ctx)).To(Succeed())
@@ -424,6 +431,8 @@ var _ = Describe("Shared clone isolation", func() {
 		Expect(a.SetHistoryNote(ctx, tips[0], map[string][]string{"k": {"1"}})).To(Succeed())
 		Expect(b.SetHistoryNote(ctx, tips[1], map[string][]string{"k": {"2"}})).To(Succeed())
 		path := a.ClonePath()
+		blob := strings.TrimSpace(mustGit(s.workDir, "rev-parse", s.active+":apps/app-one/config.yaml"))
+		Expect(gitObjectPresent(path, blob)).To(BeFalse(), "the clone holds a branch blob, so it is not blob-less")
 
 		mustGit(path, "gc", "--quiet")
 		Expect(filepath.Join(path, "gc.log")).NotTo(BeAnExistingFile())
@@ -578,25 +587,32 @@ var _ = Describe("History note writes", func() {
 		Expect(a.CloneRepo(ctx)).To(Succeed())
 		Expect(b.CloneRepo(ctx)).To(Succeed())
 		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
-		sha, err := b.GetBranchSha(ctx, s.active, "")
+		// Distinct commits, so b's write cannot hide a note a wrote for the same commit.
+		aSha, err := a.GetBranchSha(ctx, s.active, "")
 		Expect(err).NotTo(HaveOccurred())
+		bSha, err := b.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aSha).NotTo(Equal(bSha))
 
 		release, ok := a.HoldHistoryNoteWriter()
 		Expect(ok).To(BeTrue())
 		cancelled, cancel := context.WithCancel(ctx)
 		aDone := make(chan error, 1)
-		go func() { aDone <- a.SetHistoryNote(cancelled, sha, map[string][]string{"Writer": {"a"}}) }()
+		go func() { aDone <- a.SetHistoryNote(cancelled, aSha, map[string][]string{"Writer": {"a"}}) }()
 		Eventually(a.QueuedHistoryNotes).Should(Equal(1))
 		bDone := make(chan error, 1)
-		go func() { bDone <- b.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"b"}}) }()
+		go func() { bDone <- b.SetHistoryNote(ctx, bSha, map[string][]string{"Writer": {"b"}}) }()
 		Eventually(a.QueuedHistoryNotes).Should(Equal(2))
 
 		cancel()
 		Eventually(aDone).Should(Receive(MatchError(context.Canceled)))
+		Expect(a.QueuedHistoryNotes()).To(Equal(1), "a's note is still queued after a stopped waiting")
 		release()
 		Eventually(bDone).Should(Receive(BeNil()))
-		note := mustGit(s.bareRepo, "notes", "--ref="+git.PromoterHistoryNotesRef, "show", sha)
+		note := mustGit(s.bareRepo, "notes", "--ref="+git.PromoterHistoryNotesRef, "show", bSha)
 		Expect(strings.TrimSpace(note)).To(Equal(`{"Writer":["b"]}`))
+		_, err = runGitCmd(s.bareRepo, "notes", "--ref="+git.PromoterHistoryNotesRef, "show", aSha)
+		Expect(err).To(HaveOccurred(), "a's note was written after a stopped waiting")
 	})
 
 	It("does not make writers of different clones wait for each other", func() {
@@ -823,7 +839,10 @@ func assertHealthy(path string) {
 	GinkgoHelper()
 	var locks []string
 	Expect(filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".lock") {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(p, ".lock") {
 			locks = append(locks, p)
 		}
 		return nil
