@@ -1608,23 +1608,30 @@ var _ = Describe("PullRequest Controller", func() {
 		})
 
 		AfterEach(func() {
-			var pr promoterv1alpha1.PullRequest
-			if err := k8sClient.Get(ctx, typeNamespacedName, &pr); err == nil {
-				if pr.DeletionTimestamp != nil && controllerutil.ContainsFinalizer(&pr, promoterv1alpha1.PullRequestFinalizer) {
+			// Deferred so the dependencies are cleaned up even if the PullRequest wait below fails.
+			defer func() {
+				_ = client.IgnoreNotFound(k8sClient.Delete(ctx, gitRepo))
+				_ = client.IgnoreNotFound(k8sClient.Delete(ctx, scmProvider))
+				_ = client.IgnoreNotFound(k8sClient.Delete(ctx, scmSecret))
+			}()
+
+			// Delete first, then strip the finalizer. If the spec failed before deleting the PullRequest,
+			// the reconciler may be unable to release the finalizer itself once the GitRepository is gone.
+			_ = client.IgnoreNotFound(k8sClient.Delete(ctx, pullRequest))
+			Eventually(func(g Gomega) {
+				var pr promoterv1alpha1.PullRequest
+				err := k8sClient.Get(ctx, typeNamespacedName, &pr)
+				if k8serrors.IsNotFound(err) {
+					return
+				}
+				g.Expect(err).NotTo(HaveOccurred())
+				if controllerutil.ContainsFinalizer(&pr, promoterv1alpha1.PullRequestFinalizer) {
 					base := pr.DeepCopy()
 					controllerutil.RemoveFinalizer(&pr, promoterv1alpha1.PullRequestFinalizer)
-					_ = k8sClient.Patch(ctx, &pr, client.MergeFrom(base))
+					g.Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, &pr, client.MergeFrom(base)))).To(Succeed())
 				}
-				_ = client.IgnoreNotFound(k8sClient.Delete(ctx, &pr))
-				Eventually(func(g Gomega) {
-					err := k8sClient.Get(ctx, typeNamespacedName, &pr)
-					g.Expect(k8serrors.IsNotFound(err)).To(BeTrue())
-				}, constants.EventuallyTimeout).Should(Succeed())
-			}
-
-			_ = client.IgnoreNotFound(k8sClient.Delete(ctx, gitRepo))
-			_ = client.IgnoreNotFound(k8sClient.Delete(ctx, scmProvider))
-			_ = client.IgnoreNotFound(k8sClient.Delete(ctx, scmSecret))
+				g.Expect(k8serrors.IsNotFound(k8sClient.Get(ctx, typeNamespacedName, &pr))).To(BeTrue())
+			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 
 		It("should keep the finalizer and report which dependency is missing", func() {
