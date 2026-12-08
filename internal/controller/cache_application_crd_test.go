@@ -17,16 +17,12 @@ limitations under the License.
 package controller
 
 import (
-	"fmt"
 	"path/filepath"
-	goruntime "runtime"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	promotercache "github.com/argoproj-labs/gitops-promoter/internal/cache"
 )
@@ -50,19 +46,7 @@ var _ = Describe("WithArgoCDApplicationIfInstalled", func() {
 	It("omits Application and still builds a cache when the CRD is absent", func() {
 		// The Argo CD Application CRD ships in test/external_crds, so loading the promoter CRDs
 		// alone reproduces a cluster without Argo CD installed.
-		env := &envtest.Environment{
-			UseExistingCluster: new(false),
-			CRDDirectoryPaths: []string{
-				filepath.Join("..", "..", "config", "crd", "bases"),
-			},
-			ErrorIfCRDPathMissing:    true,
-			ControlPlaneStopTimeout:  1 * time.Minute,
-			AttachControlPlaneOutput: false,
-			BinaryAssetsDirectory: filepath.Join("..", "..", "bin", "k8s",
-				fmt.Sprintf("1.31.0-%s-%s", goruntime.GOOS, goruntime.GOARCH)),
-		}
-		envCfg, err := env.Start()
-		Expect(err).NotTo(HaveOccurred())
+		env, envCfg := startTestEnv(filepath.Join("..", "..", "config", "crd", "bases"))
 		DeferCleanup(func() {
 			Expect(env.Stop()).To(Succeed())
 		})
