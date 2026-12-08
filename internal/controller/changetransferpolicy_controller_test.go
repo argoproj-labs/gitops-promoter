@@ -4605,7 +4605,7 @@ var _ = Describe("handlePRFinalizerRemoval early promotion history note", func()
 		By("Confirming the controller's clone has not fetched the merge yet")
 		// The clone predates the external merge. The tracking ref is either absent or still the
 		// pre-merge tip; it only advances when FetchBranch runs.
-		activeTip, err := runGitCmd(ctx, gitOps.ClonePath(), "rev-parse", "--verify", "--quiet", "origin/"+activeBranch)
+		activeTip, err := runGitCmd(ctx, gitOps.ClonePath(), "rev-parse", "--verify", "--quiet", gitOps.TrackingRef(activeBranch))
 		if err == nil {
 			Expect(strings.TrimSpace(activeTip)).NotTo(Equal(squashSha))
 		}
@@ -4617,7 +4617,7 @@ var _ = Describe("handlePRFinalizerRemoval early promotion history note", func()
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Verifying the active branch was fetched so the merge commit could be read")
-		Expect(mustRunGit(gitOps.ClonePath(), "rev-parse", "origin/"+activeBranch)).To(Equal(squashSha))
+		Expect(mustRunGit(gitOps.ClonePath(), "rev-parse", gitOps.TrackingRef(activeBranch))).To(Equal(squashSha))
 
 		By("Verifying the note is on the remote with the PR's trailers")
 		note, err := fetchPromotionHistoryNote(ctx, workDir, squashSha)
@@ -4781,7 +4781,7 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 		Expect(k8sClient.Delete(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
 		if gitOps != nil {
-			_ = gitOps.RemoveClone()
+			_ = gitOps.ReleaseRefs(ctx)
 		}
 		_ = os.RemoveAll(gitPath)
 	})
@@ -5073,7 +5073,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 
 		AfterEach(func() {
 			if gitOps != nil {
-				_ = gitOps.RemoveClone()
+				_ = gitOps.ReleaseRefs(ctx)
 			}
 			_ = os.RemoveAll(bareDir)
 			_ = os.RemoveAll(workDir)

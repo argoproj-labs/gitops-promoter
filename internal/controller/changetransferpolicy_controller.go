@@ -128,6 +128,9 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	// This function applies the resource status via Server-Side Apply at the end of the reconciliation. Don't write status manually.
 	var previousReady *metav1.Condition
 	defer utils.HandleReconciliationResult(ctx, startTime, &ctp, r.Client, r.Recorder, constants.ChangeTransferPolicyControllerFieldOwner, &result, &err, &previousReady)
+	// Runs before HandleReconciliationResult: a promotion-history note that must wait for another write to the
+	// repository is a short requeue, not a failed reconcile.
+	defer requeueWhileHistoryNoteBusy(ctx, &result, &err)
 
 	err = r.Get(ctx, req.NamespacedName, &ctp, &client.GetOptions{})
 	if err != nil {
@@ -168,7 +171,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, ctp.Namespace+"/"+ctp.Name)
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, changeTransferPolicyGitIdentity(&ctp))
 
 	// TODO: could probably short circuit the clone and use an ls-remote to compare the sha's of the current ctp status,
 	// this would help with slamming the git provider with clone requests on controller restarts.
@@ -466,11 +469,11 @@ func (r *ChangeTransferPolicyReconciler) calculateStatus(ctx context.Context, ct
 	logger := log.FromContext(ctx)
 
 	// TODO: consider parallelizing parts of this function that are network-bound work. This requires the git library
-	// to be made concurrency-safe for a single identity first; today its EnvironmentOperations methods share one
-	// on-disk clone and must be called sequentially (see the internal/git package documentation).
+	// to be made concurrency-safe for a single identity first; today calls for one identity share its refs in the
+	// repository's clone and must be made sequentially (see the internal/git package documentation).
 
 	// GetBranchSha skips the network fetch for a branch when the remote snapshot taken at the start of
-	// the reconcile shows this identity's clone already has the remote tip. In the common steady state
+	// the reconcile shows this identity's tracking ref already has the remote tip. In the common steady state
 	// (nothing changed since the last reconcile) this avoids paying for a fetch on either branch. A
 	// branch missing from the remote (for example not created yet) falls back to a real fetch, which
 	// reports the error.
@@ -922,7 +925,10 @@ func (r *ChangeTransferPolicyReconciler) handlePRFinalizerRemoval(ctx context.Co
 	// around. A failure here keeps the finalizer so the next reconcile retries; SetHistoryNote's overwrite
 	// semantics make the retry idempotent.
 	if err := r.ensurePromotionHistoryNote(ctx, ctp, gitOperations, &livePR); err != nil {
-		r.Recorder.Eventf(ctp, nil, "Warning", constants.PromotionHistoryNoteFailedReason, "WritingPromotionHistoryNote", constants.PromotionHistoryNoteFailedMessage, livePR.Name, err)
+		// A note that waited too long behind other writes to the repository is not a failure: Reconcile requeues.
+		if !errors.Is(err, git.ErrHistoryNoteBusy) {
+			r.Recorder.Eventf(ctp, nil, "Warning", constants.PromotionHistoryNoteFailedReason, "WritingPromotionHistoryNote", constants.PromotionHistoryNoteFailedMessage, livePR.Name, err)
+		}
 		return fmt.Errorf("failed to write promotion history note for PullRequest %q: %w", livePR.Name, err)
 	}
 

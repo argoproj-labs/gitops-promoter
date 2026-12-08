@@ -178,15 +178,15 @@ var _ = Describe("GetBranchSha", func() {
 
 		Expect(gitObjectPresent(clonePath, devSha)).To(BeFalse())
 		Expect(gitObjectPresent(clonePath, otherSha)).To(BeFalse())
-		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/env/other")
+		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", ops.TrackingRef("env/other"))
 		Expect(err).To(HaveOccurred())
 
 		Expect(ops.FetchBranch(GinkgoT().Context(), "env/dev")).To(Succeed())
 
 		Expect(gitObjectPresent(clonePath, devSha)).To(BeTrue())
-		Expect(strings.TrimSpace(mustGit(clonePath, "rev-parse", "refs/remotes/origin/env/dev"))).To(Equal(devSha))
+		Expect(strings.TrimSpace(mustGit(clonePath, "rev-parse", ops.TrackingRef("env/dev")))).To(Equal(devSha))
 		Expect(gitObjectPresent(clonePath, otherSha)).To(BeFalse())
-		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/env/other")
+		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", ops.TrackingRef("env/other"))
 		Expect(err).To(HaveOccurred())
 	})
 
@@ -432,9 +432,25 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		Expect(err).To(MatchError(ContainSubstring("couldn't find remote ref")))
 	})
 
+	It("counts git subprocesses per subcommand, with failures", func() {
+		ctx := GinkgoT().Context()
+		before := git.Stats()
+
+		_, err := g.GetBranchSha(ctx, branch, "")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = g.GetBranchSha(ctx, "does-not-exist", "")
+		Expect(err).To(HaveOccurred())
+
+		after := git.Stats()
+		Expect(after["fetch"].Count - before["fetch"].Count).To(BeEquivalentTo(2))
+		Expect(after["fetch"].Failures - before["fetch"].Failures).To(BeEquivalentTo(1))
+		Expect(after["fetch"].Wall).To(BeNumerically(">", before["fetch"].Wall))
+		Expect(after["rev-parse"].Count).To(BeNumerically(">", before["rev-parse"].Count))
+	})
+
 	// git resolves origin/<branch> to a tag named origin/<branch> before the remote-tracking ref, and anyone
-	// who can push a tag can create one. A branch is read by its full remote-tracking name, and fetches bring
-	// no tags.
+	// who can push a tag can create one. A branch is read by the full name of its tracking ref (TrackingRef),
+	// and fetches bring no tags.
 	It("reads the branch tip, not a tag named origin/<branch>", func() {
 		ctx := GinkgoT().Context()
 		first := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
@@ -449,7 +465,7 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		sha, err := g.GetBranchSha(ctx, branch, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sha).To(Equal(second))
-		history, err := g.GetRevListFirstParent(ctx, git.TrackingRef(branch), 10)
+		history, err := g.GetRevListFirstParent(ctx, g.TrackingRef(branch), 10)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(history).To(Equal([]string{second, first}))
 	})
@@ -1474,7 +1490,7 @@ var _ = Describe("FindMatchingHydratorNote", func() {
 		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed-next", "active")).To(Succeed())
 
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
-		mergeSha, err := runGitCmd(clonePath, "rev-parse", "origin/proposed-next")
+		mergeSha, err := runGitCmd(clonePath, "rev-parse", g.TrackingRef("proposed-next"))
 		Expect(err).NotTo(HaveOccurred())
 		mergeSha = strings.TrimSpace(mergeSha)
 
@@ -1518,7 +1534,7 @@ var _ = Describe("FindMatchingHydratorNote", func() {
 		clonePath := g.ClonePath()
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		tipSha, err := runGitCmd(clonePath, "rev-parse", "origin/proposed-next")
+		tipSha, err := runGitCmd(clonePath, "rev-parse", g.TrackingRef("proposed-next"))
 		Expect(err).NotTo(HaveOccurred())
 		tipSha = strings.TrimSpace(tipSha)
 
