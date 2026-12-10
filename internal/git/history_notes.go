@@ -285,7 +285,7 @@ func (g *EnvironmentOperations) pushHistoryNotes(ctx context.Context, batch []*q
 	for attempt := 1; attempt <= setHistoryNoteMaxAttempts; attempt++ {
 		// Force-fetch deliberately discards any local note state so the adds below re-apply on top of the
 		// latest remote state.
-		if err := g.fetchNotesRef(ctx, PromoterHistoryNotesRef); err != nil {
+		if _, err := g.fetchNotesRef(ctx, PromoterHistoryNotesRef); err != nil {
 			return "", err
 		}
 

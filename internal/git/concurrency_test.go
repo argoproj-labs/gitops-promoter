@@ -768,6 +768,35 @@ var _ = Describe("History note writes", func() {
 		Expect(err).To(HaveOccurred(), "a's note was written after a stopped waiting")
 	})
 
+	It("indexes the notes tip its fetch wrote when the remote moved after the probe", func() {
+		s.addProposedBranch("proposed-0")
+		writer := s.newEnv("ChangeTransferPolicy/default/writer")
+		reader := s.newEnv("ChangeTransferPolicy/default/reader")
+		for _, env := range []*git.EnvironmentOperations{writer, reader} {
+			Expect(env.CloneRepo(ctx)).To(Succeed())
+		}
+		DeferCleanup(func() { Expect(writer.RemoveClone()).To(Succeed()) })
+		sha, err := writer.GetBranchSha(ctx, "proposed-0", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(writer.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"v1"}})).To(Succeed())
+
+		// The reader probes the remote at the first notes commit, which then moves on before it fetches.
+		Expect(reader.SnapshotRemoteRefs(ctx, "proposed-0")).To(Succeed())
+		probed := strings.TrimSpace(mustGit(s.bareRepo, "rev-parse", git.PromoterHistoryNotesRef))
+		Expect(writer.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"v2"}})).To(Succeed())
+		current := strings.TrimSpace(mustGit(s.bareRepo, "rev-parse", git.PromoterHistoryNotesRef))
+		Expect(current).NotTo(Equal(probed))
+		// No ref is indexed at the probed tip any more (the writer's moved on), so the reader fetches.
+		Expect(reader.FetchNotes(ctx)).To(Succeed())
+		readerRef := reader.LocalNotesRef(git.PromoterHistoryNotesRef)
+		Expect(strings.TrimSpace(mustGit(reader.ClonePath(), "rev-parse", readerRef))).To(Equal(current))
+		indexed, ok := git.KnownTipRef(reader.ClonePath(), current)
+		Expect(ok).To(BeTrue(), "the tip the fetch wrote is not indexed")
+		Expect(indexed).To(Equal(readerRef))
+		_, ok = git.KnownTipRef(reader.ClonePath(), probed)
+		Expect(ok).To(BeFalse(), "the probed tip is indexed under a ref that is not there")
+	})
+
 	It("reports busy, not its own failure, to the other writers of a batch whose writer stopped", func() {
 		a := s.newEnv("ChangeTransferPolicy/default/a")
 		Expect(a.CloneRepo(ctx)).To(Succeed())

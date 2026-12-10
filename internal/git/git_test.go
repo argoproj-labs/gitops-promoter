@@ -447,7 +447,7 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		Expect(after["fetch"].Count - before["fetch"].Count).To(BeEquivalentTo(2))
 		Expect(after["fetch"].Failures - before["fetch"].Failures).To(BeEquivalentTo(1))
 		Expect(after["fetch"].Wall).To(BeNumerically(">", before["fetch"].Wall))
-		Expect(after["rev-parse"].Count).To(BeNumerically(">", before["rev-parse"].Count))
+		Expect(after["rev-parse"].Count).To(Equal(before["rev-parse"].Count), "the fetch reports the tip, so reading it needs no rev-parse")
 
 		// The same subprocesses are exported to the controller's metrics registry.
 		Expect(testutil.GatherAndCount(ctrlmetrics.Registry, "git_subprocesses_total")).To(BeNumerically(">", 0))
@@ -1630,4 +1630,21 @@ var _ = Describe("git HTTP header auth", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(headers).To(Receive(BeEmpty()))
 	})
+})
+
+var _ = Describe("fetchedSha", func() {
+	const ref = "refs/promoter/0123/heads/main"
+	const oldSha = "8a96e3efa057e2f972c23f538007ba95a671fd7f"
+	const newSha = "1470cc51a7d061cb697cb9125ee10a2a37b4d832"
+	DescribeTable("reads the new commit of the requested ref from fetch --porcelain output",
+		func(stdout, want string) {
+			Expect(git.FetchedSha(stdout, ref)).To(Equal(want))
+		},
+		Entry("a new ref", "* 0000000000000000000000000000000000000000 "+newSha+" "+ref+"\n", newSha),
+		Entry("a fast-forward, whose flag is a space", "  "+oldSha+" "+newSha+" "+ref+"\n", newSha),
+		Entry("a forced update", "+ "+oldSha+" "+newSha+" "+ref+"\n", newSha),
+		Entry("an up-to-date ref", "= "+newSha+" "+newSha+" "+ref+"\n", newSha),
+		Entry("another ref only", "* 0000000000000000000000000000000000000000 "+newSha+" refs/promoter/other\n", ""),
+		Entry("no output", "", ""),
+	)
 })

@@ -610,18 +610,20 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 		}
 	}
 
-	if err := g.FetchBranch(ctx, branch); err != nil {
+	sha, err := g.fetchBranch(ctx, branch)
+	if err != nil {
 		return "", err
 	}
-
-	// Get the SHA of the remote branch
-	stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", "--verify", g.TrackingRef(branch))
-	if err != nil {
-		logger.Error(err, "could not get branch sha", "gitError", stderr)
-		return "", fmt.Errorf("failed to get SHA for branch %q: %w", branch, err)
+	if sha == "" {
+		// The fetch reports the tip it wrote; this only runs if it did not.
+		stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", "--verify", g.TrackingRef(branch))
+		if err != nil {
+			logger.Error(err, "could not get branch sha", "gitError", stderr)
+			return "", fmt.Errorf("failed to get SHA for branch %q: %w", branch, err)
+		}
+		sha = strings.TrimSpace(stdout)
 	}
-
-	sha := strings.TrimSpace(stdout)
+	g.localRefs[g.TrackingRef(branch)] = sha
 	rememberTip(gitPath, g.TrackingRef(branch), sha)
 	logger.V(4).Info("Got branch sha", "branch", branch, "sha", sha)
 	return sha, nil
@@ -657,26 +659,33 @@ func (g *EnvironmentOperations) reuseBranchTip(ctx context.Context, branch, remo
 //
 // Read-only: updates this identity's tracking ref only; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) FetchBranch(ctx context.Context, branch string) error {
+	_, err := g.fetchBranch(ctx, branch)
+	return err
+}
+
+// fetchBranch is FetchBranch, and also returns the commit the fetch reported for the tracking ref, or "" if it
+// reported none.
+func (g *EnvironmentOperations) fetchBranch(ctx context.Context, branch string) (string, error) {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 	if gitPath == "" {
-		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
+		return "", fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
 
 	start := time.Now()
 	// The destination is explicit because the clone has no remote.origin.fetch wildcard, and it is
 	// this identity's own ref so other identities' copies of the branch do not move.
 	refspec := "+" + branchRef(branch) + ":" + g.TrackingRef(branch)
-	_, stderr, err := g.runCmd(ctx, gitPath, fetchArgs(refspec)...)
+	stdout, stderr, err := g.runCmd(ctx, gitPath, fetchArgs(refspec)...)
 	g.forgetLocalRef(g.TrackingRef(branch))
 	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationFetch, metrics.GitOperationResultFromError(err), time.Since(start))
 	if err != nil {
 		logger.Error(err, "could not fetch branch", "gitError", stderr)
-		return fmt.Errorf("failed to fetch branch %q: %w", branch, err)
+		return "", fmt.Errorf("failed to fetch branch %q: %w", branch, err)
 	}
 	logger.V(4).Info("Fetched branch", "branch", branch)
 
-	return nil
+	return fetchedSha(stdout, g.TrackingRef(branch)), nil
 }
 
 // GetShaMetadataFromFile retrieves commit metadata from the hydrator.metadata file for a given SHA.
@@ -817,8 +826,25 @@ func (g *EnvironmentOperations) runCmdWithStdin(ctx context.Context, directory, 
 // fetchArgs returns the arguments of a fetch from origin for the given refspecs. Fetches into the
 // shared clone fetch no tags and do not write FETCH_HEAD: both are repository-wide, so concurrent
 // fetches by different identities would race on them, and nothing reads them.
+//
+// --porcelain --verbose makes git report every destination ref on stdout, up to date or not, with the
+// commit it now points at (see fetchedSha), so the caller learns the fetched tip without another git
+// command. --porcelain needs git 2.41.
 func fetchArgs(refspecs ...string) []string {
-	return append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "origin"}, refspecs...)
+	return append([]string{"fetch", "--porcelain", "--verbose", "--no-tags", "--no-write-fetch-head", "origin"}, refspecs...)
+}
+
+// fetchedSha returns the commit that the stdout of a fetch run with fetchArgs reports for localRef, or ""
+// when it reports none. Each line is "<flag> <old> <new> <ref>", where the flag is a space for a
+// fast-forward.
+func fetchedSha(stdout, localRef string) string {
+	for line := range strings.Lines(stdout) {
+		fields := strings.Fields(line)
+		if n := len(fields); n >= 3 && fields[n-1] == localRef {
+			return fields[n-2]
+		}
+	}
+	return ""
 }
 
 // retryAfterFailure reports whether a git command that failed with stderr in the clone at directory should run
@@ -1351,7 +1377,7 @@ func (g *EnvironmentOperations) FetchNotes(ctx context.Context) error {
 			// Fall back to fetching every ref; fetchNotesRef reports the underlying failure.
 			logger.V(4).Info("ls-remote probe for notes refs failed, fetching unconditionally", "error", err)
 			for _, ref := range notesRefs {
-				if err := g.fetchNotesRef(ctx, ref); err != nil {
+				if _, err := g.fetchNotesRef(ctx, ref); err != nil {
 					return err
 				}
 			}
@@ -1419,12 +1445,13 @@ func (g *EnvironmentOperations) adoptOrFetchNotesRef(ctx context.Context, ref, r
 		logger.V(4).Info("Remote notes already in the shared clone, moved the local notes ref without fetching", "ref", ref)
 		return nil
 	}
-	if err := g.fetchNotesRef(ctx, ref); err != nil {
+	fetched, err := g.fetchNotesRef(ctx, ref)
+	if err != nil {
 		return err
 	}
-	// The fetch moves localRef to the remote's current tip, which can be newer than remoteSha; adoptLocalTip
-	// verifies the entry before using it.
-	rememberTip(gitPath, localRef, remoteSha)
+	// The fetch moves localRef to the remote's current tip, which can be newer than remoteSha, so index the tip
+	// it reports. It reports none when the remote ref was deleted meanwhile, and then there is nothing to index.
+	rememberTip(gitPath, localRef, fetched)
 	return nil
 }
 
@@ -1462,36 +1489,37 @@ func (g *EnvironmentOperations) adoptLocalTip(ctx context.Context, ref, sha stri
 }
 
 // fetchNotesRef fetches a single remote notes ref into this identity's copy of it, tolerating a
-// missing remote ref.
+// missing remote ref. It returns the notes commit the fetch reported for that copy, or "" when there is none
+// (the remote ref is missing) or the fetch did not report one.
 //
 // Read-only: updates the identity's notes ref only; never mutates the clone's index/worktree/HEAD.
-func (g *EnvironmentOperations) fetchNotesRef(ctx context.Context, ref string) error {
+func (g *EnvironmentOperations) fetchNotesRef(ctx context.Context, ref string) (string, error) {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 	if gitPath == "" {
-		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
+		return "", fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
 
 	// Fetch the notes ref from origin. We use + to force update in case of divergence.
 	start := time.Now()
 	localRef := g.localNotesRef(ref)
-	_, stderr, err := g.runCmd(ctx, gitPath, fetchArgs("+"+ref+":"+localRef)...)
+	stdout, stderr, err := g.runCmd(ctx, gitPath, fetchArgs("+"+ref+":"+localRef)...)
 	g.forgetLocalRef(localRef)
 	if err != nil {
 		// Notes ref might not exist yet, which is fine
 		if strings.Contains(stderr, "couldn't find remote ref") {
 			metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationFetchNotes, metrics.GitOperationResultSuccess, time.Since(start))
 			logger.V(4).Info("Git notes ref does not exist on remote", "ref", ref)
-			return g.deleteLocalNotesRef(ctx, ref)
+			return "", g.deleteLocalNotesRef(ctx, ref)
 		}
 		metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationFetchNotes, metrics.GitOperationResultFailure, time.Since(start))
 		logger.Error(err, "Failed to fetch git notes", "stderr", stderr)
-		return fmt.Errorf("failed to fetch git notes for ref %q: %w", ref, err)
+		return "", fmt.Errorf("failed to fetch git notes for ref %q: %w", ref, err)
 	}
 	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationFetchNotes, metrics.GitOperationResultSuccess, time.Since(start))
 
 	logger.V(4).Info("Fetched git notes", "ref", ref)
-	return nil
+	return fetchedSha(stdout, localRef), nil
 }
 
 // deleteLocalNotesRef drops this identity's copy of a notes ref that does not exist on the remote. A

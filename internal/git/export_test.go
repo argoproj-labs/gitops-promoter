@@ -23,6 +23,7 @@ var (
 	RemoveStaleLock      = removeStaleLock
 	ObjectDirVanished    = objectDirVanished
 	KnownTipRef          = knownTipRef
+	FetchedSha           = fetchedSha
 )
 
 // WriteHistoryNoteBatch runs one history-note batch under ctx, with an empty note for each sha, as the writer of
