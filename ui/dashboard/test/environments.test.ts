@@ -22,6 +22,7 @@ const ctps = [
       active: { dry: { sha: 'prod-active' }, hydrated: { sha: 'prod-hydrated' } },
       proposed: { dry: { sha: 'prod-proposed' }, hydrated: {} },
       pullRequest: { id: '42' },
+      restore: { blockedDryShas: ['prod-proposed'], held: true },
     },
   },
   {
@@ -46,7 +47,7 @@ const restoreActiveCommits = [
   {
     metadata: { name: 'revert-prod' },
     spec: { promotionStrategyRef: { name: 'my-strategy' }, branch: 'environment/prod' },
-    status: { activeSha: 'prod-hydrated', blockedDrySha: 'prod-proposed' },
+    status: { activeSha: 'prod-hydrated' },
   },
   {
     metadata: { name: 'revert-going-away', deletionTimestamp: '2026-09-25T00:00:00Z' },
@@ -62,11 +63,9 @@ describe('environmentsFromBundle', () => {
     expect(envs[0].active.dry?.sha).toBe('dev-active');
     expect(envs[1].active.dry?.sha).toBe('prod-active');
     expect(envs[1].pullRequest?.id).toBe('42');
-    expect(envs[1].restoreActiveCommit).toEqual({
-      name: 'revert-prod',
-      activeSha: 'prod-hydrated',
-      blockedDrySha: 'prod-proposed',
-    });
+    expect(envs[1].restoreActiveCommit).toEqual({ name: 'revert-prod' });
+    expect(envs[1].restore).toEqual({ blockedDryShas: ['prod-proposed'], held: true });
+    expect(envs[0].restore).toBeUndefined();
     expect(envs[0].restoreActiveCommit).toBeUndefined();
     expect(proposedIsBlocked(envs[1])).toBe(true);
     expect(envs[1].changeTransferPolicyName).toBe('strategy-environment-prod-abcd');
@@ -83,77 +82,33 @@ describe('environmentsFromBundle', () => {
     expect(envs[1].history).toBeUndefined();
   });
 
-  it('uses the RestoreActiveCommit whose restore is still the active tip', () => {
+  it('names the RestoreActiveCommit whose restore is still the active tip', () => {
     const envs = environmentsFromBundle(spec, ctps, histories, [
       {
         metadata: { name: 'revert-a' },
         spec: { branch: 'environment/prod' },
-        status: { activeSha: 'r1', blockedDrySha: 'd3' },
+        status: { activeSha: 'r1' },
       },
       {
         metadata: { name: 'revert-b' },
         spec: { branch: 'environment/prod' },
-        status: { activeSha: 'prod-hydrated', blockedDrySha: 'd2' },
+        status: { activeSha: 'prod-hydrated' },
       },
     ] as unknown as RestoreActiveCommit[]);
 
-    expect(envs[1].restoreActiveCommit).toEqual({
-      name: 'revert-b',
-      activeSha: 'prod-hydrated',
-      blockedDrySha: 'd2',
-    });
-    expect(proposedIsBlocked({ ...envs[1], proposed: { dry: { sha: 'd2' }, hydrated: {} } })).toBe(
-      true,
-    );
-    expect(proposedIsBlocked({ ...envs[1], proposed: { dry: { sha: 'd3' }, hydrated: {} } })).toBe(
-      false,
-    );
+    expect(envs[1].restoreActiveCommit).toEqual({ name: 'revert-b' });
   });
 
-  it('keeps the hold and falls back to history when no RestoreActiveCommit matches the tip', () => {
-    const envs = environmentsFromBundle(
-      spec,
-      ctps,
-      [
-        {
-          spec: { activeBranch: 'environment/prod' },
-          status: {
-            history: [
-              {
-                restoredFrom: 'h1',
-                active: { dry: { sha: 'd-target' }, hydrated: { sha: 'prod-hydrated' } },
-              },
-              {
-                active: { dry: { sha: 'd2' }, hydrated: { sha: 'r1' } },
-              },
-            ],
-          },
-        },
-      ] as unknown as ChangeTransferPolicyHistory[],
-      [
-        {
-          metadata: { name: 'revert-a' },
-          spec: { branch: 'environment/prod' },
-          status: { activeSha: 'r1', blockedDrySha: 'd3' },
-        },
-        {
-          metadata: { name: 'revert-pending' },
-          spec: { branch: 'environment/prod' },
-          status: {},
-        },
-      ] as unknown as RestoreActiveCommit[],
-    );
+  it('keeps naming a RestoreActiveCommit while its restore is still pending', () => {
+    const envs = environmentsFromBundle(spec, ctps, histories, [
+      {
+        metadata: { name: 'revert-pending' },
+        spec: { branch: 'environment/prod' },
+        status: {},
+      },
+    ] as unknown as RestoreActiveCommit[]);
 
-    expect(envs[1].restoreActiveCommit).toEqual({
-      name: 'revert-a',
-      activeSha: 'r1',
-    });
-    expect(proposedIsBlocked({ ...envs[1], proposed: { dry: { sha: 'd2' }, hydrated: {} } })).toBe(
-      true,
-    );
-    expect(proposedIsBlocked({ ...envs[1], proposed: { dry: { sha: 'd3' }, hydrated: {} } })).toBe(
-      false,
-    );
+    expect(envs[1].restoreActiveCommit).toEqual({ name: 'revert-pending' });
   });
 
   it('renders empty branch states when an environment has no CTP yet', () => {
@@ -166,67 +121,36 @@ describe('environmentsFromBundle', () => {
 });
 
 describe('proposedIsBlocked', () => {
-  it('matches RestoreActiveCommit.status.blockedDrySha while the CR exists', () => {
-    const env = {
-      active: { dry: { sha: 'abc' }, hydrated: { sha: 'h1' } },
-      proposed: { dry: { sha: 'def' }, hydrated: {} },
-      restoreActiveCommit: { name: 'revert-prod', activeSha: 'h1', blockedDrySha: 'def' },
-    };
-    expect(proposedIsBlocked(env as never)).toBe(true);
-  });
-
-  it('ignores blockedDrySha when activeSha is not the live tip and uses history', () => {
-    const env = {
-      active: { dry: { sha: 'abc' }, hydrated: { sha: 'r2' } },
-      proposed: { dry: { sha: 'd3' }, hydrated: {} },
-      restoreActiveCommit: { name: 'revert-a', activeSha: 'r1', blockedDrySha: 'd3' },
-      history: [
-        {
-          restoredFrom: 'h1',
-          active: { dry: { sha: 'd-target' }, hydrated: { sha: 'r2' } },
-        },
-        {
-          active: { dry: { sha: 'd2' }, hydrated: { sha: 'r1' } },
-        },
-      ],
-    };
-    expect(proposedIsBlocked(env as never)).toBe(false);
-    expect(
-      proposedIsBlocked({ ...env, proposed: { dry: { sha: 'd2' }, hydrated: {} } } as never),
-    ).toBe(true);
-  });
-
-  it('recovers the blocked dry SHA from history after the RestoreActiveCommit is deleted', () => {
-    const env = {
+  const env = (proposed: string, restore?: object) =>
+    ({
       active: { dry: { sha: 'abc' }, hydrated: { sha: 'restore-h' } },
-      proposed: { dry: { sha: 'def' }, hydrated: {} },
-      history: [
-        {
-          restoredFrom: 'abc-h',
-          active: { dry: { sha: 'abc' }, hydrated: { sha: 'restore-h' } },
-        },
-        {
-          active: { dry: { sha: 'def' }, hydrated: { sha: 'old-h' } },
-        },
-      ],
-    };
-    expect(proposedIsBlocked(env as never)).toBe(true);
+      proposed: { dry: { sha: proposed }, hydrated: {} },
+      restore,
+    }) as never;
+
+  it('is true for a dry SHA in status.restore.blockedDryShas while the rollback is held', () => {
+    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], held: true }))).toBe(true);
   });
 
-  it('does not treat a newer proposed dry SHA as blocked after the CR is gone', () => {
-    const env = {
-      active: { dry: { sha: 'abc' }, hydrated: { sha: 'restore-h' } },
-      proposed: { dry: { sha: 'ghi' }, hydrated: {} },
-      history: [
-        {
-          restoredFrom: 'abc-h',
-          active: { dry: { sha: 'abc' }, hydrated: { sha: 'restore-h' } },
-        },
-        {
-          active: { dry: { sha: 'def' }, hydrated: { sha: 'old-h' } },
-        },
-      ],
-    };
-    expect(proposedIsBlocked(env as never)).toBe(false);
+  it('stays true after the rollback is released and its RestoreActiveCommit is gone', () => {
+    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], held: false }))).toBe(true);
+  });
+
+  it('covers every version rolled back over when the environment was rolled back twice', () => {
+    const restore = { blockedDryShas: ['b', 'c'], held: true };
+    expect(proposedIsBlocked(env('b', restore))).toBe(true);
+    expect(proposedIsBlocked(env('c', restore))).toBe(true);
+  });
+
+  it('is false for a newer proposed dry SHA', () => {
+    expect(proposedIsBlocked(env('ghi', { blockedDryShas: ['def'], held: true }))).toBe(false);
+  });
+
+  it('is false when the active tip is not a rollback', () => {
+    expect(proposedIsBlocked(env('def'))).toBe(false);
+  });
+
+  it('is false while a restore is pending and nothing has been moved off yet', () => {
+    expect(proposedIsBlocked(env('def', { held: true }))).toBe(false);
   });
 });

@@ -32,18 +32,17 @@ export type Environment = components['schemas']['EnvironmentStatus'] & {
   instanceId?: string;
   /** RestoreActiveCommit blocking this environment, from the bundle. */
   restoreActiveCommit?: EnvironmentRestoreActiveCommit;
+  /**
+   * The ChangeTransferPolicy's `status.restore`: set while the active tip rolls the environment
+   * back, or while a RestoreActiveCommit restore is pending. It is what the controller enforces, so
+   * the UI reads which dry SHAs are blocked from here rather than working it out from history.
+   */
+  restore?: components['schemas']['ChangeTransferPolicyRestoreStatus'];
 };
 
 /** The parts of a RestoreActiveCommit the UI needs to explain why a promotion is held. */
 export interface EnvironmentRestoreActiveCommit {
   name: string;
-  /**
-   * Hydrated SHA of the restore commit this RestoreActiveCommit wrote (`status.activeSha`).
-   * `blockedDrySha` applies only while this is still the environment's active hydrated SHA.
-   */
-  activeSha?: string;
-  /** Dry SHA the RestoreActiveCommit moved off the active branch. */
-  blockedDrySha?: string;
 }
 
 export type History = components['schemas']['History'];

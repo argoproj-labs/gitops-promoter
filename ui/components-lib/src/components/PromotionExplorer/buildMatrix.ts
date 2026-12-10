@@ -476,8 +476,8 @@ export function buildMatrix(
       const statuses = env.proposed.commitStatuses ?? [];
       const health = healthFromStatuses(statuses);
       const blockName = env.restoreActiveCommit?.name;
-      // Durable across RestoreActiveCommit deletion: blockedDrySha from the CR, or from history
-      // when the active tip is still the restore that moved this dry SHA off.
+      // Durable across RestoreActiveCommit deletion: status.restore lists the dry SHAs blocked
+      // while the rollback that moved them off is the active tip.
       const blocked = proposedIsBlocked(env);
       const pullRequest = blockedEnvPullRequest(env);
       const row = getRow(rowsById, env.proposed.dry, '', scm, pullRequest);

@@ -24,6 +24,7 @@ import (
 	"maps"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -223,6 +224,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to evaluate revert gate: %w", err)
 	}
+	ctp.Status.Restore = gate.restoreStatus()
 
 	mergedProposedBranch, err := r.gitMergeStrategyOurs(ctx, gitOperations, &ctp)
 	if err != nil {
@@ -1731,8 +1733,33 @@ type revertGate struct {
 // blocksDrySha reports whether the restore at the active tip keeps drySha from being promoted: it is
 // one of the dry SHAs the restore moved off of. That holds after Promoter-restore-unblocked-at too:
 // the release lifts the auto-merge hold for new dry SHAs, not for the ones the restore rolled back.
-func (g revertGate) blocksDrySha(drySha string) bool {
-	return g.isRestore && slices.Contains(g.blockedDryShas, drySha)
+func (gate revertGate) blocksDrySha(drySha string) bool {
+	return gate.isRestore && slices.Contains(gate.blockedDryShas, drySha)
+}
+
+// drySHAPattern is the CRD validation pattern for status.restore.blockedDryShas items.
+var drySHAPattern = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)
+
+// restoreStatus is the gate as status.restore reports it, or nil when nothing is held or blocked.
+func (gate revertGate) restoreStatus() *promoterv1alpha1.ChangeTransferPolicyRestoreStatus {
+	if gate.pendingRevert != "" {
+		return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{Held: true}
+	}
+	if !gate.isRestore {
+		return nil
+	}
+	// hydrator.metadata on an old commit can hold anything. A value the CRD pattern rejects would fail
+	// the whole status update, so it is left out here; the gate itself still compares against it.
+	var blocked []string
+	for _, sha := range gate.blockedDryShas {
+		if drySHAPattern.MatchString(sha) {
+			blocked = append(blocked, sha)
+		}
+	}
+	return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
+		BlockedDryShas: blocked,
+		Held:           !gate.unblocked,
+	}
 }
 
 // restoreActiveCommitSuperseded reports whether a recorded restore commit is strictly behind the active

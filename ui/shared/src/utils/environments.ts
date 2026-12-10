@@ -19,8 +19,8 @@ export const INSTANCE_ID_LABEL = 'promoter.argoproj.io/instance-id';
  * spec.activeBranch, in the order declared by the PromotionStrategy spec. Promotion history is
  * sourced from the per-environment ChangeTransferPolicyHistory resources, keyed the same way.
  * RestoreActiveCommits are matched to an environment by spec.branch. The bundle is already one
- * PromotionStrategy, so the branch is unique within it. Several RestoreActiveCommits can target
- * that branch; only the one whose restore commit is still the active tip supplies blockedDrySha.
+ * PromotionStrategy, so the branch is unique within it. Which dry SHAs are blocked comes from the
+ * ChangeTransferPolicy's status.restore, not from the RestoreActiveCommits.
  */
 export function environmentsFromBundle(
   spec: PromotionStrategy['spec'],
@@ -62,6 +62,7 @@ export function environmentsFromBundle(
       active,
       proposed: status.proposed ?? { dry: {}, hydrated: {} },
       pullRequest: status.pullRequest,
+      restore: status.restore,
       restoreActiveCommit: restoreForEnvironment(
         restoresByBranch.get(env.branch),
         active.hydrated?.sha,
@@ -73,12 +74,9 @@ export function environmentsFromBundle(
 }
 
 /**
- * The RestoreActiveCommit the UI attributes this environment's block to.
- *
- * blockedDrySha comes only from the object whose status.activeSha is the live active tip. An
- * older RestoreActiveCommit for the same branch still names the dry SHA its own restore moved off,
- * which is not the one the current tip moved off. When none match, the first live object is still
- * returned so the block stays visible, and blockedDryShaFromHistory recovers the dry SHA from history.
+ * The RestoreActiveCommit the UI attributes this environment's block to: the one whose restore
+ * commit is the live active tip, or else the first live object, so the block stays visible while
+ * a restore is still pending.
  */
 function restoreForEnvironment(
   rcs: RestoreActiveCommit[] | undefined,
@@ -93,10 +91,7 @@ function restoreForEnvironment(
   const name = chosen.metadata?.name;
   if (!name) return undefined;
 
-  const projected: EnvironmentRestoreActiveCommit = { name };
-  if (chosen.status?.activeSha) projected.activeSha = chosen.status.activeSha;
-  if (current?.status?.blockedDrySha) projected.blockedDrySha = current.status.blockedDrySha;
-  return projected;
+  return { name };
 }
 
 /**
@@ -110,31 +105,11 @@ export function restoreBlockTooltip(name: string, blocked: boolean): string {
 }
 
 /**
- * Dry SHA the active branch was restored off of, when the tip is still that restore commit.
- * Prefer RestoreActiveCommit.status.blockedDrySha when that object's activeSha is the live tip
- * (or when activeSha was not projected). Otherwise recover the same value from promotion history:
- * the entry immediately older than the live restore.
+ * Whether the environment's current proposed commit is one a rollback moved off the active branch.
+ * The controller does not open a pull request for it while that rollback is the active tip, whether
+ * or not the rollback has been released, and whether or not its RestoreActiveCommit still exists.
  */
-export function blockedDryShaFromHistory(env: Environment): string | undefined {
-  const restore = env.restoreActiveCommit;
-  const activeHydrated = env.active.hydrated?.sha;
-  const tipMatches = !restore?.activeSha || restore.activeSha === activeHydrated;
-  if (restore?.blockedDrySha && tipMatches) return restore.blockedDrySha;
-
-  const history = env.history;
-  if (!history?.length || !activeHydrated) return undefined;
-
-  for (let i = 0; i < history.length; i++) {
-    const entry = history[i];
-    if (!entry.restoredFrom) continue;
-    if (entry.active?.hydrated?.sha !== activeHydrated) continue;
-    return history[i + 1]?.active?.dry?.sha;
-  }
-  return undefined;
-}
-
-/** Whether the environment's current proposed commit is the one a restore moved off the active branch. */
 export function proposedIsBlocked(env: Environment): boolean {
-  const blocked = blockedDryShaFromHistory(env);
-  return !!blocked && blocked === env.proposed.dry?.sha;
+  const proposed = env.proposed.dry?.sha;
+  return !!proposed && !!env.restore?.blockedDryShas?.includes(proposed);
 }
