@@ -447,6 +447,72 @@ var _ = Describe("Shared clone isolation", func() {
 		}
 		assertHealthy(path)
 	})
+
+	It("fetches a tip once when identities read it at the same time", func() {
+		envs := make([]*git.EnvironmentOperations, 8)
+		for i := range envs {
+			envs[i] = s.newEnv(fmt.Sprintf("ChangeTransferPolicy/default/same-%d", i))
+			Expect(envs[i].CloneRepo(ctx)).To(Succeed())
+		}
+		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
+		for _, e := range envs {
+			_, err := e.GetBranchSha(ctx, s.proposed, "")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		second, err := s.advanceProposed(1)
+		Expect(err).NotTo(HaveOccurred())
+		for _, e := range envs {
+			Expect(e.SnapshotRemoteRefs(ctx, s.proposed)).To(Succeed())
+		}
+
+		before := git.Stats()["fetch"].Count
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		got := make([]string, len(envs))
+		errs := make([]error, len(envs))
+		for i, e := range envs {
+			wg.Go(func() {
+				<-start
+				got[i], errs[i] = e.GetBranchSha(ctx, s.proposed, "")
+			})
+		}
+		close(start)
+		wg.Wait()
+		for i := range envs {
+			Expect(errs[i]).NotTo(HaveOccurred())
+			Expect(got[i]).To(Equal(second))
+			Expect(strings.TrimSpace(mustGit(envs[i].ClonePath(), "rev-parse", envs[i].TrackingRef(s.proposed)))).To(Equal(second))
+		}
+		Expect(git.Stats()["fetch"].Count).To(Equal(before+1), "identities reading the same tip fetched it more than once")
+		assertHealthy(envs[0].ClonePath())
+	})
+
+	It("fetches when the ref it would reuse has moved since", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		b := s.newEnv("ChangeTransferPolicy/default/b")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		Expect(b.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		first, err := b.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		second, err := s.advanceProposed(1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(a.SnapshotRemoteRefs(ctx, s.proposed)).To(Succeed())
+		_, err = a.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+
+		By("a's tracking ref moving away from the tip, outside GetBranchSha")
+		mustGit(a.ClonePath(), "update-ref", a.TrackingRef(s.proposed), first)
+
+		Expect(b.SnapshotRemoteRefs(ctx, s.proposed)).To(Succeed())
+		before := git.Stats()["fetch"].Count
+		got, err := b.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(second))
+		Expect(git.Stats()["fetch"].Count).To(Equal(before+1), "b reused a ref that no longer points at the tip")
+		Expect(strings.TrimSpace(mustGit(b.ClonePath(), "rev-parse", b.TrackingRef(s.proposed)))).To(Equal(second))
+		assertHealthy(b.ClonePath())
+	})
 })
 
 var _ = Describe("History note writes", func() {

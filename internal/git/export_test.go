@@ -65,6 +65,7 @@ func (g *EnvironmentOperations) RemoveClone() error {
 		return nil
 	}
 	gitpaths.Delete(g.cloneKey())
+	forgetCloneTips(path)
 	if err := os.RemoveAll(path); err != nil {
 		return fmt.Errorf("failed to remove clone %q: %w", path, err)
 	}

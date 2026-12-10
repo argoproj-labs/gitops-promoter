@@ -13,6 +13,9 @@
 // is already present for the next, and that identity's fetch transfers no pack. Refs are not
 // shared: one identity's fetch never moves another identity's tracking or notes refs, and a note
 // added locally by one identity stays invisible to the others until it is pushed and fetched.
+// When another identity's ref already points at the tip an identity needs, the identity moves its
+// own ref there instead of fetching, and identities that need the same tip at the same moment wait
+// for one fetch of it (see shared_tips.go).
 //
 // Operations that do not need a clone are implemented as package-level functions that accept a
 // GitOperationsProvider and a GitRepository (for example LsRemote); prefer those when no clone is
@@ -548,7 +551,8 @@ func (g *EnvironmentOperations) localRefShas(ctx context.Context, refs ...string
 // identity's own ref keeps the skip decision self-contained: it never relies on a SHA observed by a
 // different identity or recorded by an earlier reconcile. When the tracking ref differs but another
 // ref in the shared clone already points at the remote SHA, the fetch is skipped too and only the
-// tracking ref moves (see adoptLocalTip): another identity has fetched that commit already.
+// tracking ref moves (see adoptLocalTip): another identity has fetched that commit already. While
+// another identity is fetching the same remote SHA, this waits for it and reuses its fetch.
 //
 // lastKnownHydratedSha is the tip the caller observed on a previous reconcile. When the branch is not
 // in the snapshot and lastKnownHydratedSha is empty (no SHA has been observed yet, so a fetch is
@@ -580,21 +584,17 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 	}
 
 	if remoteSha != "" {
-		tracking := g.TrackingRef(branch)
-		local, err := g.localRefShas(ctx, tracking)
+		// Another identity fetching this tip right now is waited for, and its fetch reused below.
+		release, err := awaitTipFetch(ctx, gitPath, branchRef(branch), remoteSha)
 		if err != nil {
 			return "", err
 		}
-		if local[tracking] == remoteSha {
-			logger.V(4).Info("local branch already matches remote, skipping fetch", "branch", branch, "sha", remoteSha)
-			return remoteSha, nil
-		}
-		adopted, err := g.adoptLocalTip(ctx, tracking, remoteSha)
+		defer release()
+		reused, err := g.reuseBranchTip(ctx, branch, remoteSha)
 		if err != nil {
-			logger.V(4).Info("could not reuse the remote tip from the shared clone, fetching", "branch", branch, "error", err)
+			return "", err
 		}
-		if adopted {
-			logger.V(4).Info("remote tip already in the shared clone, moved the tracking ref without fetching", "branch", branch, "sha", remoteSha)
+		if reused {
 			return remoteSha, nil
 		}
 	}
@@ -611,8 +611,34 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 	}
 
 	sha := strings.TrimSpace(stdout)
+	rememberTip(gitPath, g.TrackingRef(branch), sha)
 	logger.V(4).Info("Got branch sha", "branch", branch, "sha", sha)
 	return sha, nil
+}
+
+// reuseBranchTip reports whether the branch's tracking ref is at remoteSha without a fetch: because it is there
+// already, or because another ref in the shared clone is and the tracking ref was moved to it (see adoptLocalTip).
+func (g *EnvironmentOperations) reuseBranchTip(ctx context.Context, branch, remoteSha string) (bool, error) {
+	logger := log.FromContext(ctx)
+	gitPath := g.ClonePath()
+	tracking := g.TrackingRef(branch)
+	local, err := g.localRefShas(ctx, tracking)
+	if err != nil {
+		return false, err
+	}
+	if local[tracking] == remoteSha {
+		rememberTip(gitPath, tracking, remoteSha)
+		logger.V(4).Info("local branch already matches remote, skipping fetch", "branch", branch, "sha", remoteSha)
+		return true, nil
+	}
+	adopted, err := g.adoptLocalTip(ctx, tracking, remoteSha)
+	if err != nil {
+		logger.V(4).Info("could not reuse the remote tip from the shared clone, fetching", "branch", branch, "error", err)
+	}
+	if adopted {
+		logger.V(4).Info("remote tip already in the shared clone, moved the tracking ref without fetching", "branch", branch, "sha", remoteSha)
+	}
+	return adopted, nil
 }
 
 // FetchBranch fetches the given branch from origin so TrackingRef(branch) reflects the latest remote
@@ -1318,26 +1344,53 @@ func (g *EnvironmentOperations) FetchNotes(ctx context.Context) error {
 			continue
 		}
 		if localSha == remoteSha {
+			rememberTip(g.ClonePath(), g.localNotesRef(ref), remoteSha)
 			logger.V(4).Info("Git notes ref unchanged on remote, skipping fetch", "ref", ref)
 			continue
 		}
-		adopted, err := g.adoptLocalTip(ctx, g.localNotesRef(ref), remoteSha)
-		if err != nil {
-			logger.V(4).Info("could not reuse the remote notes from the shared clone, fetching", "ref", ref, "error", err)
-		}
-		if adopted {
-			logger.V(4).Info("Remote notes already in the shared clone, moved the local notes ref without fetching", "ref", ref)
-			continue
-		}
-		if err := g.fetchNotesRef(ctx, ref); err != nil {
+		if err := g.adoptOrFetchNotesRef(ctx, ref, remoteSha); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// adoptLocalTip points this identity's ref at sha without fetching when another ref in the shared clone already
-// points at sha, and reports whether it did. It returns false, with no error, when no other ref points there.
+// adoptOrFetchNotesRef brings this identity's copy of the notes ref to remoteSha: from another ref in the shared
+// clone when one points there (see adoptLocalTip), otherwise with a fetch. While another identity fetches the same
+// tip it waits, then reuses that fetch.
+func (g *EnvironmentOperations) adoptOrFetchNotesRef(ctx context.Context, ref, remoteSha string) error {
+	logger := log.FromContext(ctx)
+	gitPath := g.ClonePath()
+	release, err := awaitTipFetch(ctx, gitPath, ref, remoteSha)
+	if err != nil {
+		return err
+	}
+	defer release()
+	localRef := g.localNotesRef(ref)
+	adopted, err := g.adoptLocalTip(ctx, localRef, remoteSha)
+	if err != nil {
+		logger.V(4).Info("could not reuse the remote notes from the shared clone, fetching", "ref", ref, "error", err)
+	}
+	if adopted {
+		logger.V(4).Info("Remote notes already in the shared clone, moved the local notes ref without fetching", "ref", ref)
+		return nil
+	}
+	if err := g.fetchNotesRef(ctx, ref); err != nil {
+		return err
+	}
+	// The fetch moves localRef to the remote's current tip, which can be newer than remoteSha; adoptLocalTip
+	// verifies the entry before using it.
+	rememberTip(gitPath, localRef, remoteSha)
+	return nil
+}
+
+// adoptLocalTip points this identity's ref at sha without fetching when another ref in the shared clone points at
+// sha, and reports whether it did. It looks sha up in the tip index (see shared_tips.go) and returns false, with no
+// error and no git command, when no ref is indexed there.
+//
+// The indexed ref is checked in the same update-ref transaction that moves ref: the transaction fails, and the
+// entry is dropped, when the indexed ref no longer points at sha. A stale entry therefore makes the caller fetch;
+// it never moves ref to a commit no ref holds.
 //
 // A ref in the clone only ever points at a commit whose history is complete in the clone, as far as the
 // clone's partial-clone filter keeps it: fetch checks connectivity before it moves a ref, and the commits the
@@ -1348,19 +1401,19 @@ func (g *EnvironmentOperations) FetchNotes(ctx context.Context) error {
 // Writes only the given ref; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) adoptLocalTip(ctx context.Context, ref, sha string) (bool, error) {
 	gitPath := g.ClonePath()
-	stdout, stderr, err := g.runCmd(ctx, gitPath, "for-each-ref", "--count=1", "--format=%(refname)", "--points-at="+sha)
-	if err != nil {
-		return false, fmt.Errorf("failed to look for refs at %q: %w (stderr: %s)", sha, err, stderr)
-	}
-	if strings.TrimSpace(stdout) == "" {
+	src, ok := knownTipRef(gitPath, sha)
+	if !ok || src == ref {
 		return false, nil
 	}
-	_, stderr, err = g.runCmd(ctx, gitPath, "update-ref", ref, sha)
+	tx := "start\nverify " + src + " " + sha + "\nupdate " + ref + " " + sha + "\ncommit\n"
+	_, stderr, err := g.runCmdWithStdin(ctx, gitPath, tx, "update-ref", "--stdin")
 	g.forgetLocalRef(ref)
 	if err != nil {
-		return false, fmt.Errorf("failed to point %q at %q: %w (stderr: %s)", ref, sha, err, stderr)
+		forgetTip(gitPath, src, sha)
+		return false, fmt.Errorf("failed to point %q at %q from %q: %w (stderr: %s)", ref, sha, src, err, stderr)
 	}
 	g.localRefs[ref] = sha
+	rememberTip(gitPath, ref, sha)
 	return true, nil
 }
 
