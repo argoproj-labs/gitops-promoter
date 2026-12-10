@@ -1478,8 +1478,10 @@ func pushGitNote(ctx context.Context, gitPath, commitSha, drySha string) error {
 // restoreActiveBranchViaGit writes a restore commit the same way RestoreActiveBranch does, but
 // only with git CLI: a new commit parented on the current active tip whose tree matches restoreTo,
 // Promoter-restored-from in the message and promotion-history note, then note push + branch push.
-// Fires a webhook with the pre-restore tip so CTP reconciles. Returns the restore commit SHA.
-func restoreActiveBranchViaGit(ctx context.Context, gitPath, activeBranch, restoreTo string) string {
+// With marked false it writes what a git revert or a pull request merged outside Promoter leaves
+// behind instead: the same tree, a plain message, and no note. Fires a webhook with the pre-restore
+// tip so CTP reconciles. Returns the restore commit SHA.
+func restoreActiveBranchViaGit(ctx context.Context, gitPath, activeBranch, restoreTo string, marked bool) string {
 	GinkgoHelper()
 
 	_, err := runGitCmd(ctx, gitPath, "fetch", "origin", activeBranch)
@@ -1497,9 +1499,21 @@ func restoreActiveBranchViaGit(ctx context.Context, gitPath, activeBranch, resto
 		short = short[:7]
 	}
 	message := fmt.Sprintf("Restore %s to %s\n\n%s: %s\n", activeBranch, short, constants.TrailerRestoredFrom, restoreTo)
+	if !marked {
+		message = fmt.Sprintf("Revert %s to %s\n", activeBranch, short)
+	}
 	restoreSha, err := runGitCmd(ctx, gitPath, "commit-tree", tree, "-p", activeTip, "-m", message)
 	Expect(err).NotTo(HaveOccurred())
 	restoreSha = strings.TrimSpace(restoreSha)
+	lease := "refs/heads/" + activeBranch + ":" + activeTip
+	refspec := restoreSha + ":refs/heads/" + activeBranch
+
+	if !marked {
+		_, err = runGitCmd(ctx, gitPath, "push", "--force-with-lease="+lease, "origin", refspec)
+		Expect(err).NotTo(HaveOccurred())
+		sendWebhookForPush(ctx, activeTip, activeBranch)
+		return restoreSha
+	}
 
 	notePayload, err := json.Marshal(map[string][]string{
 		constants.TrailerRestoredFrom: {restoreTo},
@@ -1515,8 +1529,6 @@ func restoreActiveBranchViaGit(ctx context.Context, gitPath, activeBranch, resto
 	_, err = runGitCmd(ctx, gitPath, "push", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 	Expect(err).NotTo(HaveOccurred())
 
-	lease := "refs/heads/" + activeBranch + ":" + activeTip
-	refspec := restoreSha + ":refs/heads/" + activeBranch
 	_, err = runGitCmd(ctx, gitPath, "push", "--force-with-lease="+lease, "origin", refspec)
 	Expect(err).NotTo(HaveOccurred())
 

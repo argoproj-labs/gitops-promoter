@@ -34,6 +34,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		GinkgoHelper()
 		g := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: tempRepoDir}, "default/restore-"+strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD")))
 		Expect(g.CloneRepo(GinkgoT().Context())).To(Succeed())
+		DeferCleanup(func() { _ = g.RemoveClone() })
 		return g
 	}
 
@@ -424,21 +425,302 @@ var _ = Describe("RestoreActiveBranch", func() {
 		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
 		Expect(err).NotTo(HaveOccurred())
 
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "", "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restored.ActiveSha, RestoredFrom: v1, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 
 		_, err = g.UnblockRestore(GinkgoT().Context(), restored.ActiveSha, time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
 
-		gate, err = g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "")
+		gate, err = g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "", "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restored.ActiveSha, RestoredFrom: v1, Unblocked: true, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, Unblocked: true, BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 
-		ordinary, err := g.RestoreBlockState(GinkgoT().Context(), v1, "")
+		ordinary, err := g.RestoreBlockState(GinkgoT().Context(), v1, "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ordinary).To(Equal(git.RestoreBlock{}))
+	})
+
+	It("RestoreBlockState treats a git revert of the last promotion as a rollback", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+strings.Repeat("a", 40)+`"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "hydrator.metadata")
+		v1 := commitFile("version.txt", "v1\n", "version v1")
+		badDry := strings.Repeat("b", 40)
+		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+badDry+`"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "hydrator.metadata")
+		commitFile("version.txt", "v2\n", "version v2")
+		mustGit(workDir, "revert", "--no-edit", "HEAD")
+		revertSha := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), revertSha, "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoredFrom: v1, RestoreSha: revertSha, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}))
+	})
+
+	It("RestoreBlockState does not treat a Promoter promotion that moves back to older content as a rollback", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		commitFile("version.txt", "v1\n", "version v1")
+		commitFile("version.txt", "v2\n", "version v2")
+		message := "Promote v1 again\n\n" + constants.TrailerPullRequestID + ": 7\n"
+		Expect(os.WriteFile(filepath.Join(workDir, "version.txt"), []byte("v1\n"), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "version.txt")
+		mustGit(workDir, "commit", "-m", message)
+		promotionSha := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), promotionSha, "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate).To(Equal(git.RestoreBlock{}))
+	})
+
+	It("DetectRollback compares only the activePath subtree", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		Expect(os.MkdirAll(filepath.Join(workDir, "app"), 0o755)).To(Succeed())
+		v1 := commitFile("app/version.txt", "v1\n", "app v1")
+		commitFile("app/version.txt", "v2\n", "app v2")
+		commitFile("other.txt", "unrelated\n", "another app changes")
+		Expect(os.WriteFile(filepath.Join(workDir, "app", "version.txt"), []byte("v1\n"), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "app/version.txt")
+		mustGit(workDir, "commit", "-m", "app back to v1")
+		tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+		rollback, found, err := g.DetectRollback(GinkgoT().Context(), tip, "app")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(BeTrue())
+		Expect(rollback.RestoredFrom).To(Equal(v1))
+
+		// A strategy can spell its path differently from how git names the tree; the hydrator.metadata
+		// lookup cleans it, so the walk must too.
+		for _, spelled := range []string{"./app", "app/", "app//", "/app"} {
+			_, found, err = g.DetectRollback(GinkgoT().Context(), tip, spelled)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(BeTrue(), "activePath %q", spelled)
+		}
+
+		_, found, err = g.DetectRollback(GinkgoT().Context(), tip, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(BeFalse(), "the whole tree never had this content before")
+	})
+
+	// A commit that leaves activePath alone (another app on a shared branch, a README edit) does not
+	// change what the environment runs, so the restore that put that content there is still what
+	// decides the hold, and its release still holds.
+	It("RestoreBlockState reads a restore's markers through later commits that do not change activePath", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		Expect(os.MkdirAll(filepath.Join(workDir, "app"), 0o755)).To(Succeed())
+		v1 := commitFile("app/version.txt", "v1\n", "app v1")
+		badDry := strings.Repeat("b", 40)
+		Expect(os.WriteFile(filepath.Join(workDir, "app", "hydrator.metadata"), []byte(`{"drySha":"`+badDry+`"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "app/hydrator.metadata")
+		commitFile("app/version.txt", "v2\n", "app v2")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		ctx := GinkgoT().Context()
+		restored, err := g.RestoreActiveBranch(ctx, "environment/development", "app", v1)
+		Expect(err).NotTo(HaveOccurred())
+		mustGit(workDir, "pull", "--ff-only", "origin", "environment/development")
+		tip := commitFile("other.txt", "unrelated\n", "another app changes")
+		mustGit(workDir, "push", "origin", "environment/development")
+		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
+
+		held := git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}
+		gate, err := g.RestoreBlockState(ctx, tip, "app", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate).To(Equal(held), "the restore still holds")
+
+		again, err := g.RestoreActiveBranch(ctx, "environment/development", "app", v1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again).To(Equal(git.RestoreResult{ActiveSha: restored.ActiveSha, BlockedDrySha: badDry}), "a repeat call finds the restore under the later commit")
+
+		_, err = g.UnblockRestore(ctx, restored.ActiveSha, time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		released := held
+		released.Unblocked = true
+		gate, err = g.RestoreBlockState(ctx, tip, "app", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate).To(Equal(released), "the release is not lost under the later commit")
+	})
+
+	// The rollback walk stops after 100 commits, so a restore under more neighbours' commits than that
+	// is only found by looking for the last commit that changed activePath.
+	It("RestoreBlockState keeps holding a restore under more than 100 commits that do not change activePath", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		Expect(os.MkdirAll(filepath.Join(workDir, "app"), 0o755)).To(Succeed())
+		v1 := commitFile("app/version.txt", "v1\n", "app v1")
+		badDry := strings.Repeat("b", 40)
+		Expect(os.WriteFile(filepath.Join(workDir, "app", "hydrator.metadata"), []byte(`{"drySha":"`+badDry+`"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "app/hydrator.metadata")
+		commitFile("app/version.txt", "v2\n", "app v2")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		ctx := GinkgoT().Context()
+		restored, err := g.RestoreActiveBranch(ctx, "environment/development", "app", v1)
+		Expect(err).NotTo(HaveOccurred())
+		mustGit(workDir, "pull", "--ff-only", "origin", "environment/development")
+		for i := range 101 {
+			mustGit(workDir, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf("another app %d", i))
+		}
+		tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "origin", "environment/development")
+		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
+
+		gate, err := g.RestoreBlockState(ctx, tip, "app", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}))
+	})
+
+	// A restore that puts back the content activePath already has (here written by hand as an empty
+	// commit on top of a released restore) does not change activePath, so the last commit that did is the
+	// older, released restore. The newer restore is the one in force: its hold is not released.
+	It("RestoreBlockState prefers a newer restore that left activePath unchanged over the released one under it", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		Expect(os.MkdirAll(filepath.Join(workDir, "app"), 0o755)).To(Succeed())
+		v1 := commitFile("app/version.txt", "v1\n", "app v1")
+		badDry := strings.Repeat("b", 40)
+		Expect(os.WriteFile(filepath.Join(workDir, "app", "hydrator.metadata"), []byte(`{"drySha":"`+badDry+`"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "app/hydrator.metadata")
+		commitFile("app/version.txt", "v2\n", "app v2")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		ctx := GinkgoT().Context()
+		restored, err := g.RestoreActiveBranch(ctx, "environment/development", "app", v1)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = g.UnblockRestore(ctx, restored.ActiveSha, time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC))
+		Expect(err).NotTo(HaveOccurred())
+		mustGit(workDir, "pull", "--ff-only", "origin", "environment/development")
+		mustGit(workDir, "commit", "-q", "--allow-empty", "-m", "Restore by hand\n\n"+constants.TrailerRestoredFrom+": "+v1)
+		newer := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		tip := commitFile("other.txt", "unrelated\n", "another app changes")
+		mustGit(workDir, "push", "origin", "environment/development")
+		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+
+		gate, err := g.RestoreBlockState(ctx, tip, "app", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: newer, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}))
+	})
+
+	// A → B → R1(A) → C → R2(A): R2 is adopted as a restore of R1, the newest earlier commit with that
+	// content. R1 was released, but nobody released R2, so its note must not inherit R1's release.
+	It("WriteRestoreNote does not copy the restored version's release", func() {
+		v1 := commitFile("version.txt", "v1\n", "version v1")
+		mustGit(workDir, "branch", "-M", "environment/development")
+		commitFile("version.txt", "v2\n", "version v2")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		ctx := GinkgoT().Context()
+		r1, err := g.RestoreActiveBranch(ctx, "environment/development", "", v1)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = g.UnblockRestore(ctx, r1.ActiveSha, time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC))
+		Expect(err).NotTo(HaveOccurred())
+		mustGit(workDir, "pull", "--ff-only", "origin", "environment/development")
+		commitFile("version.txt", "v3\n", "version v3")
+		r2 := commitFile("version.txt", "v1\n", "back to v1 outside Promoter")
+		mustGit(workDir, "push", "origin", "environment/development")
+		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
+
+		Expect(g.WriteRestoreNote(ctx, r2, r1.ActiveSha)).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+		note, err := g.GetHistoryNote(ctx, r2)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note[constants.TrailerRestoredFrom]).To(Equal([]string{r1.ActiveSha}))
+		Expect(note).NotTo(HaveKey(constants.TrailerRestoreUnblockedAt))
+	})
+
+	// Only the commit the rollback moved off of has to be readable. An older version further back in a
+	// rollback chain with unreadable hydrator.metadata must not stop the environment from ever resuming.
+	It("RestoreBlockState skips unreadable hydrator.metadata on older versions a rollback chain moved off of", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		writeDry := func(content string) {
+			Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(content), 0o644)).To(Succeed())
+			mustGit(workDir, "add", "hydrator.metadata")
+		}
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		commitFile("version.txt", "A\n", "A")
+		bDry := strings.Repeat("b", 40)
+		writeDry(`{"drySha":"` + bDry + `"}`)
+		commitFile("version.txt", "B\n", "B")
+		writeDry(`not json`)
+		commitFile("version.txt", "C\n", "C with unreadable metadata")
+		writeDry(`{"drySha":"` + bDry + `"}`)
+		commitFile("version.txt", "B\n", "back to B")
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		tip := commitFile("version.txt", "A\n", "back to A")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate.IsRestore).To(BeTrue())
+		Expect(gate.BlockedDryShas).To(Equal([]string{bDry}))
+	})
+
+	// The version rolled back from may be the one whose hydrator.metadata is broken. Failing on it would fail
+	// every reconcile, so the rollback could never be adopted or released.
+	It("RestoreBlockState still holds a rollback when the version it moved off of has unreadable hydrator.metadata", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		writeDry := func(content string) {
+			Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(content), 0o644)).To(Succeed())
+			mustGit(workDir, "add", "hydrator.metadata")
+		}
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		commitFile("version.txt", "A\n", "A")
+		writeDry(`not json`)
+		commitFile("version.txt", "B\n", "B with unreadable metadata")
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		tip := commitFile("version.txt", "A\n", "back to A")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate.IsRestore).To(BeTrue())
+		Expect(gate.BlockedDrySha).To(BeEmpty())
+		Expect(gate.BlockedDryShas).To(BeEmpty())
+	})
+
+	It("RecordAdoptedRestore records a rollback already on the branch and never restores over a newer commit", func() {
+		v1 := commitFile("version.txt", "v1\n", "version v1")
+		mustGit(workDir, "branch", "-M", "environment/development")
+		commitFile("version.txt", "v2\n", "version v2")
+		rollback := commitFile("version.txt", "v1\n", "Revert to v1")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		ctx := GinkgoT().Context()
+		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
+		Expect(g.WriteRestoreNote(ctx, rollback, v1)).To(Succeed())
+
+		recorded, err := g.RecordAdoptedRestore(ctx, "environment/development", "", v1, rollback)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(recorded.ActiveSha).To(Equal(rollback))
+
+		// The branch moves on before the adopted object is reconciled.
+		newer := commitFile("version.txt", "v3\n", "version v3")
+		mustGit(workDir, "push", "origin", "environment/development")
+		stale, err := g.RecordAdoptedRestore(ctx, "environment/development", "", v1, rollback)
+		Expect(err).To(MatchError(git.ErrRestoreNotInForce))
+		Expect(stale.ActiveSha).To(Equal(newer))
+		Expect(strings.Fields(mustGit(workDir, "ls-remote", "origin", "refs/heads/environment/development"))[0]).To(Equal(newer), "nothing was pushed")
 	})
 
 	It("refuses a restore of a tip that already carries Promoter-restore-unblocked-at", func() {
@@ -472,7 +754,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(got[constants.TrailerRestoreUnblockedAt]).To(Equal([]string{"2024-09-01T00:00:00Z"}))
 		Expect(got[constants.TrailerRestoredFrom]).To(Equal([]string{v1}))
 
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate.IsRestore).To(BeTrue())
 		Expect(gate.Unblocked).To(BeTrue())
@@ -503,9 +785,9 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		g := newOps()
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), restoreSha, "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), restoreSha, "", "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restoreSha, RestoredFrom: v1, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restoreSha, BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 
 		unblockPayload, err := json.Marshal(map[string][]string{
 			constants.TrailerRestoredFrom:       {v1},
@@ -517,9 +799,9 @@ var _ = Describe("RestoreActiveBranch", func() {
 		mustGit(workDir, "push", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		gate, err = g.RestoreBlockState(GinkgoT().Context(), restoreSha, "")
+		gate, err = g.RestoreBlockState(GinkgoT().Context(), restoreSha, "", "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoreSha: restoreSha, RestoredFrom: v1, Unblocked: true, BlockedDrySha: activeDry}))
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restoreSha, Unblocked: true, BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 	})
 })
 
@@ -580,7 +862,7 @@ var _ = Describe("Restore state on a shared active branch", func() {
 
 	state := func(sha, activePath string) git.RestoreBlock {
 		GinkgoHelper()
-		block, err := g.RestoreBlockState(GinkgoT().Context(), sha, activePath)
+		block, err := g.RestoreBlockState(GinkgoT().Context(), sha, activePath, "")
 		Expect(err).NotTo(HaveOccurred())
 		return block
 	}
@@ -629,12 +911,25 @@ var _ = Describe("Restore state on a shared active branch", func() {
 	})
 
 	inForce := func() git.RestoreBlock {
-		return git.RestoreBlock{IsRestore: true, RestoreSha: restored.ActiveSha, RestoredFrom: first, BlockedDrySha: dryOneV2}
+		return git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: first, RestoreSha: restored.ActiveSha, BlockedDrySha: dryOneV2, BlockedDryShas: []string{dryOneV2}}
 	}
 
 	It("reports the restore only for the path it changed", func() {
 		Expect(state(restored.ActiveSha, appOne)).To(Equal(inForce()))
 		Expect(state(restored.ActiveSha, appTwo)).To(Equal(git.RestoreBlock{}))
+	})
+
+	It("does not report a restore for a path that is the same in the target and the restore commit", func() {
+		// app-two is at V2 in both the target and the restore commit, so content alone cannot tell
+		// that the restore was not for it.
+		target := commitApp(appOne, dryOneV3)
+		pushTip(commitApp(appOne, dryOneV2))
+		again, err := g.RestoreActiveBranch(GinkgoT().Context(), branch, appOne, target)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+
+		Expect(state(again.ActiveSha, appOne).IsRestore).To(BeTrue())
+		Expect(state(again.ActiveSha, appTwo)).To(Equal(git.RestoreBlock{}))
 	})
 
 	It("keeps the restore in force under a commit that changes another path", func() {
@@ -743,5 +1038,42 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		Expect(errors.As(err, &released)).To(BeTrue(), "got %v", err)
 		Expect(released.RestoreSha).To(Equal(restored.ActiveSha))
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/"+branch))).To(Equal(later))
+	})
+})
+
+var _ = Describe("rollbackFromHistory", func() {
+	// commits are named after their content so a row reads as the first-parent walk, newest first.
+	walk := func(contents ...string) ([]string, []string) {
+		commits := make([]string, len(contents))
+		for i, c := range contents {
+			commits[i] = fmt.Sprintf("%s@%d", c, i)
+		}
+		return commits, contents
+	}
+
+	DescribeTable("decides from the order states first appeared",
+		func(contents []string, wantFound bool, wantRestoredFrom string, wantMovedOff []string) {
+			commits, ids := walk(contents...)
+			rollback, found, err := git.RollbackFromHistory(commits, ids)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(Equal(wantFound))
+			Expect(rollback.RestoredFrom).To(Equal(wantRestoredFrom))
+			Expect(rollback.RolledBackFrom).To(Equal(wantMovedOff))
+		},
+		Entry("forward promotion", []string{"B", "A"}, false, "", nil),
+		Entry("A>B>A", []string{"A", "B", "A"}, true, "A@2", []string{"B@1"}),
+		Entry("A>B>C>A", []string{"A", "C", "B", "A"}, true, "A@3", []string{"C@1"}),
+		Entry("A>B>A>B puts B back, which is forward", []string{"B", "A", "B", "A"}, false, "", nil),
+		Entry("rolling back twice keeps both versions moved off", []string{"A", "B", "C", "B", "A"}, true, "A@4", []string{"B@1", "C@2"}),
+		Entry("a commit that does not change content stays part of the rollback", []string{"A", "A", "B", "A"}, true, "A@3", []string{"B@2"}),
+		Entry("only one state", []string{"A", "A"}, false, "", nil),
+		Entry("missing subtree ends the walk", []string{"A", "B", "", "A"}, false, "", nil),
+		Entry("missing subtree at the tip", []string{"", "B", "A"}, false, "", nil),
+		Entry("rollback found before the walk ends", []string{"A", "B", "A", ""}, true, "A@2", []string{"B@1"}),
+	)
+
+	It("reports a bug when the content IDs do not line up with the commits", func() {
+		_, _, err := git.RollbackFromHistory([]string{"a", "b"}, []string{"x"})
+		Expect(err).To(MatchError(ContainSubstring("please report a bug")))
 	})
 })

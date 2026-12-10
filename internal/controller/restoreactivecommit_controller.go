@@ -151,7 +151,24 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, fmt.Errorf("failed to clone repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
 
-	restored, err := gitOperations.RestoreActiveBranch(ctx, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, rc.Spec.Sha)
+	var restored git.RestoreResult
+	if adopted := rc.Spec.AdoptedSha; adopted != "" {
+		// The rollback was already on the branch when the ChangeTransferPolicy created this object, so
+		// there is nothing to write. If the branch has moved since, restoring spec.sha now would roll
+		// back the newer commit, which nobody asked for.
+		restored, err = gitOperations.RecordAdoptedRestore(ctx, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, rc.Spec.Sha, adopted)
+		if errors.Is(err, git.ErrRestoreNotInForce) {
+			logger.Info("Adopted rollback is no longer the restore in force; deleting RestoreActiveCommit",
+				"adopted", adopted, "tip", restored.ActiveSha)
+			r.Recorder.Eventf(&rc, nil, "Normal", constants.RestoreSupersededReason, "Deleting", constants.RestoreSupersededMessage, rc.Name, adopted, restored.ActiveSha)
+			if err := r.Delete(ctx, &rc); err != nil && !k8s_errors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("failed to delete RestoreActiveCommit for adopted rollback %q that is no longer in force: %w", adopted, err)
+			}
+			return ctrl.Result{}, nil
+		}
+	} else {
+		restored, err = gitOperations.RestoreActiveBranch(ctx, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, rc.Spec.Sha)
+	}
 	if err != nil {
 		var released *git.RestoreAlreadyReleasedError
 		if errors.As(err, &released) {

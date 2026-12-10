@@ -1665,6 +1665,8 @@ export type components = {
         };
         /** @description RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. promotionStrategyRef, branch, and sha are immutable: the restore runs once, and status.blockedDrySha is read from the active tip it moved off of, so pointing an existing RestoreActiveCommit at a different sha, strategy, or branch would lose track of what dry SHA it moved off. To restore something else, create a new RestoreActiveCommit. blockEnvironment may change. */
         RestoreActiveCommitSpec: {
+            /** @description AdoptedSha is set by the ChangeTransferPolicy controller when it creates this object for a rollback that is already on the active branch (a restore written by hand, a git revert, a pull request merged outside Promoter). It is that rollback's commit. The controller then records the restore without writing to the active branch, and deletes this object if that commit is no longer the restore in force, instead of restoring sha over a newer commit. Leave it empty on objects you create. */
+            adoptedSha?: string;
             /** @description BlockEnvironment blocks promotion for this environment while true. It defaults to true. Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history note and delete this object. Deleting it while the field is still true does not stamp that trailer, so deleting the PromotionStrategy cannot release the block. While the active tip is still a blocked restore, the ChangeTransferPolicy recreates this object (with the default true) so the field can be set false again. */
             blockEnvironment?: boolean;
             /**

@@ -10,6 +10,21 @@ application's promotion on a shared branch) no longer ends a restore, and a rest
 its RestoreActiveCommit. Now the environment stays held until a commit changes its `activePath` again or the restore is
 released. See [On a shared active branch](advanced-usage/rolling-back.md#on-a-shared-active-branch).
 
+## 0.52 — Rollbacks written outside Promoter hold the environment
+
+When an environment's active branch moves back to content it had before without a RestoreActiveCommit (for example
+`git revert`, or a pull request merged in the SCM without Promoter), the ChangeTransferPolicy now treats it as a
+restore. It marks the commit's promotion-history note with `Promoter-restored-from`, creates a RestoreActiveCommit for
+it, and holds auto-merge in that environment until you set `spec.blockEnvironment` to `false` on that
+RestoreActiveCommit. The dry SHAs the rollback moved off of are not proposed again while the rollback is in force.
+Previously these rollbacks were treated as ordinary commits and promotion continued.
+
+If an environment's active tip is such a rollback when you upgrade, it is held on the first reconcile. Only rollbacks
+to a version within the last 100 commits of the active branch are recognized, and a ChangeTransferPolicy that is not
+owned by a PromotionStrategy does not hold them. See
+[Rollbacks written outside Promoter](advanced-usage/rolling-back.md#rollbacks-written-outside-promoter) for the
+full list of limits.
+
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from

@@ -5741,6 +5741,13 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_RestoreActiveCommitSpec(r
 							Format:      "",
 						},
 					},
+					"adoptedSha": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AdoptedSha is set by the ChangeTransferPolicy controller when it creates this object for a rollback that is already on the active branch (a restore written by hand, a git revert, a pull request merged outside Promoter). It is that rollback's commit. The controller then records the restore without writing to the active branch, and deletes this object if that commit is no longer the restore in force, instead of restoring sha over a newer commit. Leave it empty on objects you create.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"blockEnvironment": {
 						SchemaProps: spec.SchemaProps{
 							Description: "BlockEnvironment blocks promotion for this environment while true. It defaults to true. Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history note and delete this object. Deleting it while the field is still true does not stamp that trailer, so deleting the PromotionStrategy cannot release the block. While the active tip is still a blocked restore, the ChangeTransferPolicy recreates this object (with the default true) so the field can be set false again.",

@@ -1655,6 +1655,9 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RestoreActiveCommitSpec
   map:
     fields:
+    - name: adoptedSha
+      type:
+        scalar: string
     - name: blockEnvironment
       type:
         scalar: boolean

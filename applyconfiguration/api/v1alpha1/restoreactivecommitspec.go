@@ -50,6 +50,13 @@ type RestoreActiveCommitSpecApplyConfiguration struct {
 	// blocked dry SHA again; see status.blockedDrySha.
 	// The restore runs once. Later promotions are left alone.
 	Sha *string `json:"sha,omitempty"`
+	// AdoptedSha is set by the ChangeTransferPolicy controller when it creates this object for a
+	// rollback that is already on the active branch (a restore written by hand, a git revert, a pull
+	// request merged outside Promoter). It is that rollback's commit. The controller then records the
+	// restore without writing to the active branch, and deletes this object if that commit is no
+	// longer the restore in force, instead of restoring sha over a newer commit. Leave it empty on
+	// objects you create.
+	AdoptedSha *string `json:"adoptedSha,omitempty"`
 	// BlockEnvironment blocks promotion for this environment while true. It defaults to true.
 	// Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history
 	// note and delete this object. Deleting it while the field is still true does not stamp that
@@ -86,6 +93,14 @@ func (b *RestoreActiveCommitSpecApplyConfiguration) WithBranch(value string) *Re
 // If called multiple times, the Sha field is set to the value of the last call.
 func (b *RestoreActiveCommitSpecApplyConfiguration) WithSha(value string) *RestoreActiveCommitSpecApplyConfiguration {
 	b.Sha = &value
+	return b
+}
+
+// WithAdoptedSha sets the AdoptedSha field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AdoptedSha field is set to the value of the last call.
+func (b *RestoreActiveCommitSpecApplyConfiguration) WithAdoptedSha(value string) *RestoreActiveCommitSpecApplyConfiguration {
+	b.AdoptedSha = &value
 	return b
 }
 

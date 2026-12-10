@@ -67,6 +67,17 @@ spec:
               strategy, or branch would lose track of what dry SHA it moved off. To restore something else, create a new
               RestoreActiveCommit. blockEnvironment may change.
             properties:
+              adoptedSha:
+                description: |-
+                  AdoptedSha is set by the ChangeTransferPolicy controller when it creates this object for a
+                  rollback that is already on the active branch (a restore written by hand, a git revert, a pull
+                  request merged outside Promoter). It is that rollback's commit. The controller then records the
+                  restore without writing to the active branch, and deletes this object if that commit is no
+                  longer the restore in force, instead of restoring sha over a newer commit. Leave it empty on
+                  objects you create.
+                maxLength: 64
+                pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
+                type: string
               blockEnvironment:
                 default: true
                 description: |-
@@ -137,6 +148,9 @@ spec:
                 or branch
               rule: self.promotionStrategyRef == oldSelf.promotionStrategyRef && self.branch
                 == oldSelf.branch && self.sha == oldSelf.sha
+            - message: adoptedSha is immutable
+              rule: has(self.adoptedSha) == has(oldSelf.adoptedSha) && (!has(self.adoptedSha)
+                || self.adoptedSha == oldSelf.adoptedSha)
           status:
             description: RestoreActiveCommitStatus defines the observed state of RestoreActiveCommit.
             properties:

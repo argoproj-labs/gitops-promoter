@@ -30,6 +30,7 @@ import (
 // strategy, or branch would lose track of what dry SHA it moved off. To restore something else, create a new
 // RestoreActiveCommit. blockEnvironment may change.
 // +kubebuilder:validation:XValidation:rule="self.promotionStrategyRef == oldSelf.promotionStrategyRef && self.branch == oldSelf.branch && self.sha == oldSelf.sha",message="promotionStrategyRef, branch, and sha are immutable; create a new RestoreActiveCommit to restore a different commit, strategy, or branch"
+// +kubebuilder:validation:XValidation:rule="has(self.adoptedSha) == has(oldSelf.adoptedSha) && (!has(self.adoptedSha) || self.adoptedSha == oldSelf.adoptedSha)",message="adoptedSha is immutable"
 type RestoreActiveCommitSpec struct {
 	// PromotionStrategyRef selects the PromotionStrategy that owns the environment to restore.
 	// +kubebuilder:validation:Required
@@ -66,6 +67,17 @@ type RestoreActiveCommitSpec struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	Sha string `json:"sha"`
+
+	// AdoptedSha is set by the ChangeTransferPolicy controller when it creates this object for a
+	// rollback that is already on the active branch (a restore written by hand, a git revert, a pull
+	// request merged outside Promoter). It is that rollback's commit. The controller then records the
+	// restore without writing to the active branch, and deletes this object if that commit is no
+	// longer the restore in force, instead of restoring sha over a newer commit. Leave it empty on
+	// objects you create.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	AdoptedSha string `json:"adoptedSha,omitempty"`
 
 	// BlockEnvironment blocks promotion for this environment while true. It defaults to true.
 	// Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history

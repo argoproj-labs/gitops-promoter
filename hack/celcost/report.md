@@ -20,7 +20,7 @@ Estimated static CEL costs versus kube-apiserver limits, computed from `k8s.io/a
 | GitRepository | v1alpha1 | 16 | 0.00% |
 | PromotionStrategy | v1alpha1 | 7,903,503 | 7.90% |
 | PullRequest | v1alpha1 | 394 | 0.00% |
-| RestoreActiveCommit | v1alpha1 | 165 | 0.00% |
+| RestoreActiveCommit | v1alpha1 | 200 | 0.00% |
 | ScheduledCommitStatus | v1alpha1 | 106,003 | 0.11% |
 | ScmProvider | v1alpha1 | 5,818 | 0.01% |
 | TimedCommitStatus | v1alpha1 | 0 | 0.00% |
@@ -288,8 +288,9 @@ Source: `promoter.argoproj.io_restoreactivecommits.yaml`
 | `.spec` | 78 | 0.00% | `self.promotionStrategyRef == oldSelf.promotionStrategyRef && self.branch == oldSelf.branch && self.sha == oldSelf.sha` |
 | `.spec.branch` | 42 | 0.00% | `!self.contains(':')` |
 | `.spec.branch` | 42 | 0.00% | `!self.contains('..')` |
+| `.spec` | 35 | 0.00% | `has(self.adoptedSha) == has(oldSelf.adoptedSha) && (!has(self.adoptedSha) \|\| self.adoptedSha == oldSelf.adoptedSha)` |
 | `.spec.branch` | 3 | 0.00% | `!self.startsWith('-')` |
-| **Total** | **165** | **0.00%** | |
+| **Total** | **200** | **0.00%** | |
 
 #### ScheduledCommitStatus
 
