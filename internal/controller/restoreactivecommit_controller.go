@@ -56,6 +56,7 @@ type RestoreActiveCommitReconciler struct {
 
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=restoreactivecommits,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=restoreactivecommits/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=promoter.argoproj.io,resources=pullrequests,verbs=get;create;update;delete
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=promotionstrategies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=changetransferpolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=gitrepositories,verbs=get;list;watch
@@ -101,6 +102,9 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	if deleted, err := r.handleFinalizer(ctx, &rc); err != nil || deleted {
 		return ctrl.Result{}, err
 	}
+	if !rc.DeletionTimestamp.IsZero() {
+		return r.requeueResult(ctx)
+	}
 
 	previousReady = utils.RemoveReadyCondition(&rc)
 
@@ -127,30 +131,25 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 		return r.unblockAndSelfDelete(ctx, &rc)
 	}
 
-	scmProvider, secret, gitRepo, err := utils.GetScmProviderSecretAndGitRepositoryFromRepositoryReference(ctx, r.Client, r.SettingsMgr, ctp.Spec.RepositoryReference, ctp)
+	gitOperations, err := r.openRestoreRepository(ctx, &rc, ctp)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
+		return ctrl.Result{}, err
 	}
+	defer closeRestoreRepository(ctx, gitOperations)
 
-	gitAuthProvider, err := gitauth.CreateGitOperationsProvider(ctx, r.Client, scmProvider, secret, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
-	}
-	// Distinct from the ChangeTransferPolicy controller's identity (namespace/name). The suffix keeps
-	// the restore clone independent of the policy's long-lived clone of the same repo. The restore
-	// runs once, so the clone is removed when this reconcile ends rather than kept for the life of
-	// the process.
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, rc.Namespace+"/"+rc.Name+"-revert")
-	defer func() {
-		if rmErr := gitOperations.RemoveClone(); rmErr != nil {
-			logger.Error(rmErr, "failed to remove RestoreActiveCommit clone")
+	var restored git.RestoreResult
+	if restoreUsesPullRequest(&rc) {
+		result, err := r.reconcileRestorePullRequest(ctx, &rc, ctp, gitOperations)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("reconcile restore pull request: %w", err)
 		}
-	}()
-	if err := gitOperations.CloneRepo(ctx); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to clone repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
+		if result == nil {
+			return r.requeueResult(ctx)
+		}
+		restored = *result
+	} else {
+		restored, err = gitOperations.RestoreActiveBranch(ctx, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, rc.Spec.Sha)
 	}
-
-	restored, err := gitOperations.RestoreActiveBranch(ctx, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, rc.Spec.Sha)
 	if err != nil {
 		var released *git.RestoreAlreadyReleasedError
 		if errors.As(err, &released) {
@@ -174,6 +173,30 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	// blockEnvironment false deletes on the next pass, after this status is stored, so the
 	// finalizer observes activeSha and stamps the note before the object disappears.
 	return r.requeueResult(ctx)
+}
+
+func (r *RestoreActiveCommitReconciler) openRestoreRepository(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit, policy *promoterv1alpha1.ChangeTransferPolicy) (*git.EnvironmentOperations, error) {
+	scmProvider, secret, repo, err := utils.GetScmProviderSecretAndGitRepositoryFromRepositoryReference(ctx, r.Client, r.SettingsMgr, policy.Spec.RepositoryReference, policy)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", policy.Spec.RepositoryReference.Name, err)
+	}
+
+	auth, err := gitauth.CreateGitOperationsProvider(ctx, r.Client, scmProvider, secret, client.ObjectKey{Namespace: policy.Namespace, Name: policy.Spec.RepositoryReference.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
+	}
+
+	operations := git.NewEnvironmentOperations(repo, auth, rc.Namespace+"/"+rc.Name+"-revert")
+	if err := operations.CloneRepo(ctx); err != nil {
+		return nil, fmt.Errorf("failed to clone repo %q: %w", policy.Spec.RepositoryReference.Name, err)
+	}
+	return operations, nil
+}
+
+func closeRestoreRepository(ctx context.Context, operations *git.EnvironmentOperations) {
+	if err := operations.RemoveClone(); err != nil {
+		log.FromContext(ctx).Error(err, "failed to remove RestoreActiveCommit clone")
+	}
 }
 
 // deleteAlreadyReleased removes a RestoreActiveCommit whose target is already the active tip and
@@ -230,6 +253,13 @@ func (r *RestoreActiveCommitReconciler) handleFinalizer(ctx context.Context, rc 
 
 	if !controllerutil.ContainsFinalizer(rc, finalizer) {
 		return true, nil
+	}
+
+	if restoreUsesPullRequest(rc) {
+		done, err := r.finishRestorePullRequest(ctx, rc)
+		if err != nil || !done {
+			return false, err
+		}
 	}
 
 	if !rc.Spec.BlocksEnvironment() {

@@ -81,6 +81,55 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(mustGit(tempRepoDir, "show", restored.ActiveSha+":version.txt")).To(Equal("one\n"))
 	})
 
+	It("prepares a restore pull request branch without pushing to the active branch", func() {
+		v1 := commitFile("version.txt", "v1\n", "version v1")
+		mustGit(workDir, "branch", "-M", "development")
+		v2 := commitFile("version.txt", "v2\n", "version v2")
+		mustGit(workDir, "push", "origin", "development")
+
+		ctx := GinkgoT().Context()
+		g := newOps()
+		branch := "promoter-restore/" + v1
+		head, err := g.PrepareRestorePullRequest(ctx, "development", "", v1, branch)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "development"))).To(Equal(v2))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", branch))).To(Equal(head))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", head+"^{tree}"))).To(Equal(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", v1+"^{tree}"))))
+		Expect(mustGit(tempRepoDir, "log", "-1", "--format=%B", head)).To(ContainSubstring(constants.TrailerRestoredFrom + ": " + v1))
+
+		retry, err := g.PrepareRestorePullRequest(ctx, "development", "", v1, branch)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(retry).To(Equal(head))
+	})
+
+	It("observes a scoped squash restore after a later code-only merge", func() {
+		Expect(os.MkdirAll(filepath.Join(workDir, "release"), 0o755)).To(Succeed())
+		v1 := commitFile("release/image", "v1\n", "release v1")
+		mustGit(workDir, "branch", "-M", "development")
+		commitFile("release/image", "v2\n", "release v2")
+		mustGit(workDir, "push", "origin", "development")
+
+		ctx := GinkgoT().Context()
+		g := newOps()
+		branch := "promoter-restore/example/" + v1
+		head, err := g.PrepareRestorePullRequest(ctx, "development", "release", v1, branch)
+		Expect(err).NotTo(HaveOccurred())
+		mustGit(workDir, "fetch", "origin", branch)
+		mustGit(workDir, "merge", "--squash", "FETCH_HEAD")
+		mustGit(workDir, "commit", "-C", head)
+		merged := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		commitFile("ordinary-code", "unchanged release\n", "merge code")
+		mustGit(workDir, "push", "origin", "development")
+
+		result, err := g.ObserveRestorePullRequest(ctx, "development", "release", v1, merged)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.ActiveSha).To(Equal(merged))
+
+		codeOnly := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		_, err = g.ObserveRestorePullRequest(ctx, "development", "release", v1, codeOnly)
+		Expect(err).To(MatchError(ContainSubstring("must retain " + constants.TrailerRestoredFrom)))
+	})
+
 	It("restores the active tree, copies the trailers and history note, and leaves proposed in place", func() {
 		v1 := commitFile("version.txt", "v1\n", "version v1\n\nPull-request-id: 9\nPull-request-url: https://example.com/pr/9\nSigned-off-by: A <a@example.com>\nSigned-off-by: B <b@example.com>\n")
 		mustGit(workDir, "branch", "-M", "environment/development")

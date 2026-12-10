@@ -4,7 +4,28 @@ A [RestoreActiveCommit](../crd-specs.md#restoreactivecommit) puts one environmen
 promoted earlier, and stops the bad change from being promoted again until you say so. Use it when a change is already
 live and you need the previous version back now, before a fix can go through the normal promotion flow.
 
+## Restore through a pull request
+
+For a protected active branch with an `activePath`, set the annotation
+`promoter.argoproj.io/restore-via-pull-request: "true"` when creating the
+`RestoreActiveCommit`. Keep that annotation for the lifetime of the request.
+
+Promoter creates a separate restore branch and opens a pull request against the
+active branch. It waits for the SCM to report the merge, verifies the merge
+commit, and records the restore. Use a merge message that keeps the
+`Promoter-restored-from` trailer from the restore commit. The controller does
+not merge this pull request automatically.
+
+Promotion stays on hold while the restore pull request is open and after it
+merges. Unblock explicitly once the restored release is no longer needed. The
+`RestorePullRequest` condition contains the URL while the pull request is open.
+Delete the restore request to cancel a pending pull request. If the pull request
+merged during cancellation, Promoter keeps the hold until `blockEnvironment`
+is set to false.
+
 ## How it works
+
+The default restore mode writes directly to the active branch.
 
 1. **Restore.** The controller writes a new commit on top of the active branch whose content is the chosen hydrated
    commit: the whole tree, or only `activePath` when the ChangeTransferPolicy sets one. It is an ordinary commit, not a

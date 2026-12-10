@@ -1704,7 +1704,7 @@ func (r *ChangeTransferPolicyReconciler) restoreActiveCommitsForPolicy(ctx conte
 	matched := make([]promoterv1alpha1.RestoreActiveCommit, 0, len(list.Items))
 	for i := range list.Items {
 		rc := &list.Items[i]
-		if changeTransferPolicyNameForRevert(rc) != ctp.Name || !rc.DeletionTimestamp.IsZero() {
+		if changeTransferPolicyNameForRevert(rc) != ctp.Name || (!rc.DeletionTimestamp.IsZero() && !restoreUsesPullRequest(rc)) {
 			continue
 		}
 		matched = append(matched, *rc)
@@ -1769,7 +1769,7 @@ func (r *ChangeTransferPolicyReconciler) deleteSupersededRestoreActiveCommits(ct
 	logger := log.FromContext(ctx)
 	for i := range reverts {
 		rc := &reverts[i]
-		if rc.Status.ActiveSha == "" {
+		if rc.Status.ActiveSha == "" || restoreUsesPullRequest(rc) {
 			continue
 		}
 		isAncestor, err := gitOperations.CommitIsAncestor(ctx, rc.Status.ActiveSha, tip)
@@ -1881,6 +1881,9 @@ func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context,
 		rc := &reverts[i]
 		if rc.Status.RestoredFrom != rc.Spec.Sha {
 			return revertGate{pendingRevert: rc.Name}, nil
+		}
+		if restoreUsesPullRequest(rc) {
+			return revertGate{isRestoreTip: true, blockedDrySha: rc.Status.BlockedDrySha}, nil
 		}
 	}
 
