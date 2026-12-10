@@ -1563,8 +1563,8 @@ type RestoreResult struct {
 	// active tip.
 	ActiveSha string
 	// BlockedDrySha is the dry SHA from hydrator.metadata on the active tip this restore moved off
-	// of. Empty when that file is absent, or when Unchanged. A repeat call reads it from the restore
-	// commit's first parent, which is that same tip.
+	// of (RestoreBlockState's BlockedDrySha for the restore commit). Empty when that file is absent, or
+	// when Unchanged.
 	BlockedDrySha string
 	// Unchanged is true when the active branch already had the content being restored (and no
 	// restore marker for it), so nothing was written. ActiveSha is then the untouched active tip.
@@ -1672,9 +1672,11 @@ type RestoreResult struct {
 //	git push origin refs/notes/promoter.history:refs/notes/promoter.history
 //	git push --force-with-lease=refs/heads/A:<activeTip> origin <restoreSha>:refs/heads/A
 //
-//	# dry SHA that was on active; on a repeat call use the parent of the restore commit R.
+//	# dry SHA the restore keeps off active: RestoreBlockState on the restore commit (R).
 //	# The blob is hydrator.metadata, or <activePath>/hydrator.metadata when activePath is set.
-//	git log -1 --format=%P <R>                                                 # repeat call only
+//	git rev-list --first-parent --max-count=100 R                              # rollback detection walk
+//	git cat-file --batch-check <<< '<each>:<activePath>'                       # content IDs (or <each>^{tree})
+//	git log -1 --format=%P R                                                   # only when the walk does not recognize R
 //	git cat-file --batch <<< '<rolledBack>:<path>/hydrator.metadata'           # .drySha -> BlockedDrySha
 //	git cat-file -e <rolledBack>^{commit}                                      # only if that blob is missing
 func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeBranch, activePath, targetSha string) (RestoreResult, error) {
@@ -1743,23 +1745,13 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 	}
 
 	// The dry SHA to refuse is the one this restore moved off of the active branch, not whatever is
-	// on proposed. On a repeat call that is the first parent of the existing restore commit.
-	rolledBack := activeTip
-	if already {
-		parents, err := g.GetCommitParents(ctx, restoreSha)
-		if err != nil {
-			return RestoreResult{}, err
-		}
-		if len(parents) > 0 {
-			rolledBack = parents[0]
-		}
-	}
-	activeMeta, err := g.GetShaMetadataFromFile(ctx, rolledBack, activePath)
+	// on proposed. The CTP gate reads it from the restore commit the same way, so both agree, including
+	// after rolling back twice or restoring an in-between version.
+	state, err := g.RestoreBlockState(ctx, restoreSha, activePath, "")
 	if err != nil {
-		return RestoreResult{}, fmt.Errorf("failed to read hydrator metadata for active branch %q at %q: %w", activeBranch, rolledBack, err)
+		return RestoreResult{}, fmt.Errorf("failed to read restore state of %q on active branch %q: %w", restoreSha, activeBranch, err)
 	}
-
-	return RestoreResult{ActiveSha: restoreSha, BlockedDrySha: activeMeta.Sha}, nil
+	return RestoreResult{ActiveSha: restoreSha, BlockedDrySha: state.BlockedDrySha}, nil
 }
 
 // RecordAdoptedRestore is RestoreActiveBranch for a rollback that is already on the active branch
@@ -1897,9 +1889,9 @@ func (g *EnvironmentOperations) CommitIsRestore(ctx context.Context, sha string)
 // RestoreBlock is what RestoreBlockState observed about the restore state at a commit on the active
 // branch.
 type RestoreBlock struct {
-	// BlockedDrySha is the dry SHA the active branch moved off of: hydrator.metadata on the commit just
-	// before the rollback. Empty when sha is not a restore, has no parent, or that file is absent or
-	// not valid JSON.
+	// BlockedDrySha is the newest dry SHA the rollback keeps off the branch: usually hydrator.metadata on
+	// the commit just before the rollback. Empty when sha is not a restore, has no parent, or that file
+	// is absent or not valid JSON.
 	BlockedDrySha string
 	// RestoredFrom is the commit whose content sha puts back: the first Promoter-restored-from value
 	// (note preferred, then commit trailers), or, for a rollback found by detectRollback, the newest
@@ -1909,9 +1901,10 @@ type RestoreBlock struct {
 	// unless later commits left activePath alone (another app on a shared branch, a file outside
 	// activePath). Empty when sha is not a restore.
 	RestoreSha string
-	// BlockedDryShas is every dry SHA the rollback moved off of, newest first. It starts with
+	// BlockedDryShas is every dry SHA the rollback keeps off the branch, newest first. It starts with
 	// BlockedDrySha. When the commit the rollback moved off of was itself a rollback, the dry SHAs that
-	// one moved off of follow, so rolling back twice keeps the first bad version blocked too.
+	// one moved off of follow, so rolling back twice keeps the first bad version blocked too. Restoring
+	// an in-between version after a rollback (B after A, B, C, A) keeps only the newer ones (C).
 	BlockedDryShas []string
 	// IsRestore is true when sha rolls the active branch back: it carries Promoter-restored-from, or
 	// detectRollback found it.
@@ -1936,11 +1929,15 @@ type RestoreBlock struct {
 // Pull-request-id and no Promoter-restored-from is a promotion Promoter merged through a gated pull request, and is never
 // treated as a rollback, even when it moves the branch to older content.
 //
+// A commit marked with Promoter-restored-from is always a restore, held until
+// Promoter-restore-unblocked-at, even when it puts back a version newer than the one it replaced (B
+// after A, B, A).
+//
 // Promoter-restore-unblocked-at is read from the history note only. The blocked dry SHAs come from
-// hydrator.metadata on the commits detectRollback says the rollback moved off of. A marked restore
-// that detectRollback does not recognize (for example one whose content matches no earlier commit in
-// the walk) falls back to the first parent's hydrator.metadata, the same derivation
-// RestoreActiveBranch uses on a repeat call.
+// hydrator.metadata on the commits detectRollback says are rolled back. A marked restore that
+// detectRollback does not recognize (for example one whose content matches no earlier commit in the
+// walk, or one that puts back newer content, such as restoring B after A, B, A) falls back to the first
+// parent's hydrator.metadata, which blocks the version it moved off of.
 //
 // proposedSha, when set, is the commit waiting to be promoted. An unmarked rollback that is that commit
 // (a fast-forward promotion) or has its content is the promotion of it being merged, not a rollback:
@@ -2182,12 +2179,14 @@ const maxRollbackDetectionWalk = 100
 
 // rollback is what detectRollback found about the active tip.
 type rollback struct {
-	// RestoredFrom is the newest commit, older than the content the tip replaced, whose content the
-	// tip puts back.
+	// RestoredFrom is the newest earlier commit, before the content the tip replaced, whose content
+	// the tip puts back. It is also set when the tip puts back content without rolling back (A, B, A,
+	// B), in which case detectRollback reports not found.
 	RestoredFrom string
-	// RolledBackFrom lists, newest first, the commits whose content the active branch moved off of: the
-	// newest commit before the tip with different content and, when that commit was itself a rollback,
-	// the commits that rollback moved off of, and so on.
+	// RolledBackFrom lists, most recently live first, the commits whose content is rolled back while
+	// the tip is on the branch: each version in the walk that the branch moved back off of and that is
+	// newer than the tip's content. The first is the newest commit before the tip when the tip itself
+	// moves back.
 	RolledBackFrom []string
 }
 
@@ -2222,13 +2221,15 @@ const rollbackCacheMaxEntries = 10000
 // Consecutive commits with the same content form one state. A state's age is its oldest appearance
 // in the walk. tip is a rollback when its state is older than the state just before it:
 // A, B, A and A, B, C, A are rollbacks; A, B, A, B is not, because B came after A, so putting B back
-// moves the branch forward again. A rollback found this way does not depend on who wrote the commit
+// moves the branch forward again; RestoredFrom is still set for it. A tip that moves forward from a rollback is still a
+// rollback when that earlier rollback moved off of content newer than the tip's: in A, B, C, A, B the
+// tip puts B back but C stays rolled back. A rollback found this way does not depend on who wrote the commit
 // or on the merge strategy, so a git revert or a squash-merged pull request is found the same way as
 // a Promoter restore.
 //
-// When the state tip moved off of is itself a rollback, the walk continues, so rolling back twice
-// (A, B, C, B, A) reports both B and C in RolledBackFrom. The walk stops at the first commit that has
-// no activePath subtree.
+// Every rollback in the walk counts, so rolling back twice (A, B, C, B, A) reports both B and C in
+// RolledBackFrom, and going back and forth under a rolled-back version (A, B, C, A, B, A, B) still
+// reports C. The walk stops at the first commit that has no activePath subtree.
 func (g *EnvironmentOperations) detectRollback(ctx context.Context, tip, activePath string) (rollback, bool, error) {
 	key := rollbackCacheKey{tip: strings.ToLower(tip), activePath: activePath}
 	rollbackCacheMu.Lock()
@@ -2292,22 +2293,38 @@ func rollbackFromHistory(commits, contents []string) (rollback, bool, error) {
 	for i, s := range states {
 		oldest[s.content] = i
 	}
+	if len(states) < 2 || oldest[states[0].content] == 0 {
+		return rollback{}, false, nil
+	}
+	// A larger index is older. tipAge is when the tip's content first reached the branch.
+	tipAge := oldest[states[0].content]
 	movesBack := func(i int) bool {
 		return i+1 < len(states) && oldest[states[i].content] > oldest[states[i+1].content]
 	}
-	if len(states) < 2 || !movesBack(0) {
-		return rollback{}, false, nil
-	}
 
-	result := rollback{RolledBackFrom: []string{states[1].newest}}
-	for i := 1; movesBack(i); i++ {
-		result.RolledBackFrom = append(result.RolledBackFrom, states[i+1].newest)
+	var result rollback
+	// A version stays rolled back while the tip is on the branch when the branch once moved back off
+	// of it and it is newer than the tip's content. Every rollback in the walk counts, not only the
+	// ones directly behind the tip: in A, B, C, A, B, A, B the rollback off of C sits under two more
+	// moves between A and B, and C is still rolled back. A version that was replaced by a promotion
+	// (B in A, B, C, A) was never rolled back and is not listed.
+	listed := map[string]bool{}
+	for i := 1; i < len(states); i++ {
+		content := states[i].content
+		if !movesBack(i-1) || oldest[content] >= tipAge || listed[content] {
+			continue
+		}
+		listed[content] = true
+		result.RolledBackFrom = append(result.RolledBackFrom, states[i].newest)
 	}
 	for _, s := range states[2:] {
 		if s.content == states[0].content {
 			result.RestoredFrom = s.newest
 			break
 		}
+	}
+	if len(result.RolledBackFrom) == 0 {
+		return rollback{RestoredFrom: result.RestoredFrom}, false, nil
 	}
 	return result, true, nil
 }
