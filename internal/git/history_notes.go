@@ -157,7 +157,8 @@ func (w *noteWriter) withdraw(n *queuedNote) bool {
 // outside the process moved the ref; it is retried on top of the new remote state.
 //
 // Once the note is pushed, this identity's copy of the notes ref is the pushed notes commit, so
-// GetHistoryNote reads the note without another fetch.
+// GetHistoryNote reads the note without another fetch. SetHistoryNote returns nil once the note is pushed,
+// even if moving that ref fails; the failure is logged and the next read fetches the notes ref instead.
 //
 // Writes only the notes ref and its objects; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, payload map[string][]string) error {
@@ -215,7 +216,13 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 	// LoadHistoryNotes may have cached the previous note for this commit. Drop it so a later GetHistoryNote
 	// reads the note just written instead of the pre-write text.
 	delete(g.historyNotes, strings.ToLower(sha))
-	return g.adoptNotesCommit(ctx, res.notesSha)
+	// The note is on the remote, so the write succeeded even if this identity's copy of the notes ref cannot be
+	// moved to it. Failing here would make the caller treat a published note as unwritten. The ref stays where it
+	// was, and the next read fetches the notes ref because the remote tip differs from it.
+	if err := g.adoptNotesCommit(ctx, res.notesSha); err != nil {
+		log.FromContext(ctx).Error(err, "History note pushed, but this identity's notes ref was not moved to it", "sha", sha)
+	}
+	return nil
 }
 
 // adoptNotesCommit points this identity's copy of PromoterHistoryNotesRef at notesSha, the notes commit a

@@ -2,6 +2,8 @@ package git_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -568,6 +570,54 @@ var _ = Describe("History note writes", func() {
 		}
 		Expect(git.Stats()["fetch"].Count).To(Equal(fetches), "an identity fetched to read its own note")
 		assertHealthy(envs[0].ClonePath())
+	})
+
+	It("reports a note as written when it was pushed but the identity's notes ref could not be moved", func() {
+		envs := make([]*git.EnvironmentOperations, 3)
+		shas := make([]string, len(envs))
+		for i := range envs {
+			branch := fmt.Sprintf("proposed-%d", i)
+			s.addProposedBranch(branch)
+			envs[i] = s.newEnv(fmt.Sprintf("ChangeTransferPolicy/default/ctp-%d", i))
+			Expect(envs[i].CloneRepo(ctx)).To(Succeed())
+			sha, err := envs[i].GetBranchSha(ctx, branch, "")
+			Expect(err).NotTo(HaveOccurred())
+			shas[i] = sha
+		}
+		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
+
+		// A ref one level below envs[2]'s notes ref keeps git from creating that ref, so envs[2] cannot move it to
+		// the notes commit envs[1]'s batch pushes.
+		sum := sha256.Sum256([]byte("ChangeTransferPolicy/default/ctp-2"))
+		blocker := "refs/notes/promoter/" + hex.EncodeToString(sum[:16]) + "/promoter.history/blocker"
+		mustGit(envs[0].ClonePath(), "update-ref", blocker, shas[2])
+
+		// envs[1] queues first, so it writes the batch that carries envs[2]'s note.
+		release, ok := envs[0].HoldHistoryNoteWriter()
+		Expect(ok).To(BeTrue())
+		errs := make([]chan error, len(envs))
+		for i := 1; i < len(envs); i++ {
+			errs[i] = make(chan error, 1)
+			go func() {
+				defer GinkgoRecover()
+				errs[i] <- envs[i].SetHistoryNote(ctx, shas[i], map[string][]string{"Writer": {strconv.Itoa(i)}})
+			}()
+			Eventually(envs[0].QueuedHistoryNotes).Should(Equal(i))
+		}
+		release()
+		for i := 1; i < len(envs); i++ {
+			Eventually(errs[i]).Should(Receive(Not(HaveOccurred())), "identity %d", i)
+			note := mustGit(s.bareRepo, "notes", "--ref="+git.PromoterHistoryNotesRef, "show", shas[i])
+			Expect(strings.TrimSpace(note)).To(Equal(fmt.Sprintf(`{"Writer":["%d"]}`, i)))
+		}
+
+		// Once the ref can be created again, envs[2] reads its note by fetching the notes ref.
+		mustGit(envs[0].ClonePath(), "update-ref", "-d", blocker)
+		Expect(envs[2].SnapshotRemoteRefs(ctx, "proposed-2")).To(Succeed())
+		Expect(envs[2].FetchNotes(ctx)).To(Succeed())
+		note, err := envs[2].GetHistoryNote(ctx, shas[2])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(map[string][]string{"Writer": {"2"}}))
 	})
 
 	It("lets another identity take the pushed notes commit without fetching it", func() {
