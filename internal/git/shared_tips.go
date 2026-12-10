@@ -81,6 +81,25 @@ func forgetTip(clonePath, ref, sha string) {
 	delete(tips.byRef, ref)
 }
 
+// forgetRefTip drops the entry for ref, for a ref that was deleted. An entry another ref has since taken for
+// the same commit is kept.
+func forgetRefTip(clonePath, ref string) {
+	tipIndexMu.Lock()
+	defer tipIndexMu.Unlock()
+	tips := tipIndex[clonePath]
+	if tips == nil {
+		return
+	}
+	sha, ok := tips.byRef[ref]
+	if !ok {
+		return
+	}
+	delete(tips.byRef, ref)
+	if tips.bySha[sha] == ref {
+		delete(tips.bySha, sha)
+	}
+}
+
 // forgetCloneTips drops the tip index of the clone at clonePath, for a clone that is being removed.
 func forgetCloneTips(clonePath string) {
 	tipIndexMu.Lock()

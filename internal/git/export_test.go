@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -21,7 +22,23 @@ var (
 	RunCmdWithEnv        = runCmdWithEnv
 	RemoveStaleLock      = removeStaleLock
 	ObjectDirVanished    = objectDirVanished
+	KnownTipRef          = knownTipRef
 )
+
+// WriteHistoryNoteBatch runs one history-note batch under ctx, with an empty note for each sha, as the writer of
+// the first note. It returns each note's outcome.
+func (g *EnvironmentOperations) WriteHistoryNoteBatch(ctx context.Context, shas ...string) []error {
+	batch := make([]*queuedNote, len(shas))
+	for i, sha := range shas {
+		batch[i] = &queuedNote{sha: sha, payload: "{}", result: make(chan noteResult, 1)}
+	}
+	g.writeHistoryNoteBatch(ctx, batch, batch[0])
+	errs := make([]error, len(batch))
+	for i, n := range batch {
+		errs[i] = (<-n.result).err
+	}
+	return errs
+}
 
 // HoldHistoryNoteWriter makes g's clone look as if a history-note batch were in flight, so SetHistoryNote
 // calls on that clone queue behind it. The returned function ends the pretend batch and chooses the first

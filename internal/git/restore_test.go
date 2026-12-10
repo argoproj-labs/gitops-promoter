@@ -283,8 +283,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		g := newOps()
 		other := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: tempRepoDir}, "ChangeTransferPolicy/default/other")
-		release, ok := other.HoldHistoryNoteWriter()
-		Expect(ok).To(BeTrue())
+		release := holdNoteWriter(other, nil)
 		_, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
 		Expect(err).To(MatchError(git.ErrHistoryNoteBusy))
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(v2))
@@ -324,16 +323,21 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		g := newOps()
 		ctx := GinkgoT().Context()
-		_, err := g.GetBranchSha(ctx, "environment/development", "")
+		sha, err := g.GetBranchSha(ctx, "environment/development", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(g.FetchNotes(ctx)).To(Succeed())
 		path := g.ClonePath()
 		Expect(path).NotTo(BeEmpty())
 		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).NotTo(BeEmpty())
+		indexedRef, indexed := git.KnownTipRef(path, sha)
+		Expect(indexed).To(BeTrue())
+		Expect(indexedRef).To(Equal(g.TrackingRef("environment/development")))
 
 		Expect(g.ReleaseRefs(ctx)).To(Succeed())
 		Expect(g.ClonePath()).To(Equal(path))
 		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).To(BeEmpty())
+		_, indexed = git.KnownTipRef(path, sha)
+		Expect(indexed).To(BeFalse(), "the tip index still names a released ref")
 
 		// A second call has nothing to release.
 		Expect(g.ReleaseRefs(ctx)).To(Succeed())

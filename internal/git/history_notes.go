@@ -187,7 +187,7 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 	select {
 	case <-n.turn:
 		// This writer was chosen while its note was still queued, so the batch it writes carries it.
-		g.writeHistoryNoteBatch(ctx, w.take())
+		g.writeHistoryNoteBatch(ctx, w.take(), n)
 		w.handOff()
 		res = <-n.result
 	case res = <-n.result:
@@ -213,9 +213,9 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 	}
 
 	g.forgetRemoteRef(PromoterHistoryNotesRef)
-	// LoadHistoryNotes may have cached the previous note for this commit. Drop it so a later GetHistoryNote
-	// reads the note just written instead of the pre-write text.
-	delete(g.historyNotes, strings.ToLower(sha))
+	// The pushed notes commit can carry other identities' notes too, and LoadHistoryNotes may have cached the
+	// previous text of any of them. Drop the whole cache so a later GetHistoryNote reads the pushed notes.
+	clear(g.historyNotes)
 	// The note is on the remote, so the write succeeded even if this identity's copy of the notes ref cannot be
 	// moved to it. Failing here would make the caller treat a published note as unwritten. The ref stays where it
 	// was, and the next read fetches the notes ref because the remote tip differs from it.
@@ -252,14 +252,19 @@ func (g *EnvironmentOperations) adoptNotesCommit(ctx context.Context, notesSha s
 
 // writeHistoryNoteBatch writes every note of batch with one fetch and one push, through this identity's copy of
 // the notes ref, and sends each note its outcome. A note that git cannot add fails alone; the rest are still
-// pushed.
-func (g *EnvironmentOperations) writeHistoryNoteBatch(ctx context.Context, batch []*queuedNote) {
+// pushed. own is the note of the writer running the batch.
+//
+// The batch runs under that writer's ctx. When ctx ends first, the other writers' notes were not written for a
+// reason that is not theirs, so they get ErrHistoryNoteBusy: their callers try again later instead of failing.
+func (g *EnvironmentOperations) writeHistoryNoteBatch(ctx context.Context, batch []*queuedNote, own *queuedNote) {
 	addErrs := make([]error, len(batch))
 	notesSha, err := g.pushHistoryNotes(ctx, batch, addErrs)
 	for i, n := range batch {
 		switch {
 		case addErrs[i] != nil:
 			n.result <- noteResult{err: addErrs[i]}
+		case err != nil && n != own && ctx.Err() != nil:
+			n.result <- noteResult{err: fmt.Errorf("history note for sha %q: the batch carrying it stopped: %w: %w", n.sha, ErrHistoryNoteBusy, err)}
 		case err != nil:
 			n.result <- noteResult{err: err}
 		default:
@@ -309,11 +314,14 @@ func (g *EnvironmentOperations) pushHistoryNotes(ctx context.Context, batch []*q
 		metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPushNotes, metrics.GitOperationResultFromError(err), time.Since(start))
 		if err == nil {
 			g.forgetRemoteRef(PromoterHistoryNotesRef)
+			logger.V(4).Info("Pushed history notes", "notes", added, "attempt", attempt)
+			// The notes are on the remote, so a failure to read the pushed commit back must not fail the batch.
+			// Without it the other identities in the batch keep their notes refs, and fetch on their next read.
 			local, err := g.localRefShas(ctx, localRef)
 			if err != nil {
-				return "", err
+				logger.Error(err, "History notes pushed, but the pushed notes commit could not be read", "ref", localRef)
+				return "", nil
 			}
-			logger.V(4).Info("Pushed history notes", "notes", added, "attempt", attempt)
 			return local[localRef], nil
 		}
 

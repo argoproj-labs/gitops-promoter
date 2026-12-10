@@ -593,13 +593,15 @@ var _ = Describe("History note writes", func() {
 		mustGit(envs[0].ClonePath(), "update-ref", blocker, shas[2])
 
 		// envs[1] queues first, so it writes the batch that carries envs[2]'s note.
-		release, ok := envs[0].HoldHistoryNoteWriter()
-		Expect(ok).To(BeTrue())
+		var writers sync.WaitGroup
+		release := holdNoteWriter(envs[0], &writers)
 		errs := make([]chan error, len(envs))
 		for i := 1; i < len(envs); i++ {
 			errs[i] = make(chan error, 1)
+			writers.Add(1)
 			go func() {
 				defer GinkgoRecover()
+				defer writers.Done()
 				errs[i] <- envs[i].SetHistoryNote(ctx, shas[i], map[string][]string{"Writer": {strconv.Itoa(i)}})
 			}()
 			Eventually(envs[0].QueuedHistoryNotes).Should(Equal(i))
@@ -661,11 +663,13 @@ var _ = Describe("History note writes", func() {
 		}
 		DeferCleanup(func() { Expect(envs[0].RemoveClone()).To(Succeed()) })
 
-		release, ok := envs[0].HoldHistoryNoteWriter()
-		Expect(ok).To(BeTrue())
+		var writers sync.WaitGroup
+		release := holdNoteWriter(envs[0], &writers)
 		done := make(chan []error, 1)
+		writers.Add(1)
 		go func() {
 			defer GinkgoRecover()
+			defer writers.Done()
 			done <- runConcurrently(identities, func(i int) error {
 				if err := envs[i].SetHistoryNote(ctx, shas[i], map[string][]string{"Writer": {strconv.Itoa(i)}}); err != nil {
 					return fmt.Errorf("identity %d: %w", i, err)
@@ -702,8 +706,7 @@ var _ = Describe("History note writes", func() {
 		sha, err := b.GetBranchSha(ctx, s.active, "")
 		Expect(err).NotTo(HaveOccurred())
 
-		release, ok := a.HoldHistoryNoteWriter()
-		Expect(ok).To(BeTrue())
+		release := holdNoteWriter(a, nil)
 
 		By("b's write giving up without fetching or pushing")
 		before := git.Stats()
@@ -736,14 +739,22 @@ var _ = Describe("History note writes", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(aSha).NotTo(Equal(bSha))
 
-		release, ok := a.HoldHistoryNoteWriter()
-		Expect(ok).To(BeTrue())
+		var writers sync.WaitGroup
+		release := holdNoteWriter(a, &writers)
 		cancelled, cancel := context.WithCancel(ctx)
+		DeferCleanup(cancel)
 		aDone := make(chan error, 1)
-		go func() { aDone <- a.SetHistoryNote(cancelled, aSha, map[string][]string{"Writer": {"a"}}) }()
+		writers.Add(2)
+		go func() {
+			defer writers.Done()
+			aDone <- a.SetHistoryNote(cancelled, aSha, map[string][]string{"Writer": {"a"}})
+		}()
 		Eventually(a.QueuedHistoryNotes).Should(Equal(1))
 		bDone := make(chan error, 1)
-		go func() { bDone <- b.SetHistoryNote(ctx, bSha, map[string][]string{"Writer": {"b"}}) }()
+		go func() {
+			defer writers.Done()
+			bDone <- b.SetHistoryNote(ctx, bSha, map[string][]string{"Writer": {"b"}})
+		}()
 		Eventually(a.QueuedHistoryNotes).Should(Equal(2))
 
 		cancel()
@@ -755,6 +766,49 @@ var _ = Describe("History note writes", func() {
 		Expect(strings.TrimSpace(note)).To(Equal(`{"Writer":["b"]}`))
 		_, err = runGitCmd(s.bareRepo, "notes", "--ref="+git.PromoterHistoryNotesRef, "show", aSha)
 		Expect(err).To(HaveOccurred(), "a's note was written after a stopped waiting")
+	})
+
+	It("reports busy, not its own failure, to the other writers of a batch whose writer stopped", func() {
+		a := s.newEnv("ChangeTransferPolicy/default/a")
+		Expect(a.CloneRepo(ctx)).To(Succeed())
+		DeferCleanup(func() { Expect(a.RemoveClone()).To(Succeed()) })
+		aSha, err := a.GetBranchSha(ctx, s.active, "")
+		Expect(err).NotTo(HaveOccurred())
+		bSha, err := a.GetBranchSha(ctx, s.proposed, "")
+		Expect(err).NotTo(HaveOccurred())
+
+		stopped, cancel := context.WithCancel(ctx)
+		cancel()
+		errs := a.WriteHistoryNoteBatch(stopped, aSha, bSha)
+		Expect(errs[0]).To(MatchError(context.Canceled))
+		Expect(errs[0]).NotTo(MatchError(git.ErrHistoryNoteBusy), "the stopped writer's own note")
+		Expect(errs[1]).To(MatchError(git.ErrHistoryNoteBusy), "another writer's note")
+	})
+
+	It("drops cached notes when it takes another identity's notes commit", func() {
+		s.addProposedBranch("proposed-0")
+		writer := s.newEnv("ChangeTransferPolicy/default/writer")
+		reader := s.newEnv("ChangeTransferPolicy/default/reader")
+		for _, env := range []*git.EnvironmentOperations{writer, reader} {
+			Expect(env.CloneRepo(ctx)).To(Succeed())
+		}
+		DeferCleanup(func() { Expect(writer.RemoveClone()).To(Succeed()) })
+		sha, err := writer.GetBranchSha(ctx, "proposed-0", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(writer.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"v1"}})).To(Succeed())
+
+		Expect(reader.SnapshotRemoteRefs(ctx, "proposed-0")).To(Succeed())
+		Expect(reader.FetchNotes(ctx)).To(Succeed())
+		Expect(reader.LoadHistoryNotes(ctx, sha)).To(Succeed())
+
+		Expect(writer.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"v2"}})).To(Succeed())
+		Expect(reader.SnapshotRemoteRefs(ctx, "proposed-0")).To(Succeed())
+		before := git.Stats()["fetch"].Count
+		Expect(reader.FetchNotes(ctx)).To(Succeed())
+		Expect(git.Stats()["fetch"].Count).To(Equal(before), "the reader fetched instead of taking the writer's notes commit")
+		note, err := reader.GetHistoryNote(ctx, sha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(map[string][]string{"Writer": {"v2"}}))
 	})
 
 	It("does not make writers of different clones wait for each other", func() {
@@ -771,12 +825,29 @@ var _ = Describe("History note writes", func() {
 		sha, err := b.GetBranchSha(ctx, s.active, "")
 		Expect(err).NotTo(HaveOccurred())
 
-		release, ok := a.HoldHistoryNoteWriter()
-		Expect(ok).To(BeTrue())
-		defer release()
+		holdNoteWriter(a, nil)
 		Expect(b.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"b"}})).To(Succeed())
 	})
 })
+
+// holdNoteWriter holds env's clone's history-note writer (see HoldHistoryNoteWriter). Before any writer starts,
+// it registers a cleanup that releases the hold and then waits for writers, so a failing spec never leaves a
+// writer queued or running git when the clone is removed. Call it after registering the clone's removal, so the
+// cleanup runs first. The returned release may be called any number of times.
+func holdNoteWriter(env *git.EnvironmentOperations, writers *sync.WaitGroup) func() {
+	GinkgoHelper()
+	release, ok := env.HoldHistoryNoteWriter()
+	Expect(ok).To(BeTrue())
+	var once sync.Once
+	releaseOnce := func() { once.Do(release) }
+	DeferCleanup(func() {
+		releaseOnce()
+		if writers != nil {
+			writers.Wait()
+		}
+	})
+	return releaseOnce
+}
 
 var _ = Describe("objectDirVanished", func() {
 	It("matches git's report that it could not create a loose object's temporary file", func() {

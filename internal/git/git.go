@@ -378,6 +378,9 @@ func (g *EnvironmentOperations) ReleaseRefs(ctx context.Context) error {
 	if _, stderr, err := g.runCmdWithStdin(ctx, gitPath, stdout, "update-ref", "--stdin"); err != nil {
 		return fmt.Errorf("failed to release refs: %w (stderr: %s)", err, stderr)
 	}
+	for line := range strings.Lines(stdout) {
+		forgetRefTip(gitPath, strings.TrimSpace(strings.TrimPrefix(line, "delete ")))
+	}
 	return nil
 }
 
@@ -1409,6 +1412,10 @@ func (g *EnvironmentOperations) adoptOrFetchNotesRef(ctx context.Context, ref, r
 		logger.V(4).Info("could not reuse the remote notes from the shared clone, fetching", "ref", ref, "error", err)
 	}
 	if adopted {
+		if ref == PromoterHistoryNotesRef {
+			// The ref moved without fetchNotesRef, which would have dropped the cached notes.
+			clear(g.historyNotes)
+		}
 		logger.V(4).Info("Remote notes already in the shared clone, moved the local notes ref without fetching", "ref", ref)
 		return nil
 	}
