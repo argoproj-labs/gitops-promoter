@@ -1705,11 +1705,21 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 		return RestoreResult{}, err
 	}
 	already := false
+	restoreSha := activeTip
 	if tipTree == wantTree {
-		already, err = g.hasRestoreMarker(ctx, activeTip, targetSha)
+		// A repeat call: the tip is the restore, or the restore sits under later commits that left
+		// activePath alone.
+		detected, _, err := g.detectRollback(ctx, activeTip, activePath)
 		if err != nil {
 			return RestoreResult{}, err
 		}
+		var trailers map[string][]string
+		restoreSha, trailers, err = g.restoreCommit(ctx, activeTip, detected)
+		if err != nil {
+			return RestoreResult{}, err
+		}
+		restoredFrom := trailers[constants.TrailerRestoredFrom]
+		already = len(restoredFrom) > 0 && restoredFrom[0] == targetSha
 		if !already {
 			// The branch already runs this version and no restore put it there, so nothing moves
 			// off the branch and there is no dry SHA to block.
@@ -1718,22 +1728,21 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 		}
 	}
 
-	restoreSha := activeTip
 	if !already {
 		restoreSha, err = g.createRestoreCommit(ctx, activeBranch, activeTip, targetSha, wantTree)
 		if err != nil {
 			return RestoreResult{}, err
 		}
 		logger.Info("Restored active branch", "branch", activeBranch, "from", targetSha, "commit", restoreSha)
-	} else if err := g.refuseReleasedRestore(ctx, activeTip, targetSha); err != nil {
+	} else if err := g.refuseReleasedRestore(ctx, restoreSha, targetSha); err != nil {
 		return RestoreResult{}, err
 	}
 
 	// The dry SHA to refuse is the one this restore moved off of the active branch, not whatever is
-	// on proposed. A repeat call's active tip is the restore commit, whose parent is that old tip.
+	// on proposed. On a repeat call that is the restore commit's parent.
 	rolledBack := activeTip
 	if already {
-		parents, err := g.GetCommitParents(ctx, activeTip)
+		parents, err := g.GetCommitParents(ctx, restoreSha)
 		if err != nil {
 			return RestoreResult{}, err
 		}
@@ -1767,7 +1776,7 @@ func (g *EnvironmentOperations) createRestoreCommit(ctx context.Context, activeB
 	// is left on a commit that never lands, which nothing reads; the retry writes a new
 	// restore commit and note. The other order could leave a restore on the active branch
 	// with no note, and history would lose the pull request and checks copied from targetSha.
-	if err := g.writeRestoreNote(ctx, restoreSha, targetSha); err != nil {
+	if err := g.WriteRestoreNote(ctx, restoreSha, targetSha); err != nil {
 		return "", err
 	}
 	if err := g.pushCommitWithLease(ctx, restoreSha, activeBranch, activeTip); err != nil {
@@ -1778,7 +1787,7 @@ func (g *EnvironmentOperations) createRestoreCommit(ctx context.Context, activeB
 
 // restoreCommitMessage builds the restore commit's message: a "Restore <branch> to <short sha>" subject
 // followed by a trailer block. The trailers are copied from targetSha's commit message, the same way
-// writeRestoreNote copies targetSha's note, so the restore keeps the promotion bookkeeping of the version
+// WriteRestoreNote copies targetSha's note, so the restore keeps the promotion bookkeeping of the version
 // it puts back (pull request, SHAs, commit statuses) and history rebuilt from the message alone still
 // describes that promotion. Copied keys are written in sorted order, each value on its own line, and
 // Promoter-restored-from is appended last. Any Promoter-restored-from already on targetSha is dropped so
@@ -1842,40 +1851,97 @@ func (g *EnvironmentOperations) CommitIsRestore(ctx context.Context, sha string)
 
 // RestoreBlock is what RestoreBlockState observed about a commit on the active branch.
 type RestoreBlock struct {
-	// BlockedDrySha is the dry SHA from hydrator.metadata on sha's first parent (the tip the restore
-	// moved off of). Empty when sha is not a restore, has no parent, or that file is absent.
+	// BlockedDrySha is the dry SHA the active branch moved off of: hydrator.metadata on the commit just
+	// before the rollback. Empty when sha is not a restore, has no parent, or that file is absent.
 	BlockedDrySha string
-	// RestoredFrom is the first Promoter-restored-from value (note preferred, then commit trailers).
-	// Empty when sha is not a restore.
+	// RestoredFrom is the commit whose content sha puts back: the first Promoter-restored-from value
+	// (note preferred, then commit trailers), or, for a rollback found by detectRollback, the newest
+	// earlier commit with the same content. Empty when sha is not a restore.
 	RestoredFrom string
-	// IsRestore is true when sha carries Promoter-restored-from (note preferred, then commit trailers).
+	// RestoreSha is the commit that holds the restore's markers: the commit that moved activePath to
+	// the content sha has. It is sha itself unless later commits left activePath alone (another app on
+	// a shared branch, a file outside activePath). Empty when sha is not a restore.
+	RestoreSha string
+	// BlockedDryShas is every dry SHA the rollback moved off of, newest first. It starts with
+	// BlockedDrySha. When the commit the rollback moved off of was itself a rollback, the dry SHAs that
+	// one moved off of follow, so rolling back twice keeps the first bad version blocked too.
+	BlockedDryShas []string
+	// IsRestore is true when sha rolls the active branch back: it carries Promoter-restored-from, or
+	// detectRollback found it.
 	IsRestore bool
+	// Marked is true when sha carries Promoter-restored-from. A rollback that is not marked was written
+	// by something other than Promoter (git revert, a pull request merged outside Promoter, a push).
+	Marked bool
 	// Unblocked is true when the history note carries Promoter-restore-unblocked-at. The commit message is
 	// never consulted: that trailer is note-only.
 	Unblocked bool
 }
 
-// RestoreBlockState reports whether sha is a restore commit, whether promotion has been unblocked for
-// it, and the dry SHA that restore moved off of. Callers that gate on a pending RestoreActiveCommit
-// (status.restoredFrom still empty) should not call this: that hold is decided from the CR alone.
+// RestoreBlockState reports whether sha rolls the active branch back, whether promotion has been
+// unblocked for it, and the dry SHAs that rollback moved off of. Callers that gate on a pending
+// RestoreActiveCommit (status.restoredFrom still empty) should not call this: that hold is decided
+// from the CR alone.
 //
-// Promoter-restored-from is read via promotionTrailers (note, then commit trailers). Promoter-restore-unblocked-at
-// is read from the history note only. BlockedDrySha comes from the first parent's hydrator.metadata,
-// the same derivation RestoreActiveBranch uses on a repeat call.
-func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, activePath string) (RestoreBlock, error) {
+// The markers are read from restoreCommit: sha, or the commit under it that moved activePath to sha's
+// content when the commits on top left activePath alone. A commit is a rollback when that commit
+// carries Promoter-restored-from (read via promotionTrailers: note, then commit trailers), or when
+// detectRollback finds that its content was on the active branch before the content it replaced. A commit whose note or trailers carry Pull-request-id and no
+// Promoter-restored-from is a promotion Promoter merged through a gated pull request, and is never
+// treated as a rollback, even when it moves the branch to older content.
+//
+// Promoter-restore-unblocked-at is read from the history note only. The blocked dry SHAs come from
+// hydrator.metadata on the commits detectRollback says the rollback moved off of. A marked restore
+// that detectRollback does not recognize (for example one whose content matches no earlier commit in
+// the walk) falls back to the first parent's hydrator.metadata, the same derivation
+// RestoreActiveBranch uses on a repeat call.
+//
+// proposedSha, when set, is the commit waiting to be promoted. An unmarked rollback that is that commit
+// (a fast-forward promotion) or has its content is the promotion of it being merged, not a rollback:
+// for example a DRY branch reset to an older commit and promoted through a pull request whose
+// promotion-history note is not written yet. Pass "" to skip that check.
+func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, activePath, proposedSha string) (RestoreBlock, error) {
 	if sha == "" {
 		return RestoreBlock{}, nil
 	}
-	trailers, err := g.promotionTrailers(ctx, sha)
+	detected, found, err := g.detectRollback(ctx, sha, activePath)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
-	if len(trailers[constants.TrailerRestoredFrom]) == 0 {
+	restoreSha, trailers, err := g.restoreCommit(ctx, sha, detected)
+	if err != nil {
+		return RestoreBlock{}, err
+	}
+	restoredFrom := trailers[constants.TrailerRestoredFrom]
+	marked := len(restoredFrom) > 0
+	if !marked && len(trailers[constants.TrailerPullRequestID]) > 0 {
 		return RestoreBlock{}, nil
 	}
-	gate := RestoreBlock{IsRestore: true, RestoredFrom: trailers[constants.TrailerRestoredFrom][0]}
+	if !marked && !found {
+		return RestoreBlock{}, nil
+	}
+	if !marked && proposedSha != "" {
+		// Checked before any hydrator.metadata is read: the versions a promotion moved off of are not
+		// blocked, so their metadata does not have to be readable.
+		promotion := proposedSha == sha
+		if !promotion {
+			promotion, err = g.SameContent(ctx, sha, proposedSha, activePath)
+			if err != nil {
+				return RestoreBlock{}, err
+			}
+		}
+		if promotion {
+			log.FromContext(ctx).V(4).Info("Commit moves back to older content but is, or matches, the proposed commit; treating it as a promotion",
+				"sha", sha, "proposed", proposedSha)
+			return RestoreBlock{}, nil
+		}
+	}
 
-	note, err := g.GetHistoryNote(ctx, sha)
+	gate := RestoreBlock{IsRestore: true, Marked: marked, RestoredFrom: detected.RestoredFrom, RestoreSha: restoreSha}
+	if len(restoredFrom) > 0 {
+		gate.RestoredFrom = restoredFrom[0]
+	}
+
+	note, err := g.GetHistoryNote(ctx, restoreSha)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
@@ -1883,19 +1949,236 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 		gate.Unblocked = true
 	}
 
-	parents, err := g.GetCommitParents(ctx, sha)
-	if err != nil {
-		return RestoreBlock{}, err
+	movedOff := detected.RolledBackFrom
+	if !found {
+		parents, err := g.GetCommitParents(ctx, restoreSha)
+		if err != nil {
+			return RestoreBlock{}, err
+		}
+		if len(parents) == 0 {
+			return gate, nil
+		}
+		movedOff = parents[:1]
 	}
-	if len(parents) == 0 {
-		return gate, nil
+	for i, commit := range movedOff {
+		meta, err := g.GetShaMetadataFromFile(ctx, commit, activePath)
+		if _, malformed := errors.AsType[*MalformedHydratorMetadataError](err); malformed && i > 0 {
+			// An older version further back in a rollback chain. The version the rollback moved off of
+			// directly (i == 0) is still required; losing an older one only means it is not blocked.
+			log.FromContext(ctx).Info("Skipping unreadable hydrator.metadata on an older version a rollback moved off of; its dry SHA is not blocked",
+				"restore", restoreSha, "commit", commit, "error", err)
+			continue
+		}
+		if err != nil {
+			return RestoreBlock{}, fmt.Errorf("failed to read hydrator metadata for %q, which restore %q moved off of: %w", commit, restoreSha, err)
+		}
+		if i == 0 {
+			gate.BlockedDrySha = meta.Sha
+		}
+		if meta.Sha != "" && !slices.Contains(gate.BlockedDryShas, meta.Sha) {
+			gate.BlockedDryShas = append(gate.BlockedDryShas, meta.Sha)
+		}
 	}
-	activeMeta, err := g.GetShaMetadataFromFile(ctx, parents[0], activePath)
-	if err != nil {
-		return RestoreBlock{}, fmt.Errorf("failed to read hydrator metadata for restore parent %q: %w", parents[0], err)
-	}
-	gate.BlockedDrySha = activeMeta.Sha
 	return gate, nil
+}
+
+// maxRollbackDetectionWalk bounds the first-parent walk detectRollback makes from the active tip. A
+// rollback to content that was last on the branch further back than this is not detected; a restore
+// written by Promoter is still recognized by its Promoter-restored-from marker.
+const maxRollbackDetectionWalk = 100
+
+// rollback is what detectRollback found about the active tip.
+type rollback struct {
+	// RestoredFrom is the newest commit, older than the content the tip replaced, whose content the
+	// tip puts back.
+	RestoredFrom string
+	// Entered is the oldest commit, in the run of first-parent commits ending at the tip, that has the
+	// tip's content: the commit that moved activePath to that content. Later commits in the run left
+	// activePath alone. It is set whether or not the tip is a rollback, and empty when the tip has no
+	// activePath subtree.
+	Entered string
+	// RolledBackFrom lists, newest first, the commits whose content the active branch moved off of: the
+	// newest commit before the tip with different content and, when that commit was itself a rollback,
+	// the commits that rollback moved off of, and so on.
+	RolledBackFrom []string
+}
+
+// rollbackCacheKey identifies a detectRollback result. A commit SHA fixes its whole first-parent
+// history, so the result never changes for a given tip and activePath.
+type rollbackCacheKey struct {
+	tip        string
+	activePath string
+}
+
+type rollbackCacheEntry struct {
+	rollback rollback
+	found    bool
+}
+
+// rollbackCache holds detectRollback results across reconciles, so the walk costs two git commands
+// each time an active branch moves rather than on every reconcile. It is reset when it reaches
+// rollbackCacheMaxEntries; entries are small and recomputing one is cheap.
+var (
+	rollbackCacheMu sync.Mutex
+	rollbackCache   = map[rollbackCacheKey]rollbackCacheEntry{}
+)
+
+const rollbackCacheMaxEntries = 10000
+
+// detectRollback reports whether tip moves the active branch back to content it had before. It walks
+// up to maxRollbackDetectionWalk first-parent commits from tip and compares the object ID of each
+// commit's activePath subtree (the whole tree when activePath is empty). That subtree holds
+// hydrator.metadata, so equal IDs mean the same rendered manifests from the same dry SHA. Only commit
+// and tree objects are read, which a blob-less partial clone already has, so no blobs are fetched.
+//
+// Consecutive commits with the same content form one state. A state's age is its oldest appearance
+// in the walk. tip is a rollback when its state is older than the state just before it:
+// A, B, A and A, B, C, A are rollbacks; A, B, A, B is not, because B came after A, so putting B back
+// moves the branch forward again. A rollback found this way does not depend on who wrote the commit
+// or on the merge strategy, so a git revert or a squash-merged pull request is found the same way as
+// a Promoter restore.
+//
+// When the state tip moved off of is itself a rollback, the walk continues, so rolling back twice
+// (A, B, C, B, A) reports both B and C in RolledBackFrom. The walk stops at the first commit that has
+// no activePath subtree.
+func (g *EnvironmentOperations) detectRollback(ctx context.Context, tip, activePath string) (rollback, bool, error) {
+	key := rollbackCacheKey{tip: strings.ToLower(tip), activePath: activePath}
+	rollbackCacheMu.Lock()
+	cached, ok := rollbackCache[key]
+	rollbackCacheMu.Unlock()
+	if ok {
+		return cached.rollback, cached.found, nil
+	}
+
+	result, found, err := g.walkRollback(ctx, tip, activePath)
+	if err != nil {
+		return rollback{}, false, err
+	}
+	rollbackCacheMu.Lock()
+	if len(rollbackCache) >= rollbackCacheMaxEntries {
+		clear(rollbackCache)
+	}
+	rollbackCache[key] = rollbackCacheEntry{rollback: result, found: found}
+	rollbackCacheMu.Unlock()
+	return result, found, nil
+}
+
+func (g *EnvironmentOperations) walkRollback(ctx context.Context, tip, activePath string) (rollback, bool, error) {
+	commits, err := g.GetRevListFirstParent(ctx, tip, maxRollbackDetectionWalk)
+	if err != nil {
+		return rollback{}, false, err
+	}
+	contents, err := g.contentIDs(ctx, commits, activePath)
+	if err != nil {
+		return rollback{}, false, err
+	}
+	return rollbackFromHistory(commits, contents)
+}
+
+// rollbackFromHistory is detectRollback's decision over a first-parent walk, newest first. contents[i]
+// is the content ID of commits[i]; an empty ID ends the walk.
+func rollbackFromHistory(commits, contents []string) (rollback, bool, error) {
+	if len(commits) != len(contents) {
+		return rollback{}, false, fmt.Errorf("got %d content IDs for %d commits; this should not happen, please report a bug", len(contents), len(commits))
+	}
+	type state struct {
+		content string
+		newest  string
+		oldest  string
+	}
+	var states []state
+	for i, content := range contents {
+		if content == "" {
+			break
+		}
+		if len(states) > 0 && states[len(states)-1].content == content {
+			states[len(states)-1].oldest = commits[i]
+			continue
+		}
+		states = append(states, state{content: content, newest: commits[i], oldest: commits[i]})
+	}
+	if len(states) == 0 {
+		return rollback{}, false, nil
+	}
+	entered := states[0].oldest
+	oldest := make(map[string]int, len(states))
+	for i, s := range states {
+		oldest[s.content] = i
+	}
+	movesBack := func(i int) bool {
+		return i+1 < len(states) && oldest[states[i].content] > oldest[states[i+1].content]
+	}
+	if len(states) < 2 || !movesBack(0) {
+		return rollback{Entered: entered}, false, nil
+	}
+
+	result := rollback{RolledBackFrom: []string{states[1].newest}, Entered: entered}
+	for i := 1; movesBack(i); i++ {
+		result.RolledBackFrom = append(result.RolledBackFrom, states[i+1].newest)
+	}
+	for _, s := range states[2:] {
+		if s.content == states[0].content {
+			result.RestoredFrom = s.newest
+			break
+		}
+	}
+	return result, true, nil
+}
+
+// SameContent reports whether commits a and b have the same activePath subtree (the same whole tree
+// when activePath is empty), the content detectRollback compares. A commit without that path never
+// matches.
+func (g *EnvironmentOperations) SameContent(ctx context.Context, a, b, activePath string) (bool, error) {
+	ids, err := g.contentIDs(ctx, []string{a, b}, activePath)
+	if err != nil {
+		return false, err
+	}
+	if len(ids) != 2 {
+		return false, fmt.Errorf("got %d content IDs for 2 commits; this should not happen, please report a bug", len(ids))
+	}
+	return ids[0] != "" && ids[0] == ids[1], nil
+}
+
+// contentIDs returns, for each commit, the object ID of its activePath subtree, or of its whole tree
+// when activePath is empty. A commit without that path gets an empty ID. One cat-file --batch-check
+// call resolves them all; it reads only commit and tree objects.
+func (g *EnvironmentOperations) contentIDs(ctx context.Context, commits []string, activePath string) ([]string, error) {
+	if len(commits) == 0 {
+		return nil, nil
+	}
+	gitPath := g.ClonePath()
+	if gitPath == "" {
+		return nil, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
+	}
+	// Clean the path the way buildHydratorMetadataPath does: git resolves "<commit>:apps/demo" but
+	// not "apps//demo" or "./apps/demo". Rooting it first turns "", "." and "/" into the whole tree.
+	treePath := strings.TrimPrefix(path.Clean("/"+activePath), "/")
+	requests := make([]string, len(commits))
+	for i, commit := range commits {
+		if treePath == "" {
+			requests[i] = commit + "^{tree}"
+		} else {
+			requests[i] = commit + ":" + treePath
+		}
+	}
+	stdin := strings.NewReader(strings.Join(requests, "\n") + "\n")
+	stdout, stderr, err := runCmdWithEnvAndStdin(ctx, g.gap, gitPath, nil, stdin, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read content IDs for rollback detection: %w (stderr: %s)", err, stderr)
+	}
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if len(lines) != len(commits) {
+		return nil, fmt.Errorf("cat-file --batch-check returned %d lines for %d requests; this should not happen, please report a bug", len(lines), len(commits))
+	}
+	ids := make([]string, len(commits))
+	for i, line := range lines {
+		// A missing path prints "<request> missing"; anything that is not a tree is not content we compare.
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == "tree" {
+			ids[i] = fields[0]
+		}
+	}
+	return ids, nil
 }
 
 // UnblockRestore stamps Promoter-restore-unblocked-at on restoreSha's promotion-history note so the
@@ -1904,7 +2187,7 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 // a restore commit. Idempotent: a note that already carries the trailer is left alone.
 //
 // The note is preferred; when it is absent, empty, or not valid JSON the note is built from the
-// commit-message trailers (the same fallback writeRestoreNote uses), then the unblock key is added.
+// commit-message trailers (the same fallback WriteRestoreNote uses), then the unblock key is added.
 func (g *EnvironmentOperations) UnblockRestore(ctx context.Context, restoreSha string, at time.Time) (bool, error) {
 	restore, err := g.CommitIsRestore(ctx, restoreSha)
 	if err != nil {
@@ -1969,25 +2252,37 @@ func (e *RestoreAlreadyReleasedError) Error() string {
 	return fmt.Sprintf("active tip %q already restores %q and carries %s; it cannot be restored again until the active branch moves", e.ActiveTip, e.TargetSha, constants.TrailerRestoreUnblockedAt)
 }
 
-// hasRestoreMarker reports whether sha carries Promoter-restored-from: targetSha, read from its
-// promotion-history note or, when that note is absent, empty, or not valid JSON, from its commit
-// trailers.
-func (g *EnvironmentOperations) hasRestoreMarker(ctx context.Context, sha, targetSha string) (bool, error) {
-	trailers, err := g.promotionTrailers(ctx, sha)
+// restoreCommit returns the commit whose markers decide whether tip is a restore, with that commit's
+// promotion trailers (note, then commit trailers; see promotionTrailers). That is tip itself when it
+// carries Promoter-restored-from, even if it leaves activePath alone (for example a restore written by
+// hand as an empty commit). Otherwise it is detected.Entered, the commit that moved activePath to tip's
+// content, which later commits that left activePath alone may sit on top of. detected is
+// detectRollback's result for tip.
+func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip string, detected rollback) (string, map[string][]string, error) {
+	trailers, err := g.promotionTrailers(ctx, tip)
 	if err != nil {
-		return false, err
+		return "", nil, err
 	}
-	values := trailers[constants.TrailerRestoredFrom]
-	return len(values) > 0 && values[0] == targetSha, nil
+	if len(trailers[constants.TrailerRestoredFrom]) > 0 || detected.Entered == "" || detected.Entered == tip {
+		return tip, trailers, nil
+	}
+	trailers, err = g.promotionTrailers(ctx, detected.Entered)
+	if err != nil {
+		return "", nil, err
+	}
+	return detected.Entered, trailers, nil
 }
 
-// writeRestoreNote writes the restore commit's promotion-history note: targetSha's note with
-// Promoter-restored-from added. When targetSha has no note, or its note is empty or not valid JSON,
+// WriteRestoreNote writes the restore commit's promotion-history note: targetSha's note with
+// Promoter-restored-from added. RestoreActiveBranch calls it for the restore commit it creates; the
+// ChangeTransferPolicy calls it to mark a rollback that something other than Promoter wrote. When targetSha has no note, or its note is empty or not valid JSON,
 // the note is built from targetSha's commit-message trailers instead, the same fallback
 // promotionTrailers uses, so history rebuilt from the note still describes the original promotion.
 // The map is copied before the marker is added: GetTrailers returns the cached map, and mutating it
-// would change what later reads of targetSha's trailers return.
-func (g *EnvironmentOperations) writeRestoreNote(ctx context.Context, restoreSha, targetSha string) error {
+// would change what later reads of targetSha's trailers return. Promoter-restore-unblocked-at is not
+// copied: when targetSha is itself a released restore, that release belongs to targetSha, and the new
+// restore stays held until it is released.
+func (g *EnvironmentOperations) WriteRestoreNote(ctx context.Context, restoreSha, targetSha string) error {
 	trailers, err := g.GetHistoryNote(ctx, targetSha)
 	if err != nil {
 		return fmt.Errorf("read promotion-history note for %q: %w", targetSha, err)
@@ -2000,6 +2295,7 @@ func (g *EnvironmentOperations) writeRestoreNote(ctx context.Context, restoreSha
 	}
 	copied := make(map[string][]string, len(trailers)+1)
 	maps.Copy(copied, trailers)
+	delete(copied, constants.TrailerRestoreUnblockedAt)
 	copied[constants.TrailerRestoredFrom] = []string{targetSha}
 	if err := g.SetHistoryNote(ctx, restoreSha, copied); err != nil {
 		return fmt.Errorf("write restore note for %q: %w", restoreSha, err)

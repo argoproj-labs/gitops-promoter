@@ -17,10 +17,15 @@ live and you need the previous version back now, before a fix can go through the
    for that environment (there is no marker in git yet). Once `status.restoredFrom` is set, the block moves to the
    restore commit's promotion-history note. While the restore commit is the active tip, the dry SHA that was live
    before the restore (also recorded in `status.blockedDrySha`) cannot open a pull request, even after the block is
-   released, and a pull request already open for it is not auto-merged. Nothing is auto-merged while that note carries `Promoter-restored-from` and lacks
-   `Promoter-restore-unblocked-at`.
+   released, and a pull request already open for it is not auto-merged. Nothing is auto-merged while that note
+   carries `Promoter-restored-from` and lacks `Promoter-restore-unblocked-at`.
 3. **Wait.** A pull request for a newer dry SHA can still open and run its checks, but auto-merge waits until the
    environment is unblocked.
+
+When the ChangeTransferPolicy sets `activePath`, commits that leave that directory alone (for example another
+application's promotion on a shared branch, or a change to a file outside `activePath`) do not change what the
+environment runs. On this page, the restore commit stays "the active tip" through them: the environment stays held,
+and a restore that was released stays released.
 
 The restore runs once. `promotionStrategyRef`, `branch`, and `sha` are immutable; to restore a different version,
 create another RestoreActiveCommit. `spec.blockEnvironment` defaults to true and may be changed. Once
@@ -91,6 +96,34 @@ The restore also shows up in the environment's promotion history, marked by `res
    and setting the field to false on that object is how you release it. A restore done
    [by hand](#restoring-by-hand-no-activepath) gets that object the same way; you can still stamp the trailer with
    the script under [Lift the block](#lift-the-block).
+
+## Rollbacks written outside Promoter
+
+A rollback does not have to come from a RestoreActiveCommit. When the active branch moves back to content it had
+before, for example after `git revert`, a pull request merged in the SCM without Promoter, or a push, the
+ChangeTransferPolicy treats it the same way:
+
+- It writes the restore commit's promotion-history note, with `Promoter-restored-from` naming the earlier commit whose
+  content is back, and creates a RestoreActiveCommit for it with `blockEnvironment` defaulting to true.
+- The dry SHAs the rollback moved off of cannot open a pull request, and nothing is auto-merged until you set
+  `blockEnvironment` to `false`, exactly as for a restore made with a RestoreActiveCommit.
+
+A rollback is recognized by content, not by who wrote it: the environment's content (the `activePath` directory, or the
+whole branch when `activePath` is empty) matches a version that was on the active branch before the version it
+replaced. Putting a newer version back is not a rollback: going from A to B, back to A, then to B again holds the
+environment only while A is live. When an environment is rolled back twice in a row, every version rolled back over
+stays blocked.
+
+Limitations:
+
+- Only the last 100 commits of the active branch are compared. A rollback to a version older than that is not
+  recognized unless it was written with a RestoreActiveCommit or the script below.
+- The content has to match exactly. A rollback that only partly undoes a change, or that edits other files in
+  `activePath` at the same time, is an ordinary change.
+- A pull request that Promoter merged is never treated as a rollback, even when it moves the environment to older
+  content (for example after the DRY branch was reset). Those promotions went through the environment's gates.
+- A rollback whose content matches the version waiting on the proposed branch is treated as that promotion, not as a
+  rollback, and does not hold the environment.
 
 ## Restoring by hand (no activePath)
 
@@ -241,6 +274,9 @@ controller makes when `spec.blockEnvironment` is set to `false`. The commit mess
 
 [Resuming promotion](#resuming-promotion) still applies: the stamp allows auto-merge again, and the blocked dry SHA
 is not proposed again while the restore commit is the active tip.
+
+The stamp releases the hold even if a RestoreActiveCommit for that restore still has `blockEnvironment` set to true.
+The ChangeTransferPolicy then deletes that RestoreActiveCommit, because it has nothing left to release.
 
 `RESTORE_SHA` defaults to the current active tip. Set it when the restore commit you are releasing is an older one.
 

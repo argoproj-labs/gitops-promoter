@@ -350,7 +350,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 
 			// The tip is already this restore and already unblocked, the state a ChangeTransferPolicy
 			// adopt can observe after a RestoreActiveCommit stamped the note and deleted itself.
-			restoreSha := restoreActiveBranchViaGit(ctx, gitPath, testBranchDevelopment, v1Sha)
+			restoreSha := restoreActiveBranchViaGit(ctx, gitPath, testBranchDevelopment, v1Sha, true)
 			unblockAt := time.Date(2026, 10, 2, 18, 0, 0, 0, time.UTC)
 			unblockRestoreViaGit(ctx, gitPath, restoreSha, unblockAt)
 
