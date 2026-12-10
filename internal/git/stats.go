@@ -4,6 +4,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/argoproj-labs/gitops-promoter/internal/metrics"
 )
 
 // CommandStat aggregates the git subprocesses this process ran for one git subcommand (the first git argument, for
@@ -29,6 +31,16 @@ type commandStatSet struct {
 var commandStats = &commandStatSet{stats: map[string]*CommandStat{}}
 
 func (s *commandStatSet) record(subcommand string, wall time.Duration, state *os.ProcessState, failed bool) {
+	var user, system time.Duration
+	if state != nil {
+		user, system = state.UserTime(), state.SystemTime()
+	}
+	result := metrics.GitOperationResultSuccess
+	if failed {
+		result = metrics.GitOperationResultFailure
+	}
+	metrics.RecordGitSubprocess(subcommand, result, wall, user, system)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, ok := s.stats[subcommand]
@@ -41,14 +53,13 @@ func (s *commandStatSet) record(subcommand string, wall time.Duration, state *os
 		st.Failures++
 	}
 	st.Wall += wall
-	if state != nil {
-		st.User += state.UserTime()
-		st.System += state.SystemTime()
-	}
+	st.User += user
+	st.System += system
 }
 
 // Stats returns cumulative counts, wall time and CPU time of the git subprocesses this process has run, keyed by git
-// subcommand. The values only grow; callers measuring an interval take two snapshots and subtract.
+// subcommand. The same values are exported as the git_subprocess* Prometheus metrics; Stats lets tests read them
+// without a metrics registry. The values only grow; callers measuring an interval take two snapshots and subtract.
 //
 // Stats is concurrency-safe.
 func Stats() map[string]CommandStat {

@@ -254,6 +254,32 @@ var (
 		},
 	)
 
+	// Git subprocess metrics. They are labeled by git subcommand only, not by repository, so their
+	// series count is bounded by the subcommands the controller runs.
+	gitSubprocessesTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "git_subprocesses_total",
+			Help: "A counter of git subprocesses run by the controller, by git subcommand and result.",
+		},
+		[]string{"subcommand", "result"},
+	)
+
+	gitSubprocessSecondsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "git_subprocess_seconds_total",
+			Help: "Total wall-clock seconds git subprocesses ran, by git subcommand.",
+		},
+		[]string{"subcommand"},
+	)
+
+	gitSubprocessCPUSecondsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "git_subprocess_cpu_seconds_total",
+			Help: "Total CPU seconds used by git subprocesses and the helpers they waited for, by git subcommand and CPU mode.",
+		},
+		[]string{"subcommand", "mode"},
+	)
+
 	// If you add metrics here, document them in docs/monitoring/metrics.md.
 )
 
@@ -273,6 +299,9 @@ func init() {
 		webRequestCommitStatusHTTPRequestDurationSeconds,
 		FinalizerDependentCount,
 		ApplicationWatchEventsHandled,
+		gitSubprocessesTotal,
+		gitSubprocessSecondsTotal,
+		gitSubprocessCPUSecondsTotal,
 	)
 }
 
@@ -393,6 +422,15 @@ func RecordSCMCall[O ~string](ctx context.Context, scope v1alpha1.SCMCallScope, 
 		scmCallsRateLimitRemaining.With(rateLimitLabels).Set(float64(rateLimit.Remaining))
 		scmCallsRateLimitResetRemainingSeconds.With(rateLimitLabels).Set(rateLimit.ResetRemaining.Seconds())
 	}
+}
+
+// RecordGitSubprocess records one git subprocess: its count and result, its wall-clock time, and the user and
+// system CPU time of it and the helpers it waited for. A subprocess that failed to start has no CPU time.
+func RecordGitSubprocess(subcommand string, result GitOperationResult, wall, user, system time.Duration) {
+	gitSubprocessesTotal.WithLabelValues(subcommand, string(result)).Inc()
+	gitSubprocessSecondsTotal.WithLabelValues(subcommand).Add(wall.Seconds())
+	gitSubprocessCPUSecondsTotal.WithLabelValues(subcommand, "user").Add(user.Seconds())
+	gitSubprocessCPUSecondsTotal.WithLabelValues(subcommand, "system").Add(system.Seconds())
 }
 
 // RecordWebhookCall records the duration of webhook processing.

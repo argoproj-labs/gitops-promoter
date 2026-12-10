@@ -57,6 +57,38 @@ Labels:
 * `operation`: The type of git operation: `clone` (creating the local copy of a repository, once per repository and SCM provider; it uses no network), `fetch`, `fetch-notes`, `push` (a branch push: conflict resolution or a restore), `push-notes`, or `ls-remote`.
 * `result`: Whether the operation succeeded (success, failure).
 
+## git_subprocesses_total
+
+A counter of the git subprocesses the controller runs. One `git_operations_total` operation such as a fetch is one
+subprocess, but most git work (reading refs, objects and notes, updating local refs) runs local subprocesses that
+`git_operations_total` doesn't count. These metrics have no repository labels, so their series count doesn't grow with
+the number of GitRepositories.
+
+Labels:
+
+* `subcommand`: The git subcommand, for example `fetch`, `push`, `rev-parse`, `cat-file`, `update-ref` or `notes`.
+* `result`: Whether the subprocess succeeded (success, failure). A subprocess that exits non-zero or fails to start is
+  a failure. Some failures are expected, for example looking up a ref that doesn't exist.
+
+## git_subprocess_seconds_total
+
+A counter of the total wall-clock seconds git subprocesses ran, from start to exit. Divide its rate by the rate of
+`git_subprocesses_total` for the average duration of a subcommand.
+
+Labels:
+
+* `subcommand`: The git subcommand.
+
+## git_subprocess_cpu_seconds_total
+
+A counter of the total CPU seconds used by git subprocesses, including the helpers each one started and waited for (for
+example `git-remote-https` and `index-pack` under `git fetch`). Its rate is the number of CPU cores git is using.
+
+Labels:
+
+* `subcommand`: The git subcommand.
+* `mode`: `user` or `system` CPU time.
+
 ## scm_calls_total
 
 A counter of SCM API calls.

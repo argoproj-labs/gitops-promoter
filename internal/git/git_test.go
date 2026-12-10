@@ -18,6 +18,8 @@ import (
 
 	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 func TestGit(t *testing.T) {
@@ -446,6 +448,9 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		Expect(after["fetch"].Failures - before["fetch"].Failures).To(BeEquivalentTo(1))
 		Expect(after["fetch"].Wall).To(BeNumerically(">", before["fetch"].Wall))
 		Expect(after["rev-parse"].Count).To(BeNumerically(">", before["rev-parse"].Count))
+
+		// The same subprocesses are exported to the controller's metrics registry.
+		Expect(testutil.GatherAndCount(ctrlmetrics.Registry, "git_subprocesses_total")).To(BeNumerically(">", 0))
 	})
 
 	// git resolves origin/<branch> to a tag named origin/<branch> before the remote-tracking ref, and anyone
