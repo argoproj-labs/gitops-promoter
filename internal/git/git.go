@@ -784,10 +784,11 @@ func LsRemote(ctx context.Context, gap scms.GitOperationsProvider, gitRepo *v1al
 }
 
 // runCmd runs a git command in the given directory with the provided arguments and returns stdout, stderr, and error.
-// A command that fails on a stale lock file in the clone (see removeStaleLock) runs once more after removing it.
+// A command that fails on a stale lock file in the clone (see removeStaleLock), or because an object directory
+// vanished while it wrote into it (see objectDirVanished), runs once more.
 func (g *EnvironmentOperations) runCmd(ctx context.Context, directory string, args ...string) (string, string, error) {
 	stdout, stderr, err := runCmdWithEnv(ctx, g.gap, directory, nil, args...)
-	if err != nil && removeStaleLock(ctx, directory, stderr) {
+	if err != nil && retryAfterFailure(ctx, directory, stderr) {
 		return runCmdWithEnv(ctx, g.gap, directory, nil, args...)
 	}
 	return stdout, stderr, err
@@ -796,7 +797,7 @@ func (g *EnvironmentOperations) runCmd(ctx context.Context, directory string, ar
 // runCmdWithStdin is runCmd with the given text on stdin.
 func (g *EnvironmentOperations) runCmdWithStdin(ctx context.Context, directory, stdin string, args ...string) (string, string, error) {
 	stdout, stderr, err := runCmdWithEnvAndStdin(ctx, g.gap, directory, nil, strings.NewReader(stdin), args...)
-	if err != nil && removeStaleLock(ctx, directory, stderr) {
+	if err != nil && retryAfterFailure(ctx, directory, stderr) {
 		return runCmdWithEnvAndStdin(ctx, g.gap, directory, nil, strings.NewReader(stdin), args...)
 	}
 	return stdout, stderr, err
@@ -807,6 +808,34 @@ func (g *EnvironmentOperations) runCmdWithStdin(ctx context.Context, directory, 
 // fetches by different identities would race on them, and nothing reads them.
 func fetchArgs(refspecs ...string) []string {
 	return append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "origin"}, refspecs...)
+}
+
+// retryAfterFailure reports whether a git command that failed with stderr in the clone at directory should run
+// once more: it failed on a stale lock that has now been removed, or on an object directory that vanished.
+func retryAfterFailure(ctx context.Context, directory, stderr string) bool {
+	if removeStaleLock(ctx, directory, stderr) {
+		return true
+	}
+	if objectDirVanished(stderr) {
+		log.FromContext(ctx).V(4).Info("An object directory vanished while git wrote into it, retrying", "directory", directory)
+		return true
+	}
+	return false
+}
+
+// objectDirVanishedMessage is how git reports that it could not create a loose object's temporary file because
+// the object directory (objects/xx) was gone, even after recreating it. Git creates objects/xx when it is
+// missing and tries once more, but a gc packing loose objects in the background removes the directories it
+// empties, and can remove objects/xx again between the two steps. Identities share the clone and the
+// automatic gc that a fetch starts runs in the background, so another identity's command can be writing an
+// object at that moment. The command fails before it moves any ref, so running it again is safe. Like
+// lockExistsPattern, this matches git's untranslated message.
+const objectDirVanishedMessage = "unable to create temporary file: No such file or directory"
+
+// objectDirVanished reports whether a git command failed because an object directory vanished while it wrote a
+// loose object into it (see objectDirVanishedMessage).
+func objectDirVanished(stderr string) bool {
+	return strings.Contains(stderr, objectDirVanishedMessage)
 }
 
 // staleLockAge is how old a lock file must be before a command that failed on it removes it. Git

@@ -20,6 +20,7 @@ var (
 	FullObjectID         = fullObjectID
 	RunCmdWithEnv        = runCmdWithEnv
 	RemoveStaleLock      = removeStaleLock
+	ObjectDirVanished    = objectDirVanished
 )
 
 // HoldHistoryNoteWriter makes g's clone look as if a history-note batch were in flight, so SetHistoryNote

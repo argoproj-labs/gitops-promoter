@@ -702,6 +702,18 @@ var _ = Describe("History note writes", func() {
 	})
 })
 
+var _ = Describe("objectDirVanished", func() {
+	It("matches git's report that it could not create a loose object's temporary file", func() {
+		Expect(git.ObjectDirVanished("error: unable to create temporary file: No such file or directory\nfatal: failure to merge")).To(BeTrue())
+	})
+
+	It("does not match other failures", func() {
+		Expect(git.ObjectDirVanished("error: unable to create temporary file: Permission denied")).To(BeFalse())
+		Expect(git.ObjectDirVanished("fatal: couldn't find remote ref refs/heads/missing")).To(BeFalse())
+		Expect(git.ObjectDirVanished("")).To(BeFalse())
+	})
+})
+
 var _ = Describe("removeStaleLock", func() {
 	message := func(lock string) string {
 		return "error: Unable to create '" + lock + "': File exists.\n\nAnother git process seems to be running"
