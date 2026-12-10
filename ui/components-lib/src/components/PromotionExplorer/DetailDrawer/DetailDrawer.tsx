@@ -61,9 +61,10 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
   return (
     <ul className="hp-drawer__checks">
       {checks.map((check) => {
-        const Plugin = check.kind ? commitStatusPlugins[check.kind] : undefined;
-        const manager = Plugin ? check.manager : undefined;
-        const RowContent = manager ? Plugin?.rowContent : undefined;
+        const surface = check.kind ? commitStatusPlugins[check.kind]?.drawer : undefined;
+        const manager = surface ? check.manager : undefined;
+        const Header = manager ? surface?.header : undefined;
+        const Content = manager ? surface?.content : undefined;
         const isExpanded = !!expanded[check.name];
         const panelId = `hp-drawer-check-panel-${check.name}`;
         const health: HealthKey = HEALTH_LABELS[check.status as HealthKey]
@@ -76,7 +77,7 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
               <span className="hp-drawer__check-icon" aria-hidden="true">
                 <StatusIcon phase={health} type="status" />
               </span>
-              {RowContent && (
+              {Content && (
                 <button
                   type="button"
                   className="hp-drawer__check-toggle"
@@ -97,8 +98,8 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
                   )}
                 </button>
               )}
-              {Plugin && manager ? (
-                <Plugin.rowHeader check={check} manager={manager} />
+              {Header && manager ? (
+                <Header check={check} manager={manager} />
               ) : (
                 <>
                   <span className="hp-sr-only">{HEALTH_LABELS[health]}: </span>
@@ -120,9 +121,9 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
                 </>
               )}
             </div>
-            {RowContent && manager && (
+            {Content && manager && (
               <div id={panelId} className="hp-drawer__check-panel" hidden={!isExpanded}>
-                <RowContent check={check} manager={manager} />
+                <Content check={check} manager={manager} />
               </div>
             )}
           </li>

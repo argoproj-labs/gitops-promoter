@@ -3173,6 +3173,19 @@ var _ = Describe("pullRequestUpdateEnqueuesChangeTransferPolicyPredicate", func(
 		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPR, ObjectNew: newPR})).To(BeTrue())
 	})
 
+	It("enqueues when the merge commit SHA is recorded on a merged PR", func() {
+		// SCMs that do not return the merge commit SHA from a merge leave it empty until the PullRequest
+		// controller reads it back after the delete. status.state stays merged across that update.
+		oldPR := &promoterv1alpha1.PullRequest{
+			Generation: 2,
+			Finalizers: []string{promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer},
+			Status:     promoterv1alpha1.PullRequestStatus{State: promoterv1alpha1.PullRequestMerged, ID: "1"},
+		}
+		newPR := oldPR.DeepCopy()
+		newPR.Status.MergedTargetSha = "0123456789abcdef0123456789abcdef01234567"
+		Expect(pred.Update(event.UpdateEvent{ObjectOld: oldPR, ObjectNew: newPR})).To(BeTrue())
+	})
+
 	It("enqueues when the CTP finalizer is removed even if another finalizer is added", func() {
 		oldPR := &promoterv1alpha1.PullRequest{
 			Generation: 1,
@@ -5306,4 +5319,65 @@ var _ = Describe("setPullRequestState with a not-yet-reconciled successor PR", f
 		// PullRequest controller populates the new PR's status (which re-triggers a CTP reconcile).
 		Expect(ctp.Status.PullRequest).To(BeNil())
 	})
+})
+
+var _ = Describe("setPullRequestState with a terminating PullRequest", func() {
+	const mergeSha = "0123456789abcdef0123456789abcdef01234567"
+
+	DescribeTable("enqueues the ChangeTransferPolicy only once the PullRequest's deletion outcome is recorded",
+		func(state promoterv1alpha1.PullRequestState, mergedTargetSha string, wantEnqueue bool) {
+			ctp := &promoterv1alpha1.ChangeTransferPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "terminating-pr-ctp",
+					Namespace: "default",
+					Labels: map[string]string{
+						promoterv1alpha1.PromotionStrategyLabel: "terminating-pr-ps",
+					},
+				},
+				Spec: promoterv1alpha1.ChangeTransferPolicySpec{
+					ActiveBranch: "environment/development",
+				},
+				Status: promoterv1alpha1.ChangeTransferPolicyStatus{
+					PullRequest: &promoterv1alpha1.PullRequestCommonStatus{ID: "7", State: promoterv1alpha1.PullRequestOpen},
+				},
+			}
+			pr := &promoterv1alpha1.PullRequest{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "terminating-pr",
+					Namespace: ctp.Namespace,
+					Labels: map[string]string{
+						promoterv1alpha1.PromotionStrategyLabel:    utils.KubeSafeLabel(ctp.Labels[promoterv1alpha1.PromotionStrategyLabel]),
+						promoterv1alpha1.ChangeTransferPolicyLabel: utils.KubeSafeLabel(ctp.Name),
+						promoterv1alpha1.EnvironmentLabel:          utils.KubeSafeLabel(ctp.Spec.ActiveBranch),
+					},
+					Finalizers:        []string{promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer},
+					DeletionTimestamp: &metav1.Time{Time: time.Now()},
+				},
+				Status: promoterv1alpha1.PullRequestStatus{ID: "7", State: state, MergedTargetSha: mergedTargetSha},
+			}
+
+			c := ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(pr).Build()
+			var enqueued []string
+			r := &ChangeTransferPolicyReconciler{Client: c, Recorder: events.NewFakeRecorder(10)}
+			r.enqueueFunc = func(namespace, name string) { enqueued = append(enqueued, namespace+"/"+name) }
+
+			Expect(r.setPullRequestState(ctx, ctp)).To(Succeed())
+
+			// The status is copied either way: it is what handlePRFinalizerRemoval compares on the next reconcile.
+			Expect(ctp.Status.PullRequest).NotTo(BeNil())
+			Expect(ctp.Status.PullRequest.State).To(Equal(state))
+			Expect(ctp.Status.PullRequest.MergedTargetSha).To(Equal(mergedTargetSha))
+			if wantEnqueue {
+				Expect(enqueued).To(Equal([]string{ctp.Namespace + "/" + ctp.Name}))
+			} else {
+				Expect(enqueued).To(BeEmpty())
+			}
+		},
+		Entry("merged, merge commit SHA recorded", promoterv1alpha1.PullRequestMerged, mergeSha, true),
+		Entry("closed", promoterv1alpha1.PullRequestClosed, "", true),
+		Entry("unknown to the SCM", promoterv1alpha1.PullRequestUnknown, "", true),
+		Entry("merged, merge commit SHA not read back from the SCM yet", promoterv1alpha1.PullRequestMerged, "", false),
+		Entry("merged or closed, not read back from the SCM yet", promoterv1alpha1.PullRequestMergedOrClosed, "", false),
+		Entry("still open on the SCM", promoterv1alpha1.PullRequestOpen, "", false),
+	)
 })
