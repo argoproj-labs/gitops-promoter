@@ -20,6 +20,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	goerrors "errors"
 	"fmt"
 	"os"
 	"path"
@@ -44,6 +45,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -5380,4 +5382,31 @@ var _ = Describe("setPullRequestState with a terminating PullRequest", func() {
 		Entry("merged or closed, not read back from the SCM yet", promoterv1alpha1.PullRequestMergedOrClosed, "", false),
 		Entry("still open on the SCM", promoterv1alpha1.PullRequestOpen, "", false),
 	)
+})
+
+var _ = Describe("requeueWhileHistoryNoteBusy", func() {
+	It("turns a busy history note write into a short requeue with no error", func() {
+		result := ctrl.Result{}
+		err := fmt.Errorf("failed to handle PR finalizer removal: %w", fmt.Errorf("write note: %w", git.ErrHistoryNoteBusy))
+
+		requeueWhileHistoryNoteBusy(context.Background(), &result, &err)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">=", historyNoteBusyRequeue))
+		Expect(result.RequeueAfter).To(BeNumerically("<=", 2*historyNoteBusyRequeue))
+	})
+
+	It("leaves other errors and successful results alone", func() {
+		other := goerrors.New("push rejected")
+		result := ctrl.Result{RequeueAfter: time.Minute}
+		err := other
+		requeueWhileHistoryNoteBusy(context.Background(), &result, &err)
+		Expect(err).To(BeIdenticalTo(other))
+		Expect(result).To(Equal(ctrl.Result{RequeueAfter: time.Minute}))
+
+		err = nil
+		requeueWhileHistoryNoteBusy(context.Background(), &result, &err)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(ctrl.Result{RequeueAfter: time.Minute}))
+	})
 })

@@ -40,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	acmetav1 "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
@@ -171,7 +172,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, changeTransferPolicyGitIdentity(&ctp))
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, git.ObjectIdentity("ChangeTransferPolicy", ctp.Namespace, ctp.Name))
 
 	// TODO: could probably short circuit the clone and use an ls-remote to compare the sha's of the current ctp status,
 	// this would help with slamming the git provider with clone requests on controller restarts.
@@ -2393,4 +2394,27 @@ func metaTimeString(t *metav1.Time) string {
 		return ""
 	}
 	return t.String()
+}
+
+// historyNoteBusyRequeue is the base delay before a reconcile whose history note could not be written in time
+// runs again. SetHistoryNote has already waited for the batches ahead of it, so this only spreads out the
+// retries. The delay is jittered up to twice this, so the reconciles that gave up do not all return at once.
+const historyNoteBusyRequeue = time.Second
+
+// requeueWhileHistoryNoteBusy turns a reconcile that stopped on git.ErrHistoryNoteBusy into a short requeue
+// instead of a failure. SetHistoryNote returns that error when the history-note batches of other objects on the
+// same repository kept its note waiting too long. The reconcile wrote nothing, and trying again is the expected
+// outcome, so it returns no error: the object does not go Ready=False, and the rate limiter's backoff does not
+// start.
+//
+// Defer it after utils.HandleReconciliationResult, so that it runs first and that function sees the
+// rewritten result.
+func requeueWhileHistoryNoteBusy(ctx context.Context, result *ctrl.Result, err *error) {
+	busy := *err
+	if busy == nil || !errors.Is(busy, git.ErrHistoryNoteBusy) {
+		return
+	}
+	log.FromContext(ctx).V(4).Info("Another history note write to the repository is in progress, requeuing", "reason", busy)
+	*result = ctrl.Result{RequeueAfter: wait.Jitter(historyNoteBusyRequeue, 1.0)}
+	*err = nil
 }

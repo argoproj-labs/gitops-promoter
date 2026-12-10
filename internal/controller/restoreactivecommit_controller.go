@@ -142,7 +142,7 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Its own identity, so its refs in the repository's shared clone are independent of the
 	// ChangeTransferPolicy's. The restore runs once, so the refs are released when this reconcile
 	// ends rather than kept for the life of the process. The objects it fetched stay for the others.
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, restoreGitIdentity(&rc))
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, git.ObjectIdentity("RestoreActiveCommit", rc.Namespace, rc.Name))
 	defer releaseGitRefs(ctx, gitOperations, "failed to release RestoreActiveCommit git refs")
 	if err := gitOperations.CloneRepo(ctx); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to clone repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
@@ -272,7 +272,7 @@ func (r *RestoreActiveCommitReconciler) unblockRestoreOnDelete(ctx context.Conte
 	if err != nil {
 		return fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
 	}
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, restoreGitIdentity(rc))
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, git.ObjectIdentity("RestoreActiveCommit", rc.Namespace, rc.Name))
 	defer releaseGitRefs(ctx, gitOperations, "failed to release RestoreActiveCommit git refs during unblock")
 	if err := gitOperations.CloneRepo(ctx); err != nil {
 		return fmt.Errorf("failed to clone repo %q for unblock: %w", ctp.Spec.RepositoryReference.Name, err)
@@ -406,4 +406,19 @@ func (r *RestoreActiveCommitReconciler) SetupWithManager(ctx context.Context, mg
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 	return nil
+}
+
+// releaseGitRefsTimeout bounds ReleaseRefs when it runs after a reconcile, whose own context may
+// already be done.
+const releaseGitRefsTimeout = 30 * time.Second
+
+// releaseGitRefs deletes a short-lived identity's refs from the shared clone and logs a failure. It
+// runs even when the reconcile's context was canceled, so a failed or timed-out reconcile does not
+// leave its refs behind.
+func releaseGitRefs(ctx context.Context, gitOperations *git.EnvironmentOperations, msg string) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseGitRefsTimeout)
+	defer cancel()
+	if err := gitOperations.ReleaseRefs(releaseCtx); err != nil {
+		log.FromContext(ctx).Error(err, msg)
+	}
 }

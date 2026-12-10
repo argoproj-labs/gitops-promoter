@@ -135,7 +135,7 @@ func (r *ChangeTransferPolicyHistoryReconciler) Reconcile(ctx context.Context, r
 	// within a single identity, and the ChangeTransferPolicy controller reconciles the same repo under
 	// its own identity concurrently; identities have separate refs in the shared clone and are
 	// independent.
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, changeTransferPolicyHistoryGitIdentity(&ctph))
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, git.ObjectIdentity("ChangeTransferPolicyHistory", ctph.Namespace, ctph.Name))
 
 	err = gitOperations.CloneRepo(ctx)
 	if err != nil {

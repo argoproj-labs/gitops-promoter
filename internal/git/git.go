@@ -205,6 +205,14 @@ func privateRefToken(identity string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// ObjectIdentity returns the identity under which a Kubernetes object owns private refs in its
+// repository's shared clone: "Kind/namespace/name". The kind is needed: without it, a
+// ChangeTransferPolicy named foo-history and the ChangeTransferPolicyHistory of foo, both
+// namespace/name strings, could share refs.
+func ObjectIdentity(kind, namespace, name string) string {
+	return kind + "/" + namespace + "/" + name
+}
+
 // cloneKey returns the gitpaths key identifying this repository's shared on-disk clone: the repo URL as
 // reached through the GitRepository's SCM provider. Every identity with the same key shares the clone.
 func (g *EnvironmentOperations) cloneKey() gitpaths.Key {
