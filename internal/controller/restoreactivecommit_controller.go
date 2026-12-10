@@ -72,12 +72,12 @@ type RestoreActiveCommitReconciler struct {
 // leaves that note unchanged, so it does not stay pending and block promotion. status.blockedDrySha
 // is the dry SHA that was on the active branch; the
 // ChangeTransferPolicy does not open a pull request that would put it
-// back while the restore commit's note lacks Promoter-restore-unblocked-at. A pull request for a different
+// back while the restore commit is the active tip, released or not. A pull request for a different
 // proposed dry SHA may open, but nothing is auto-merged until that trailer is written. Setting
 // spec.blockEnvironment to false (it defaults to true) deletes this resource. The finalizer then
 // stamps Promoter-restore-unblocked-at before the object can disappear. Deleting it while the field
 // is still true does not stamp the trailer, so deleting the PromotionStrategy cannot release the
-// hold. It does not by itself propose the blocked dry SHA again: see
+// hold. Releasing it does not propose the blocked dry SHA again: see
 // ChangeTransferPolicyReconciler.skipPullRequestAfterRevert.
 func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)

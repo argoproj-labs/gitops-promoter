@@ -30,7 +30,8 @@ const (
 	// TrailerRestoreUnblockedAt marks a restore commit whose RestoreActiveCommit has spec.blockEnvironment
 	// set to false, so promotion may resume. Its value is an RFC 3339 timestamp. Written only to the
 	// promotion-history note (commit messages are immutable). Absence while Promoter-restored-from is
-	// present blocks auto-merge and blocks the blocked dry SHA. Deleting the RestoreActiveCommit does
+	// present blocks auto-merge. The blocked dry SHA stays blocked while the restore is the active tip,
+	// with or without this trailer. Deleting the RestoreActiveCommit does
 	// not write it.
 	TrailerRestoreUnblockedAt = "Promoter-restore-unblocked-at"
 	// TrailerShaDryActive is the trailer key used to store the SHA of the active dry commit.

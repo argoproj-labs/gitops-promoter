@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -4993,6 +4994,44 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 		Expect(skip).To(BeTrue())
 	})
 
+	// A pull request opened for the blocked dry SHA before the restore stays open (the restore only stops
+	// new ones from being opened). Releasing the restore lifts the auto-merge hold, but it must not let
+	// that pull request merge the version the restore rolled back.
+	It("does not auto-merge an open pull request for the blocked dry SHA after the restore is released", func() {
+		ctx := context.Background()
+		ctp := &promoterv1alpha1.ChangeTransferPolicy{
+			Name:      utils.ChangeTransferPolicyNameForEnvironment("merge-ps", "environment/dev"),
+			Namespace: "default",
+			Labels:    map[string]string{promoterv1alpha1.PromotionStrategyLabel: "merge-ps"},
+			Spec: promoterv1alpha1.ChangeTransferPolicySpec{
+				ActiveBranch: "environment/dev",
+				AutoMerge:    ptr.To(true),
+			},
+		}
+		ctp.Status.Proposed.Dry.Sha = proposedDry
+		pr := &promoterv1alpha1.PullRequest{
+			Name:      "merge-ps-dev",
+			Namespace: "default",
+			Labels: map[string]string{
+				promoterv1alpha1.PromotionStrategyLabel:    utils.KubeSafeLabel("merge-ps"),
+				promoterv1alpha1.ChangeTransferPolicyLabel: utils.KubeSafeLabel(ctp.Name),
+				promoterv1alpha1.EnvironmentLabel:          utils.KubeSafeLabel("environment/dev"),
+			},
+			Spec: promoterv1alpha1.PullRequestSpec{State: promoterv1alpha1.PullRequestOpen},
+		}
+		pr.Status.State = promoterv1alpha1.PullRequestOpen
+		pr.Status.ID = "1"
+		r := reconcilerWith(pr)
+		gate := revertGate{isRestoreTip: true, unblocked: true, blockedDrySha: proposedDry}
+
+		merged, err := r.mergePullRequests(ctx, ctp, gate)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(merged).To(BeNil())
+		got := &promoterv1alpha1.PullRequest{}
+		Expect(r.Get(ctx, ctrlclient.ObjectKeyFromObject(pr), got)).To(Succeed())
+		Expect(got.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+	})
+
 	// The ancestor decision and the restore marker both come from the clone. parentSha is an
 	// ancestor of activeSha; sideSha is not. A status body that merely contains the trailer is
 	// not a restore: the marker is the history note, then the commit trailers.
@@ -5202,7 +5241,10 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			Expect(skip).To(BeTrue())
 		})
 
-		It("does not block the blocked dry SHA once Promoter-restore-unblocked-at is present", func() {
+		// The proposed hydrated commit (sideSha) is not in the active history, which is what a squash
+		// promotion looks like: the active branch holds a new squash commit, not the proposed commit.
+		// Releasing the hold must not let the dry SHA the restore moved off be proposed again.
+		It("keeps blocking the blocked dry SHA after Promoter-restore-unblocked-at, even when proposed is not contained", func() {
 			Expect(os.WriteFile(path.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+proposedDry+`"}`), 0o644)).To(Succeed())
 			mustRunGit(workDir, "add", "-A")
 			mustRunGit(workDir, "commit", "-m", "parent with dry")
@@ -5224,7 +5266,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 
 			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gate, gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeFalse())
+			Expect(skip).To(BeTrue())
 		})
 
 		supersededRevert := func(name, activeSha string) *promoterv1alpha1.RestoreActiveCommit {

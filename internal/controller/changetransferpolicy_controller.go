@@ -1642,12 +1642,16 @@ func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoter
 //
 // A pending RestoreActiveCommit (status.restoredFrom still empty) blocks every proposed SHA without
 // touching git. Once the restore is recorded, the gate is the active tip's promotion-history note:
-// Promoter-restored-from without Promoter-restore-unblocked-at blocks the dry SHA the restore moved off
-// of. A restore commit is parented on the old active tip and the proposed branch is left where it
-// was, so the proposed SHA can already be contained in active. Creating a pull request then is
-// rejected by the SCM ("No commits between <branch> and <branch>-next"). That ancestor check runs
-// whenever the tip is a restore commit, blocked or unblocked, so the blocked dry SHA stays
-// unproposed until the hydrator writes a new commit to the proposed branch.
+// while the tip carries Promoter-restored-from, the dry SHA the restore moved off of is never
+// proposed again, whether or not Promoter-restore-unblocked-at has been stamped. The release only
+// lifts the auto-merge hold (see mergePullRequests). Keying this on the dry SHA rather than on git
+// ancestry is what makes it hold for squash promotions: the active branch then holds a squash
+// commit, not the proposed commit, so the proposed commit is never "contained" in active.
+//
+// A restore commit is parented on the old active tip and the proposed branch is left where it
+// was, so after a merge-commit promotion the proposed SHA can also already be contained in active.
+// Creating a pull request then is rejected by the SCM ("No commits between <branch> and
+// <branch>-next"), so that ancestor check still runs whenever the tip is a restore commit.
 func (r *ChangeTransferPolicyReconciler) skipPullRequestAfterRevert(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate, gitOperations *git.EnvironmentOperations) (bool, error) {
 	logger := log.FromContext(ctx)
 
@@ -1659,7 +1663,7 @@ func (r *ChangeTransferPolicyReconciler) skipPullRequestAfterRevert(ctx context.
 		return true, nil
 	}
 
-	if gate.isRestoreTip && !gate.unblocked && gate.blockedDrySha != "" && gate.blockedDrySha == ctp.Status.Proposed.Dry.Sha {
+	if gate.blocksDrySha(ctp.Status.Proposed.Dry.Sha) {
 		logger.Info("Restore commit blocks promotion of this dry SHA; not opening a pull request",
 			"branch", ctp.Spec.ActiveBranch,
 			"drySha", ctp.Status.Proposed.Dry.Sha,
@@ -1720,6 +1724,13 @@ type revertGate struct {
 	blockedDrySha string
 	isRestoreTip  bool
 	unblocked     bool
+}
+
+// blocksDrySha reports whether the restore at the active tip keeps drySha from being promoted. That
+// holds after Promoter-restore-unblocked-at too: the release lifts the auto-merge hold for new dry
+// SHAs, not for the one the restore rolled back.
+func (g revertGate) blocksDrySha(drySha string) bool {
+	return g.isRestoreTip && g.blockedDrySha != "" && g.blockedDrySha == drySha
 }
 
 // restoreActiveCommitSuperseded reports whether a recorded restore commit is strictly behind the active
@@ -1870,8 +1881,8 @@ func (r *ChangeTransferPolicyReconciler) ensureRestoreActiveCommitForRestoreTip(
 // evaluateRevertGate decides the restore hold for this reconcile. A RestoreActiveCommit whose restore
 // has not been recorded (status.restoredFrom != spec.sha) blocks every proposed SHA without reading
 // git. Once every live RestoreActiveCommit for this policy has a status, the gate is the active tip:
-// Promoter-restored-from without Promoter-restore-unblocked-at blocks auto-merge and blocks the dry SHA
-// the restore moved off of.
+// Promoter-restored-from blocks the dry SHA the restore moved off of for as long as the restore is the
+// tip, and blocks auto-merge until Promoter-restore-unblocked-at is stamped.
 func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) (revertGate, error) {
 	reverts, err := r.restoreActiveCommitsForPolicy(ctx, ctp)
 	if err != nil {
@@ -1904,7 +1915,8 @@ func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context,
 // environment is set to auto merge. A pending RestoreActiveCommit, or a restore tip whose note lacks
 // Promoter-restore-unblocked-at, blocks auto-merge for every proposed dry SHA. Deleting the
 // RestoreActiveCommit stamps that trailer and is what lets an open pull request merge, such as one
-// opened for a dry SHA that arrived after the restore.
+// opened for a dry SHA that arrived after the restore. The dry SHA the restore rolled back stays
+// blocked after the release (see revertGate.blocksDrySha).
 func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate) (*promoterv1alpha1.PullRequest, error) {
 	logger := log.FromContext(ctx)
 
@@ -1928,6 +1940,15 @@ func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, 
 	}
 	if gate.isRestoreTip && !gate.unblocked {
 		logger.Info("Restore commit blocks auto-merge until Promoter-restore-unblocked-at is stamped",
+			"branch", ctp.Spec.ActiveBranch,
+			"active", ctp.Status.Active.Hydrated.Sha,
+			"drySha", ctp.Status.Proposed.Dry.Sha)
+		return nil, nil
+	}
+	// A pull request opened for this dry SHA before the restore is left open (skipPullRequestAfterRevert
+	// only stops new ones), so the release must not auto-merge it.
+	if gate.blocksDrySha(ctp.Status.Proposed.Dry.Sha) {
+		logger.Info("Restore commit blocks auto-merge of the dry SHA it rolled back",
 			"branch", ctp.Spec.ActiveBranch,
 			"active", ctp.Status.Active.Hydrated.Sha,
 			"drySha", ctp.Status.Proposed.Dry.Sha)
