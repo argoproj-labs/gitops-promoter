@@ -82,7 +82,8 @@ The restore also shows up in the environment's promotion history, marked by `res
 > [!WARNING]
 > Releasing the RestoreActiveCommit does **not** put the blocked dry SHA back. While the restore commit is the active
 > tip, no pull request opens for the blocked dry SHA, whether promotions use merge commits, squash merges, or fast
-> forwards. Plan to fix forward: the environment resumes when a newer commit lands on the proposed branch.
+> forwards. Plan to fix forward: the environment resumes when a newer commit lands on the proposed branch. If the
+> rolled-back version turns out to be fine, [put it back](#putting-the-rolled-back-version-back) instead.
 
 1. Fix forward: get a new dry commit hydrated onto the environment's proposed branch.
 2. Set `spec.blockEnvironment` to `false` on the RestoreActiveCommit. The controller stamps
@@ -96,6 +97,17 @@ The restore also shows up in the environment's promotion history, marked by `res
    and setting the field to false on that object is how you release it. A restore done
    [by hand](#restoring-by-hand-no-activepath) gets that object the same way; you can still stamp the trailer with
    the script under [Lift the block](#lift-the-block).
+
+## Putting the rolled-back version back
+
+If the version you rolled back from turns out to be fine, create a RestoreActiveCommit whose `sha` is the hydrated
+commit the restore moved off of. For example, after going from A to B and restoring A, restore B. This is a restore
+like any other: the earlier RestoreActiveCommit is deleted, and the new one holds the environment and blocks A until
+you set its `blockEnvironment` to `false`.
+
+When you rolled back over more than one version, the versions newer than the one you put back stay blocked instead.
+For example, going from A to B to C, rolling back to A, and then restoring B blocks C, exactly like a rollback from C
+to B.
 
 ## Rollbacks written outside Promoter
 
