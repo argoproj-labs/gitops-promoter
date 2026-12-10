@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,7 +28,7 @@ var _ = Describe("GetOrCreate", func() {
 		key := uniqueKey("concurrent")
 		DeferCleanup(gitpaths.Delete, key)
 
-		var calls atomic.Int32
+		var calls, entered, returned atomic.Int32
 		release := make(chan struct{})
 		const callers = 16
 		paths := make([]string, callers)
@@ -37,15 +38,22 @@ var _ = Describe("GetOrCreate", func() {
 			go func() {
 				defer GinkgoRecover()
 				defer wg.Done()
+				entered.Add(1)
 				p, err := gitpaths.GetOrCreate(key, func() (string, error) {
 					calls.Add(1)
 					<-release
 					return "/repo/concurrent", nil
 				})
+				returned.Add(1)
 				Expect(err).NotTo(HaveOccurred())
 				paths[i] = p
 			}()
 		}
+		// Every caller is inside GetOrCreate while create runs, and none returns until create does: the others
+		// wait for it rather than running their own or returning early.
+		Eventually(calls.Load).Should(Equal(int32(1)))
+		Eventually(entered.Load).Should(Equal(int32(callers)))
+		Consistently(returned.Load, 100*time.Millisecond).Should(BeZero())
 		close(release)
 		wg.Wait()
 
