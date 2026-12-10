@@ -68,3 +68,7 @@ status:
     # prMergeTime: set when merged
     # mergedTargetSha: set once the merge is observed on the SCM; the commit the active branch points at afterwards
     # externallyMergedOrClosed: deprecated; use status.state merged-or-closed or unknown instead
+  restore: # set only while the active tip rolls the environment back, or while a RestoreActiveCommit restore is pending
+    blockedDryShas: # dry SHAs the rollback moved off of, newest first; never proposed while the rollback is the active tip
+      - 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432
+    held: true # false once the RestoreActiveCommit's spec.blockEnvironment is set to false

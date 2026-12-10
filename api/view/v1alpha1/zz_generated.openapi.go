@@ -60,6 +60,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		apiv1alpha1.ChangeTransferPolicyHistorySpec{}.OpenAPIModelName():                      schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyHistorySpec(ref),
 		apiv1alpha1.ChangeTransferPolicyHistoryStatus{}.OpenAPIModelName():                    schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyHistoryStatus(ref),
 		apiv1alpha1.ChangeTransferPolicyList{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyList(ref),
+		apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName():                    schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyRestoreStatus(ref),
 		apiv1alpha1.ChangeTransferPolicySpec{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicySpec(ref),
 		apiv1alpha1.ChangeTransferPolicyStatus{}.OpenAPIModelName():                           schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatus(ref),
 		apiv1alpha1.ClusterAzureDevOps{}.OpenAPIModelName():                                   schema_argoproj_labs_gitops_promoter_api_v1alpha1_ClusterAzureDevOps(ref),
@@ -1496,6 +1497,47 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyList(
 	}
 }
 
+func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyRestoreStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ChangeTransferPolicyRestoreStatus is how a rollback on the active branch holds promotion in one environment.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"blockedDryShas": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was rolled back more than once in a row, every version rolled back over is listed. While the rollback is the active tip, no pull request opens for any of them, whether or not it has been released. Empty while a RestoreActiveCommit's restore is still pending.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"held": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Held is true while nothing is auto-merged in this environment: until the rollback is released (its RestoreActiveCommit's spec.blockEnvironment is set to false), and while a RestoreActiveCommit's restore is still pending.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"held"},
+			},
+		},
+	}
+}
+
 func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1628,6 +1670,12 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatu
 							Ref:         ref(apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName()),
 						},
 					},
+					"restore": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Restore is set while the active branch's tip rolls this environment back to content it had before, or while a RestoreActiveCommit for this environment has not finished its restore. It is unset otherwise.",
+							Ref:         ref(apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1662,7 +1710,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatu
 			},
 		},
 		Dependencies: []string{
-			apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName(), apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

@@ -223,6 +223,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to evaluate revert gate: %w", err)
 	}
+	ctp.Status.Restore = gate.restoreStatus()
 
 	mergedProposedBranch, err := r.gitMergeStrategyOurs(ctx, gitOperations, &ctp)
 	if err != nil {
@@ -1730,8 +1731,22 @@ type revertGate struct {
 // blocksDrySha reports whether the restore at the active tip keeps drySha from being promoted: it is
 // one of the dry SHAs the restore moved off of. That holds after Promoter-restore-unblocked-at too:
 // the release lifts the auto-merge hold for new dry SHAs, not for the ones the restore rolled back.
-func (g revertGate) blocksDrySha(drySha string) bool {
-	return g.isRestoreTip && slices.Contains(g.blockedDryShas, drySha)
+func (gate revertGate) blocksDrySha(drySha string) bool {
+	return gate.isRestoreTip && slices.Contains(gate.blockedDryShas, drySha)
+}
+
+// restoreStatus is the gate as status.restore reports it, or nil when nothing is held or blocked.
+func (gate revertGate) restoreStatus() *promoterv1alpha1.ChangeTransferPolicyRestoreStatus {
+	if gate.pendingRevert != "" {
+		return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{Held: true}
+	}
+	if !gate.isRestoreTip {
+		return nil
+	}
+	return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
+		BlockedDryShas: gate.blockedDryShas,
+		Held:           !gate.unblocked,
+	}
 }
 
 // restoreActiveCommitSuperseded reports whether a recorded restore commit is strictly behind the active

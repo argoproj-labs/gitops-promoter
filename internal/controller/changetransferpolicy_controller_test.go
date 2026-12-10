@@ -374,6 +374,15 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(adopted.Status.BlockedDrySha).To(Equal(blockedDrySha))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
+				By("Reporting the hold on the ChangeTransferPolicy's status.restore")
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Restore).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
+						BlockedDryShas: []string{blockedDrySha},
+						Held:           true,
+					}))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
 				By("Marking the restore commit's note with Promoter-restored-from")
 				_, err = runGitCmd(ctx, gitPath, "fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 				Expect(err).NotTo(HaveOccurred())
@@ -412,6 +421,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(changeTransferPolicy.Status.PullRequest).ToNot(BeNil())
 					g.Expect(changeTransferPolicy.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestMerged))
 					g.Expect(changeTransferPolicy.Status.Active.Dry.Sha).To(Equal(laterDrySha))
+					g.Expect(changeTransferPolicy.Status.Restore).To(BeNil(), "the fix-forward is not a rollback, so nothing is held")
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				_, err = runGitCmd(ctx, gitPath, "fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)

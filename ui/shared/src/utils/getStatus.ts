@@ -39,7 +39,7 @@ export function getEnvironmentStatus(
 
   // After a restore, the proposed branch can still point at the dry SHA that was moved off active.
   // That is not a new change waiting to promote; the environment is settled until a newer commit
-  // arrives. blockedDrySha comes from a live RestoreActiveCommit, or from history once that CR is gone.
+  // arrives. The blocked dry SHAs come from the ChangeTransferPolicy's status.restore.
   if (proposedIsBlocked(env)) {
     return 'promoted';
   }

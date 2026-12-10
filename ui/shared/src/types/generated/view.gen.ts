@@ -272,6 +272,16 @@ export type components = {
              */
             observedGeneration?: number;
         };
+        /** @description ChangeTransferPolicyRestoreStatus is how a rollback on the active branch holds promotion in one environment. */
+        ChangeTransferPolicyRestoreStatus: {
+            /** @description BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was rolled back more than once in a row, every version rolled back over is listed. While the rollback is the active tip, no pull request opens for any of them, whether or not it has been released. Empty while a RestoreActiveCommit's restore is still pending. */
+            blockedDryShas?: string[];
+            /**
+             * @description Held is true while nothing is auto-merged in this environment: until the rollback is released (its RestoreActiveCommit's spec.blockEnvironment is set to false), and while a RestoreActiveCommit's restore is still pending.
+             * @default false
+             */
+            held: boolean;
+        };
         /** @description ChangeTransferPolicySpec defines the desired state of ChangeTransferPolicy */
         ChangeTransferPolicySpec: {
             /**
@@ -322,6 +332,8 @@ export type components = {
             proposed?: components["schemas"]["CommitBranchState"];
             /** @description PullRequest is the state of the pull request that was created for this ChangeTransferPolicy. */
             pullRequest?: components["schemas"]["PullRequestCommonStatus"];
+            /** @description Restore is set while the active branch's tip rolls this environment back to content it had before, or while a RestoreActiveCommit for this environment has not finished its restore. It is unset otherwise. */
+            restore?: components["schemas"]["ChangeTransferPolicyRestoreStatus"];
         };
         /** @description ClusterAzureDevOps is the Azure DevOps configuration of a ClusterScmProvider. It extends AzureDevOps with authentication that is only safe on a cluster-scoped resource, which only cluster admins can create. */
         ClusterAzureDevOps: {
