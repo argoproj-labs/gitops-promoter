@@ -231,14 +231,15 @@ func (g *EnvironmentOperations) adoptNotesCommit(ctx context.Context, notesSha s
 	if err != nil {
 		return err
 	}
-	if local[localRef] == notesSha {
-		return nil
+	if local[localRef] != notesSha {
+		_, stderr, err := g.runCmd(ctx, g.ClonePath(), "update-ref", localRef, notesSha)
+		g.forgetLocalRef(localRef)
+		if err != nil {
+			return fmt.Errorf("failed to update %q to the pushed notes commit %q: %w (stderr: %s)", localRef, notesSha, err, stderr)
+		}
 	}
-	_, stderr, err := g.runCmd(ctx, g.ClonePath(), "update-ref", localRef, notesSha)
-	g.forgetLocalRef(localRef)
-	if err != nil {
-		return fmt.Errorf("failed to update %q to the pushed notes commit %q: %w (stderr: %s)", localRef, notesSha, err, stderr)
-	}
+	// Other identities see notesSha as the remote tip next, and can take it from this ref instead of fetching.
+	rememberTip(g.ClonePath(), localRef, notesSha)
 	return nil
 }
 

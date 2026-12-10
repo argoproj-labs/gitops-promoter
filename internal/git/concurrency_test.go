@@ -570,6 +570,32 @@ var _ = Describe("History note writes", func() {
 		assertHealthy(envs[0].ClonePath())
 	})
 
+	It("lets another identity take the pushed notes commit without fetching it", func() {
+		s.addProposedBranch("proposed-0")
+		writer := s.newEnv("ChangeTransferPolicy/default/writer")
+		reader := s.newEnv("ChangeTransferPolicy/default/reader")
+		for _, env := range []*git.EnvironmentOperations{writer, reader} {
+			Expect(env.CloneRepo(ctx)).To(Succeed())
+		}
+		DeferCleanup(func() { Expect(writer.RemoveClone()).To(Succeed()) })
+		sha, err := writer.GetBranchSha(ctx, "proposed-0", "")
+		Expect(err).NotTo(HaveOccurred())
+		// Both identities start with every notes ref the remote has.
+		for _, env := range []*git.EnvironmentOperations{writer, reader} {
+			Expect(env.SnapshotRemoteRefs(ctx, "proposed-0")).To(Succeed())
+			Expect(env.FetchNotes(ctx)).To(Succeed())
+		}
+		Expect(writer.SetHistoryNote(ctx, sha, map[string][]string{"Writer": {"writer"}})).To(Succeed())
+
+		Expect(reader.SnapshotRemoteRefs(ctx, "proposed-0")).To(Succeed())
+		before := git.Stats()["fetch"].Count
+		Expect(reader.FetchNotes(ctx)).To(Succeed())
+		Expect(git.Stats()["fetch"].Count).To(Equal(before), "the reader fetched the notes commit the writer pushed")
+		note, err := reader.GetHistoryNote(ctx, sha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(map[string][]string{"Writer": {"writer"}}))
+	})
+
 	It("writes every note that queued behind a batch with one fetch and one push", func() {
 		const identities = 5
 		envs := make([]*git.EnvironmentOperations, identities)
