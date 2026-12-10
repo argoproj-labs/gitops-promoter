@@ -11,6 +11,8 @@ Use separate installs when you need hard isolation between Promoter deployments 
 - Different teams each run their own Promoter release with separate RBAC and configuration
 - Blue/green or canary controller upgrades where old and new installs coexist briefly
 - Environments where one cluster hosts multiple logically separate Promoter "tenants"
+- Tenants that must not be able to slow down or stop each other's promotions. Tenants of one install share its
+  controller process (see [Scope of tenant isolation](advanced-usage/multi-tenancy.md#scope-of-tenant-isolation))
 
 For namespace-scoped access control among PromotionStrategy users in a **single** install, see [Configuring Multi-Tenancy](advanced-usage/multi-tenancy.md). Instance ID partitioning is orthogonal: it scopes which install reconciles which CRs, not which namespaces users may write to.
 
