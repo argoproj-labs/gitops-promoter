@@ -24,6 +24,7 @@ import (
 	"maps"
 	"path"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -1641,9 +1642,9 @@ func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoter
 // left alone in both cases.
 //
 // A pending RestoreActiveCommit (status.restoredFrom still empty) blocks every proposed SHA without
-// touching git. Once the restore is recorded, the gate is the active tip's promotion-history note:
-// while the tip carries Promoter-restored-from, the dry SHA the restore moved off of is never
-// proposed again, whether or not Promoter-restore-unblocked-at has been stamped. The release only
+// touching git. Once the restore is recorded, the gate is the active tip (see restoreState): while
+// the tip is a rollback, the dry SHAs it moved off of are never proposed again, whether or not
+// Promoter-restore-unblocked-at has been stamped. The release only
 // lifts the auto-merge hold (see mergePullRequests). Keying this on the dry SHA rather than on git
 // ancestry is what makes it hold for squash promotions: the active branch then holds a squash
 // commit, not the proposed commit, so the proposed commit is never "contained" in active.
@@ -1718,19 +1719,19 @@ func (r *ChangeTransferPolicyReconciler) restoreActiveCommitsForPolicy(ctx conte
 
 // revertGate is the restore hold for one ChangeTransferPolicy reconcile. pendingRevert is set when
 // a RestoreActiveCommit for this policy has not finished its restore yet; otherwise isRestoreTip /
-// unblocked / blockedDrySha come from the active tip's promotion-history note.
+// unblocked / blockedDryShas come from restoreState for the active tip.
 type revertGate struct {
-	pendingRevert string
-	blockedDrySha string
-	isRestoreTip  bool
-	unblocked     bool
+	pendingRevert  string
+	blockedDryShas []string
+	isRestoreTip   bool
+	unblocked      bool
 }
 
-// blocksDrySha reports whether the restore at the active tip keeps drySha from being promoted. That
-// holds after Promoter-restore-unblocked-at too: the release lifts the auto-merge hold for new dry
-// SHAs, not for the one the restore rolled back.
+// blocksDrySha reports whether the restore at the active tip keeps drySha from being promoted: it is
+// one of the dry SHAs the restore moved off of. That holds after Promoter-restore-unblocked-at too:
+// the release lifts the auto-merge hold for new dry SHAs, not for the ones the restore rolled back.
 func (g revertGate) blocksDrySha(drySha string) bool {
-	return g.isRestoreTip && g.blockedDrySha != "" && g.blockedDrySha == drySha
+	return g.isRestoreTip && slices.Contains(g.blockedDryShas, drySha)
 }
 
 // restoreActiveCommitSuperseded reports whether a recorded restore commit is strictly behind the active
@@ -1760,9 +1761,13 @@ func commitNotInClone(err error) bool {
 }
 
 // deleteSupersededRestoreActiveCommits deletes RestoreActiveCommits for this policy whose recorded
-// restore commit is an ancestor of the active tip. The tip is the one calculateStatus just wrote.
+// restore commit is an ancestor of the active tip, and the one whose restore is still current once
+// its note carries Promoter-restore-unblocked-at (see deleteReleasedRestoreActiveCommit). The tip is
+// the one calculateStatus just wrote. A restore is still current while it is the tip or while the
+// commits on top of it leave activePath alone (git.RestoreBlock.RestoreSha); those commits do not
+// supersede it.
 // Deletion does not stamp Promoter-restore-unblocked-at. The new tip's note blocks promotion until
-// its RestoreActiveCommit has spec.blockEnvironment set to false. A pending object (no activeSha), one whose restore is still the tip, and one
+// its RestoreActiveCommit has spec.blockEnvironment set to false. A pending object (no activeSha), one whose restore is still the tip and not released, and one
 // whose restore commit is not in the clone are left alone. A missing commit is not behind the tip;
 // failing the reconcile on it would stop promotion until the object was deleted by hand. Other
 // ancestor-check errors still fail the reconcile. A cache that still lists a just-deleted object is
@@ -1777,10 +1782,29 @@ func (r *ChangeTransferPolicyReconciler) deleteSupersededRestoreActiveCommits(ct
 	if err != nil {
 		return err
 	}
+	if len(reverts) == 0 {
+		return nil
+	}
+	// A restore stays current under later commits that left activePath alone, so the object that
+	// recorded it is not superseded by them (see git.RestoreBlock.RestoreSha).
+	state, err := restoreState(ctx, ctp, gitOperations)
+	if err != nil {
+		return err
+	}
+	current := tip
+	if state.IsRestore {
+		current = state.RestoreSha
+	}
 	logger := log.FromContext(ctx)
 	for i := range reverts {
 		rc := &reverts[i]
 		if rc.Status.ActiveSha == "" {
+			continue
+		}
+		if rc.Status.ActiveSha == tip || rc.Status.ActiveSha == current {
+			if err := r.deleteReleasedRestoreActiveCommit(ctx, ctp, rc, gitOperations); err != nil {
+				return err
+			}
 			continue
 		}
 		isAncestor, err := gitOperations.CommitIsAncestor(ctx, rc.Status.ActiveSha, tip)
@@ -1808,11 +1832,40 @@ func (r *ChangeTransferPolicyReconciler) deleteSupersededRestoreActiveCommits(ct
 	return nil
 }
 
+// deleteReleasedRestoreActiveCommit deletes rc, whose restore is still current, when the restore's
+// promotion-history note already carries Promoter-restore-unblocked-at. The note releases the hold
+// whatever rc's spec.blockEnvironment says (for example when the trailer was pushed with git), so rc
+// has nothing left to release. Left in place it would read as holding the environment until the next
+// promotion superseded it. spec.blockEnvironment is left as it is, so the finalizer writes nothing.
+func (r *ChangeTransferPolicyReconciler) deleteReleasedRestoreActiveCommit(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, rc *promoterv1alpha1.RestoreActiveCommit, gitOperations *git.EnvironmentOperations) error {
+	note, err := gitOperations.GetHistoryNote(ctx, rc.Status.ActiveSha)
+	if err != nil {
+		return fmt.Errorf("failed to read promotion-history note for RestoreActiveCommit %q restore %q: %w", rc.Name, rc.Status.ActiveSha, err)
+	}
+	if len(note[constants.TrailerRestoreUnblockedAt]) == 0 {
+		return nil
+	}
+	// The UID precondition keeps this from deleting a new object created under the same name after
+	// rc was listed. A Conflict means rc is already gone and replaced; the next reconcile lists the
+	// new one.
+	if err := r.Delete(ctx, rc, client.Preconditions{UID: &rc.UID}); err != nil {
+		if k8s_errors.IsNotFound(err) || k8s_errors.IsConflict(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to delete released RestoreActiveCommit %q: %w", rc.Name, err)
+	}
+	log.FromContext(ctx).Info("Deleting RestoreActiveCommit whose restore is already released",
+		"restoreActiveCommit", rc.Name, "activeSha", rc.Status.ActiveSha)
+	r.Recorder.Eventf(ctp, nil, "Normal", constants.RestoreAlreadyReleasedReason, "Deleting", constants.RestoreAlreadyReleasedMessage, rc.Name, rc.Status.ActiveSha)
+	return nil
+}
+
 // ensureRestoreActiveCommitForRestoreTip creates a RestoreActiveCommit when the active tip is already a
-// blocked restore (Promoter-restored-from without Promoter-restore-unblocked-at) and this policy has no
-// live RestoreActiveCommit. That covers restores written by hand (or any other path that pushed a
-// restore commit without creating the CR): the object becomes the delete handle that stamps
-// Promoter-restore-unblocked-at. An unblocked tip is left alone so adopting it cannot re-hold
+// blocked rollback (see restoreState) and this policy has no live RestoreActiveCommit. That covers
+// restores written by hand and rollbacks written without Promoter at all (git revert, a pull request
+// merged outside Promoter): the object becomes the handle whose release stamps
+// Promoter-restore-unblocked-at. A rollback that does not carry Promoter-restored-from yet gets the
+// restore note first, so the release, history, and the UI treat it like any other restore. An unblocked tip is left alone so adopting it cannot re-hold
 // promotion. A tip that is not a restore, or one that lacks Promoter-restored-from's value, is a
 // no-op. The ChangeTransferPolicy must still be owned by a PromotionStrategy so
 // spec.promotionStrategyRef can be set; without that owner the create is skipped.
@@ -1830,12 +1883,9 @@ func (r *ChangeTransferPolicyReconciler) ensureRestoreActiveCommitForRestoreTip(
 		return nil
 	}
 
-	if err := gitOperations.LoadHistoryNotes(ctx, tip); err != nil {
-		return fmt.Errorf("failed to prefetch history note for active tip %q: %w", tip, err)
-	}
-	state, err := gitOperations.RestoreBlockState(ctx, tip, ctp.Spec.ActivePath)
+	state, err := restoreState(ctx, ctp, gitOperations)
 	if err != nil {
-		return fmt.Errorf("failed to read restore gate for active tip %q: %w", tip, err)
+		return err
 	}
 	if !state.IsRestore || state.Unblocked || state.RestoredFrom == "" {
 		return nil
@@ -1849,6 +1899,23 @@ func (r *ChangeTransferPolicyReconciler) ensureRestoreActiveCommitForRestoreTip(
 		log.FromContext(ctx).V(4).Info("active tip is a blocked restore but ChangeTransferPolicy has no PromotionStrategy owner; skipping RestoreActiveCommit adopt",
 			"tip", tip, "restoredFrom", state.RestoredFrom)
 		return nil
+	}
+
+	if !state.Marked {
+		// A rollback written outside Promoter gets the note a Promoter restore would have written, with
+		// Promoter-restored-from naming the earlier commit it put back. From here on it is an ordinary
+		// restore: the RestoreActiveCommit created below records it, its release stamps
+		// Promoter-restore-unblocked-at on this note, and history shows it as a restore.
+		// The note goes on the commit that rolled the content back, which later commits that left
+		// activePath alone may sit on top of.
+		if err := gitOperations.WriteRestoreNote(ctx, state.RestoreSha, state.RestoredFrom); err != nil {
+			return fmt.Errorf("failed to mark rollback %q of active branch %q as a restore of %q: %w", state.RestoreSha, ctp.Spec.ActiveBranch, state.RestoredFrom, err)
+		}
+		log.FromContext(ctx).Info("Marked rollback written outside Promoter as a restore",
+			"rollback", state.RestoreSha, "tip", tip, "restoredFrom", state.RestoredFrom, "branch", ctp.Spec.ActiveBranch)
+		// History may already list this commit as an ordinary one. Wake it now: if the create below
+		// fails, the retry sees the note and does not write (or wake) again.
+		r.enqueueChangeTransferPolicyHistory(ctp)
 	}
 
 	name := utils.KubeSafeUniqueName(ctp.Name + "-restore-" + state.RestoredFrom)
@@ -1880,9 +1947,9 @@ func (r *ChangeTransferPolicyReconciler) ensureRestoreActiveCommitForRestoreTip(
 
 // evaluateRevertGate decides the restore hold for this reconcile. A RestoreActiveCommit whose restore
 // has not been recorded (status.restoredFrom != spec.sha) blocks every proposed SHA without reading
-// git. Once every live RestoreActiveCommit for this policy has a status, the gate is the active tip:
-// Promoter-restored-from blocks the dry SHA the restore moved off of for as long as the restore is the
-// tip, and blocks auto-merge until Promoter-restore-unblocked-at is stamped.
+// git. Once every live RestoreActiveCommit for this policy has a status, the gate is the active tip
+// (see restoreState): a rollback blocks the dry SHAs it moved off of for as long as it is the tip, and
+// blocks auto-merge until Promoter-restore-unblocked-at is stamped.
 func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) (revertGate, error) {
 	reverts, err := r.restoreActiveCommitsForPolicy(ctx, ctp)
 	if err != nil {
@@ -1895,20 +1962,35 @@ func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context,
 		}
 	}
 
-	// One git log for the active tip's promotion-history note. RestoreBlockState reads that note
-	// twice when the tip is a restore, and GetHistoryNote does not fill the cache on a miss.
-	if err := gitOperations.LoadHistoryNotes(ctx, ctp.Status.Active.Hydrated.Sha); err != nil {
-		return revertGate{}, fmt.Errorf("failed to prefetch history note for active tip %q: %w", ctp.Status.Active.Hydrated.Sha, err)
-	}
-	state, err := gitOperations.RestoreBlockState(ctx, ctp.Status.Active.Hydrated.Sha, ctp.Spec.ActivePath)
+	state, err := restoreState(ctx, ctp, gitOperations)
 	if err != nil {
-		return revertGate{}, fmt.Errorf("failed to read restore gate for active tip %q: %w", ctp.Status.Active.Hydrated.Sha, err)
+		return revertGate{}, err
 	}
 	return revertGate{
-		isRestoreTip:  state.IsRestore,
-		unblocked:     state.Unblocked,
-		blockedDrySha: state.BlockedDrySha,
+		isRestoreTip:   state.IsRestore,
+		unblocked:      state.Unblocked,
+		blockedDryShas: state.BlockedDryShas,
 	}, nil
+}
+
+// restoreState is git.RestoreBlockState for the active tip, with the proposed commit as the promotion
+// in flight: a rollback that does not carry Promoter-restored-from is ignored when the active tip is
+// the proposed commit (a fast-forward promotion) or has the same content as it. That tip is the
+// proposed commit being merged (for example a dry branch that was reset to an older commit and
+// promoted through a pull request), not a rollback, and its promotion-history note may not have been
+// written yet when this reconcile reads it.
+func restoreState(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) (git.RestoreBlock, error) {
+	tip := ctp.Status.Active.Hydrated.Sha
+	// One git log for the active tip's promotion-history note. RestoreBlockState reads that note
+	// more than once when the tip is a restore, and GetHistoryNote does not fill the cache on a miss.
+	if err := gitOperations.LoadHistoryNotes(ctx, tip); err != nil {
+		return git.RestoreBlock{}, fmt.Errorf("failed to prefetch history note for active tip %q: %w", tip, err)
+	}
+	state, err := gitOperations.RestoreBlockState(ctx, tip, ctp.Spec.ActivePath, ctp.Status.Proposed.Hydrated.Sha)
+	if err != nil {
+		return git.RestoreBlock{}, fmt.Errorf("failed to read restore gate for active tip %q: %w", tip, err)
+	}
+	return state, nil
 }
 
 // mergePullRequests tries to merge the pull request if all the checks have passed and the
