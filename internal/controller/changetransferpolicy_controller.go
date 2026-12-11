@@ -223,7 +223,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, fmt.Errorf("failed to evaluate revert gate: %w", err)
 	}
 
-	mergedProposedBranch, err := r.gitMergeStrategyOurs(ctx, gitOperations, &ctp)
+	mergedProposedBranch, err := r.gitMergeStrategyOurs(ctx, gitOperations, &ctp, gate)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to git merge for conflict resolution: %w", err)
 	}
@@ -1396,6 +1396,72 @@ func pullRequestStatusFreezesSpec(pr *promoterv1alpha1.PullRequest) bool {
 	}
 }
 
+// pullRequestSpecState returns the spec.state createOrUpdatePullRequest applies: open for a new pull
+// request (prExists is false), the existing state otherwise. withdrawReason is set when that takes
+// back a merge request because it still names an older proposed commit.
+func pullRequestSpecState(ctp *promoterv1alpha1.ChangeTransferPolicy, existingPR *promoterv1alpha1.PullRequest, prExists bool) (state promoterv1alpha1.PullRequestState, withdrawReason string) {
+	if !prExists {
+		return promoterv1alpha1.PullRequestOpen, ""
+	}
+	if existingPR.Spec.State != promoterv1alpha1.PullRequestMerged {
+		return existingPR.Spec.State, ""
+	}
+	if existingPR.Spec.MergeSha != ctp.Status.Proposed.Hydrated.Sha {
+		return promoterv1alpha1.PullRequestOpen,
+			fmt.Sprintf("proposed commit moved from %s to %s", existingPR.Spec.MergeSha, ctp.Status.Proposed.Hydrated.Sha)
+	}
+	return promoterv1alpha1.PullRequestMerged, ""
+}
+
+// recordMergeRequestWithdrawn logs and emits the event for a merge request that was taken back. pr is
+// the pull request as it was before the withdrawal, so spec.mergeSha is the commit the request named.
+func (r *ChangeTransferPolicyReconciler) recordMergeRequestWithdrawn(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, pr *promoterv1alpha1.PullRequest, reason string) {
+	log.FromContext(ctx).Info("Withdrew merge request",
+		"pullRequest", pr.Name,
+		"reason", reason,
+		"requestedMergeSha", pr.Spec.MergeSha,
+		"proposed", ctp.Status.Proposed.Hydrated.Sha)
+	r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestMergeWithdrawnReason, "WithdrawingMergeRequest", constants.PullRequestMergeWithdrawnMessage, pr.Name, reason)
+}
+
+// withdrawStaleMergeRequest sets a pull request this reconcile did not otherwise apply back to open
+// when an earlier reconcile asked for its merge and it still names an older proposed commit. A pull
+// request that has reached a terminal status, or is terminating, is left alone: its spec is a
+// history snapshot.
+func (r *ChangeTransferPolicyReconciler) withdrawStaleMergeRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) error {
+	prl := &promoterv1alpha1.PullRequestList{}
+	if err := r.List(ctx, prl, ctpPullRequestListOptions(ctp)); err != nil {
+		return fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %q to withdraw a stale merge request: %w", ctp.Name, err)
+	}
+	if len(prl.Items) > 1 {
+		return tooManyPRsError(prl)
+	}
+	if len(prl.Items) == 0 {
+		return nil
+	}
+
+	pullRequest := &prl.Items[0]
+	state, reason := pullRequestSpecState(ctp, pullRequest, true)
+	if reason == "" || state != promoterv1alpha1.PullRequestOpen ||
+		pullRequestStatusFreezesSpec(pullRequest) || !pullRequest.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
+	// Carry the observed resourceVersion: a pull request changed since it was listed (for example a person
+	// closed it) must not be set back to open from a stale read. The conflict error requeues the reconcile,
+	// which decides again from a fresh read.
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(pullRequest, ptr.To(promoterv1alpha1.PullRequestOpen), true).
+		WithResourceVersion(pullRequest.ResourceVersion)
+	pr := &promoterv1alpha1.PullRequest{}
+	pr.Name = pullRequest.Name
+	pr.Namespace = pullRequest.Namespace
+	if err := r.Patch(ctx, pr, utils.ApplyPatch{ApplyConfig: prApply}, client.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), client.ForceOwnership); err != nil {
+		return fmt.Errorf("failed to withdraw stale merge request on PullRequest %q: %w", pullRequest.Name, err)
+	}
+	r.recordMergeRequestWithdrawn(ctx, ctp, pullRequest, reason)
+	return nil
+}
+
 func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations, gate revertGate) (*promoterv1alpha1.PullRequest, error) {
 	logger := log.FromContext(ctx)
 	if ctp.Status.Proposed.Dry.Sha == ctp.Status.Active.Dry.Sha {
@@ -1406,7 +1472,9 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		// If there's a PullRequest resource, enqueue it so it quickly realizes it's already merged
 		// (thus the matching active/proposed dry shas) and gets cleaned up.
 		r.enqueuePullRequestsForCTP(ctx, ctp)
-		return nil, nil
+		// A merge request for an older proposed commit must not stay in place while the pull request
+		// waits to be cleaned up: the PullRequest controller would keep trying to merge it.
+		return nil, r.withdrawStaleMergeRequest(ctx, ctp)
 	}
 
 	logger.V(4).Info("Proposed dry sha, does not match active", "proposedDrySha", ctp.Status.Proposed.Dry.Sha, "activeDrySha", ctp.Status.Active.Dry.Sha)
@@ -1416,7 +1484,7 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		return nil, err
 	}
 	if skip {
-		return nil, nil
+		return nil, r.withdrawStaleMergeRequest(ctx, ctp)
 	}
 
 	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
@@ -1525,11 +1593,7 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		commitMessage = assembleCommitMessageWithTrailers(baseCommitMessage, commitTrailers)
 	}
 
-	// Determine the state: preserve existing state if PR exists, otherwise default to open
-	prState := promoterv1alpha1.PullRequestOpen
-	if prExists {
-		prState = existingPR.Spec.State
-	}
+	prState, withdrawReason := pullRequestSpecState(ctp, existingPR, prExists)
 
 	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
 	if err != nil {
@@ -1589,6 +1653,9 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		logger.V(4).Info("Created pull request", "pullRequest", pr.Name)
 	} else {
 		logger.V(4).Info("Applied pull request", "pullRequest", pr.Name)
+	}
+	if withdrawReason != "" {
+		r.recordMergeRequestWithdrawn(ctx, ctp, existingPR, withdrawReason)
 	}
 
 	return pr, nil
@@ -2013,7 +2080,7 @@ func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, 
 // Returns true if a merge was performed (and therefore the proposed branch tip on origin is now ahead of
 // ctp.Status.Proposed.Hydrated.Sha as set by calculateStatus). Callers should requeue rather than continue this
 // reconcile when true is returned, so that the next reconcile re-derives Status.Proposed from the new tip.
-func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Context, gitOperations *git.EnvironmentOperations, ctp *promoterv1alpha1.ChangeTransferPolicy) (bool, error) {
+func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Context, gitOperations *git.EnvironmentOperations, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate) (bool, error) {
 	logger := log.FromContext(ctx)
 
 	proposedSha := ctp.Status.Proposed.Hydrated.Sha
@@ -2039,10 +2106,11 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 	// If we have a conflict, perform a merge with "ours" strategy
 	logger.Info("Conflicts detected, performing merge with 'ours' strategy", "proposed", ctp.Spec.ProposedBranch, "active", ctp.Spec.ActiveBranch, "activePath", ctp.Spec.ActivePath)
 
+	var resolvedSha, resolutionSha string
 	if ctp.Spec.ActivePath != "" {
-		err = gitOperations.MergeWithOursStrategyForPath(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath)
+		resolvedSha, resolutionSha, err = gitOperations.MergeWithOursStrategyForPath(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath)
 	} else {
-		err = gitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+		resolvedSha, resolutionSha, err = gitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 	}
 	if err != nil {
 		return false, fmt.Errorf("failed to merge branches %q and %q with 'ours' strategy: %w", ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, err)
@@ -2050,7 +2118,96 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 
 	r.Recorder.Eventf(ctp, nil, "Normal", constants.ResolvedConflictReason, "ResolvingConflict", constants.ResolvedConflictMessage, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 
+	// A restore that holds promotion takes back a pending merge request through the skip path, which
+	// withdraws it because its commit moved. Moving it to the resolution commit would let it survive the
+	// hold, so leave it to be withdrawn.
+	if restoreHoldsPromotion(gate) {
+		log.FromContext(ctx).Info("Restore holds promotion; not carrying a merge request over conflict resolution",
+			"resolvedSha", resolvedSha, "resolutionSha", resolutionSha)
+		return true, nil
+	}
+	if err := r.carryMergeRequestOverConflictResolution(ctx, ctp, resolvedSha, resolutionSha); err != nil {
+		return true, err
+	}
+
 	return true, nil
+}
+
+// restoreHoldsPromotion reports whether gate holds promotion back for a restore: a restore is still
+// pending, or the active tip is a restore commit that has not been unblocked. It covers every case in
+// which skipPullRequestAfterRevert or mergePullRequests holds back a merge for a restore, and errs on the
+// side of holding.
+func restoreHoldsPromotion(gate revertGate) bool {
+	return gate.pendingRevert != "" || (gate.isRestoreTip && !gate.unblocked)
+}
+
+// carryMergeRequestOverConflictResolution points a pending merge request at resolutionSha, the commit a
+// conflict resolution just pushed on top of resolvedSha, so the next reconcile does not withdraw it as
+// stale.
+//
+// The resolution commit is built on the commit the merge request names (its first parent), and it
+// promotes the same content: the "ours" merge keeps that commit's tree, and the activePath variant
+// keeps it inside activePath, taking only what is already on the active branch outside it. The
+// request, whether autoMerge or a person made it, therefore still describes what will be merged.
+//
+// The commit message's proposed hydrated SHA trailer is moved to resolutionSha with mergeSha. The SCM can
+// merge the carried request before the next reconcile refreshes the message, and the merge commit and its
+// promotion history note must name the hydrated commit that was merged.
+//
+// Only a request that names exactly resolvedSha is carried over. The apply carries the
+// pull request's resourceVersion, so a pull request that changed since it was read (for example a
+// person set it back to open) is not overwritten; the conflict error requeues the reconcile, and the
+// request is then withdrawn as stale like any other. A failure here likewise leaves the request to
+// be withdrawn, which is the behavior without this step.
+func (r *ChangeTransferPolicyReconciler) carryMergeRequestOverConflictResolution(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, resolvedSha, resolutionSha string) error {
+	prl := &promoterv1alpha1.PullRequestList{}
+	if err := r.List(ctx, prl, ctpPullRequestListOptions(ctp)); err != nil {
+		return fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %q to carry a merge request over conflict resolution: %w", ctp.Name, err)
+	}
+	if len(prl.Items) > 1 {
+		return tooManyPRsError(prl)
+	}
+	if len(prl.Items) == 0 {
+		return nil
+	}
+
+	pullRequest := &prl.Items[0]
+	if pullRequest.Spec.State != promoterv1alpha1.PullRequestMerged ||
+		pullRequest.Spec.MergeSha != resolvedSha ||
+		pullRequestStatusFreezesSpec(pullRequest) || !pullRequest.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
+	// A shallow copy is enough: only string fields change, and the apply configuration only reads it.
+	carried := *pullRequest
+	carried.Spec.MergeSha = resolutionSha
+	carried.Spec.Commit.Message = replaceProposedHydratedShaTrailer(pullRequest.Spec.Commit.Message, resolvedSha, resolutionSha)
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(&carried, nil, true).
+		WithResourceVersion(pullRequest.ResourceVersion)
+	pr := &promoterv1alpha1.PullRequest{}
+	pr.Name = pullRequest.Name
+	pr.Namespace = pullRequest.Namespace
+	if err := r.Patch(ctx, pr, utils.ApplyPatch{ApplyConfig: prApply}, client.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), client.ForceOwnership); err != nil {
+		return fmt.Errorf("failed to carry merge request on PullRequest %q over conflict resolution: %w", pullRequest.Name, err)
+	}
+	log.FromContext(ctx).Info("Carried merge request over conflict resolution",
+		"pullRequest", pullRequest.Name,
+		"resolvedSha", resolvedSha,
+		"mergeSha", resolutionSha)
+	return nil
+}
+
+// replaceProposedHydratedShaTrailer returns message with its proposed hydrated SHA trailer line, as
+// trailers.String writes it, changed from oldSha to newSha. Other lines are left as they are.
+func replaceProposedHydratedShaTrailer(message, oldSha, newSha string) string {
+	prefix := constants.TrailerShaHydratedProposed + ": "
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		if line == prefix+oldSha {
+			lines[i] = prefix + newSha
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // handleFinalizer ensures ChangeTransferPolicyPullRequestCleanupFinalizer is on the CTP while it exists so deletion
