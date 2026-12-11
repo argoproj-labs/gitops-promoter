@@ -466,11 +466,11 @@ func (r *ChangeTransferPolicyReconciler) calculateStatus(ctx context.Context, ct
 	logger := log.FromContext(ctx)
 
 	// TODO: consider parallelizing parts of this function that are network-bound work. This requires the git library
-	// to be made concurrency-safe for a single identity first; today its EnvironmentOperations methods share one
-	// on-disk clone and must be called sequentially (see the internal/git package documentation).
+	// to allow it first; today the methods of one EnvironmentOperations instance must be called sequentially, and
+	// the clone's lock runs them one at a time anyway (see the internal/git package documentation).
 
 	// GetBranchSha skips the network fetch for a branch when the remote snapshot taken at the start of
-	// the reconcile shows this identity's clone already has the remote tip. In the common steady state
+	// the reconcile shows the repository's clone already has the remote tip. In the common steady state
 	// (nothing changed since the last reconcile) this avoids paying for a fetch on either branch. A
 	// branch missing from the remote (for example not created yet) falls back to a real fetch, which
 	// reports the error.

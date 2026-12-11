@@ -52,6 +52,12 @@ var fullObjectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 // LoadCommits prefetches commit metadata for the given SHAs into this instance's per-reconcile
 // cache, so that later per-SHA reads are served from memory instead of spawning a git process each.
 func (g *EnvironmentOperations) LoadCommits(ctx context.Context, shas ...string) error {
+	unlock := g.lock()
+	defer unlock()
+	return g.loadCommits(ctx, shas...)
+}
+
+func (g *EnvironmentOperations) loadCommits(ctx context.Context, shas ...string) error {
 	if g.ClonePath() == "" {
 		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
@@ -61,6 +67,12 @@ func (g *EnvironmentOperations) LoadCommits(ctx context.Context, shas ...string)
 
 // LoadCommitAndMetadataBlobs prefetches each commit and its activePath hydrator.metadata blob.
 func (g *EnvironmentOperations) LoadCommitAndMetadataBlobs(ctx context.Context, activePath string, shas ...string) error {
+	unlock := g.lock()
+	defer unlock()
+	return g.loadCommitAndMetadataBlobs(ctx, activePath, shas...)
+}
+
+func (g *EnvironmentOperations) loadCommitAndMetadataBlobs(ctx context.Context, activePath string, shas ...string) error {
 	if g.ClonePath() == "" {
 		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
@@ -89,6 +101,12 @@ func (g *EnvironmentOperations) LoadCommitAndMetadataBlobs(ctx context.Context, 
 // Prefetch is best-effort: git log fails the whole batch when any SHA is missing, in which case
 // GetHistoryNote reads each note individually as before.
 func (g *EnvironmentOperations) LoadHistoryNotes(ctx context.Context, shas ...string) error {
+	unlock := g.lock()
+	defer unlock()
+	return g.loadHistoryNotes(ctx, shas...)
+}
+
+func (g *EnvironmentOperations) loadHistoryNotes(ctx context.Context, shas ...string) error {
 	gitPath := g.ClonePath()
 	if gitPath == "" {
 		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)

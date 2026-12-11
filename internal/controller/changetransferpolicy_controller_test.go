@@ -4793,9 +4793,6 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 		Expect(k8sClient.Delete(ctx, gitRepo)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
-		if gitOps != nil {
-			_ = gitOps.RemoveClone()
-		}
 		_ = os.RemoveAll(gitPath)
 	})
 
@@ -5085,9 +5082,6 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 		})
 
 		AfterEach(func() {
-			if gitOps != nil {
-				_ = gitOps.RemoveClone()
-			}
 			_ = os.RemoveAll(bareDir)
 			_ = os.RemoveAll(workDir)
 		})

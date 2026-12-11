@@ -2,34 +2,63 @@
 //
 // # Clones
 //
-// EnvironmentOperations interacts with a single on-disk clone of a repository. Each clone is keyed by
-// repo URL + a caller-supplied identity (see NewEnvironmentOperations), so every distinct identity
-// gets its own clone. Operations that do not need a clone are implemented as
-// package-level functions that accept a GitOperationsProvider and a GitRepository (for example
-// LsRemote); prefer those when no clone is required, as they hold no state.
+// EnvironmentOperations works on an on-disk bare repository that is shared by every caller using the
+// same repository through the same SCM provider (see gitpaths.Key): one clone per repository, however
+// many objects reconcile against it. Callers share the clone's refs as well as its objects:
+//
+//	remote refs/heads/<branch>  ->  refs/remotes/origin/<branch>   (TrackingRef)
+//	remote refs/notes/<name>    ->  refs/notes/<name>
+//
+// So a branch or notes ref that one caller fetched is already up to date for the next caller, which
+// then skips its own fetch.
+//
+// Operations that do not need a clone are implemented as package-level functions that accept a
+// GitOperationsProvider and a GitRepository (for example LsRemote); prefer those when no clone is
+// required, as they hold no state.
 //
 // # Concurrency
 //
-// EnvironmentOperations is NOT safe for concurrent use within a single identity. Its methods shell
-// out to git against one bare repository (refs, FETCH_HEAD, and the object store), so concurrent
-// calls for the same identity can corrupt that state or compute a result from a mix of versions.
-// Callers MUST serialize all operations for a given identity. (Callers that already process one
-// owner at a time, such as a controller whose work queue serializes reconciles per object, get this
-// for free.)
+// Each clone has a mutex (see shared_clone.go). Every exported EnvironmentOperations method that runs
+// git in the clone holds it for as long as the method runs, so EnvironmentOperations for DIFFERENT
+// callers may be used concurrently, also on the same repository: their methods run one at a time per
+// clone. Only the part of a method that works in the clone is locked. A probe of the remote
+// (ls-remote) that a method starts with runs before the lock is taken.
 //
-// Because each identity has its own clone, EnvironmentOperations for DIFFERENT identities are
-// independent and may be used concurrently. The one exception is remote operations: two identities
-// targeting the same repo and branch (for example two owners pushing the same branch) can lose a
-// race on the remote ref. That failure is transient and non-corrupting — git updates refs atomically
-// and quarantines incoming objects — so retrying (re-fetching and recomputing) eventually succeeds.
+// The mutex is not reentrant. MAINTAINER NOTE: an exported method takes the lock and calls an
+// unexported implementation; unexported methods never take it and never call an exported method that
+// does. A violation deadlocks the first time the path runs.
+//
+// The lock covers one method call, not a reconcile, so between two calls of one caller another caller
+// can move a shared ref: fetch the same branch, or fetch or push the notes. Three rules keep that
+// harmless:
+//
+//   - A caller keeps working on the branch tips it read. GetBranchSha records the tip it returns in
+//     the instance, and HasConflict, the merges, RestoreActiveBranch and GetRevListFirstParent resolve
+//     a tracking ref to that recorded commit instead of reading the ref again.
+//   - A ref only moves to a state the remote had. Fetches force the local ref to the remote's, and
+//     SetHistoryNote, the one operation that writes a ref locally, puts the notes ref back when its
+//     push fails. A note is therefore visible to other callers only once it is on the remote.
+//   - Notes are read through the notes ref as it is at that moment, which can be newer than what the
+//     caller fetched. That is the same as having fetched a moment later.
+//
+// A single EnvironmentOperations instance is still NOT safe for concurrent use: its per-reconcile
+// caches are not locked. Callers construct one per reconcile and use it from one goroutine.
+//
+// Remote operations can still race with writers outside the process, and two callers pushing the same
+// branch can lose a race on the remote ref. That failure is transient and non-corrupting, so retrying
+// (re-fetching and recomputing) eventually succeeds.
+//
+// Git's automatic gc runs detached in the shared clone, outside the lock. Git keeps the repository
+// consistent under it; the two failures it can cause for a concurrent command are retried (see
+// retryAfterFailure).
 //
 // The package-level functions that do not use a clone (LsRemote, AddTrailerToCommitMessage,
 // ParseTrailersFromMessage) are concurrency-safe.
 //
 // # Clone
 //
-// CloneRepo creates a bare repository: an object store and refs, with no work tree and no index.
-// It downloads no branch history. Callers fetch the refs they need, and the remote has no fetch
+// CloneRepo creates the bare repository if no caller has yet: an object store and refs, with no work
+// tree and no index. It downloads no branch history. Callers fetch the refs they need, and the remote has no fetch
 // refspec, so a fetch cannot pull every branch by default. Blobs stay promisor objects until a
 // command reads file contents.
 //
@@ -50,13 +79,6 @@
 // GetRevListFirstParent, GetTrailers) assume the commit is present; GetHydratorNote assumes
 // FetchNotes ran. These are forward ordering requirements satisfied by the controller's call
 // sequence; they are documented per method but not enforced here.
-//
-// # Future work
-//
-// The per-identity-clone model trades disk space for safety. In the future the library could be made
-// concurrency-safe within a single identity (for example by serializing access to each clone with a
-// lock), which would in turn allow multiple identities for the same repo to share one clone to save
-// disk space. Those improvements are intentionally left for later.
 package git
 
 import (
@@ -87,12 +109,12 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/utils/gitpaths"
 )
 
-// EnvironmentOperations provides methods for interacting with a specific clone of a Git repository.
+// EnvironmentOperations provides methods for interacting with a Git repository through the
+// repository's shared on-disk clone.
 //
-// EnvironmentOperations is NOT safe for concurrent use within a single identity: its methods operate
-// on one bare on-disk repository, so callers must serialize all operations for a given identity.
-// Distinct identities use distinct repositories and are independent (see the package documentation
-// for details, including the remote-operation caveat).
+// One instance is NOT safe for concurrent use: its caches are not locked, so callers construct one per
+// reconcile and use it from one goroutine. Distinct instances may be used concurrently, also on the
+// same repository: the clone's lock serializes their methods (see the package documentation).
 type EnvironmentOperations struct {
 	gap     scms.GitOperationsProvider
 	gitRepo *v1alpha1.GitRepository
@@ -105,7 +127,9 @@ type EnvironmentOperations struct {
 	remoteRefs map[string]string
 
 	// localRefs caches local ref tips read by localRefShas, keyed by full ref name, with "" for refs
-	// that do not exist locally. Entries are dropped whenever this instance changes the ref.
+	// that do not exist locally. Entries are dropped whenever this instance changes the ref. Another
+	// instance can move a ref in the shared clone without this cache noticing, so an entry is the tip
+	// this instance last read, not necessarily the ref's current one (see localRefMatches, pinnedRev).
 	localRefs map[string]string
 
 	// historyNotes caches raw promotion-history notes by lowercase commit SHA, filled by
@@ -151,9 +175,8 @@ func gitCommandContext(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 // NewEnvironmentOperations creates a new EnvironmentOperations instance. The identity parameter is an opaque,
-// caller-supplied identifier (for example the owning object's namespace/name); together with the repo URL it forms
-// the clone key, so each identity gets its own on-disk clone. Each identity corresponds to a single environment, so
-// the active branch is not part of the key. Callers must serialize operations for a given identity.
+// caller-supplied identifier (for example the owning object's namespace/name) that names the caller in logs. It
+// does not select a clone: every instance for the same repository and SCM provider works in the same one.
 func NewEnvironmentOperations(gitRepo *v1alpha1.GitRepository, gap scms.GitOperationsProvider, identity string) *EnvironmentOperations {
 	return &EnvironmentOperations{
 		gap:          gap,
@@ -167,56 +190,56 @@ func NewEnvironmentOperations(gitRepo *v1alpha1.GitRepository, gap scms.GitOpera
 	}
 }
 
-// cloneKey returns the gitpaths key identifying this environment's on-disk clone.
-//
-// The key is the repo URL plus the caller-supplied identity, so each identity gets its own clone. This keeps
-// concurrent callers that share a repository from interleaving local git operations on a shared working copy.
+// cloneKey returns the gitpaths key identifying this repository's shared on-disk clone: the repo URL as
+// reached through the GitRepository's SCM provider. Every instance with the same key shares the clone and
+// its lock.
 func (g *EnvironmentOperations) cloneKey() gitpaths.Key {
 	return gitpaths.Key{
-		RepoURL:  g.gap.GetGitHttpsRepoUrl(*g.gitRepo),
-		Identity: g.identity,
+		RepoURL:           g.gap.GetGitHttpsRepoUrl(*g.gitRepo),
+		ProviderKind:      g.gitRepo.SCMCallSCMProviderKind(),
+		ProviderNamespace: g.gitRepo.SCMCallSCMProviderNamespace(),
+		ProviderName:      g.gitRepo.SCMCallSCMProvider(),
 	}
 }
 
-// ClonePath returns the on-disk path of this environment's registered clone, or "" if it has not been cloned.
+// ClonePath returns the on-disk path of the repository's shared clone, or "" if it has not been cloned.
 //
-// ClonePath is concurrency-safe: it only reads from the process-wide clone registry (a sync.Map).
+// ClonePath is concurrency-safe: it only reads from the process-wide clone registry.
 func (g *EnvironmentOperations) ClonePath() string {
 	return gitpaths.Get(g.cloneKey())
 }
 
-// CloneRepo prepares a bare on-disk repository for this identity if one does not already exist.
-// No branch history is downloaded. Callers fetch the refs they need; the remote has no fetch
-// refspec, so a later fetch cannot pull every branch by default.
+// CloneRepo creates the repository's shared bare clone if no caller has yet. Concurrent calls for the
+// same repository create it once. No branch history is downloaded. Callers fetch the refs they need;
+// the remote has no fetch refspec, so a later fetch cannot pull every branch by default.
 func (g *EnvironmentOperations) CloneRepo(ctx context.Context) error {
 	if g.ClonePath() != "" {
-		// Already cloned
 		return nil
 	}
-
 	logger := log.FromContext(ctx)
-
-	path, err := os.MkdirTemp("", "*")
-	if err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
-	}
-	logger.V(4).Info("Created directory", "directory", path)
-
-	start := time.Now()
-	stdout, stderr, err := g.initClone(ctx, path)
-	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationClone, metrics.GitOperationResultFromError(err), time.Since(start))
-	if err != nil {
-		logger.Error(err, "Cloned repo failed", "repo", g.gap.GetGitHttpsRepoUrl(*g.gitRepo), "stdout", stdout, "stderr", stderr)
-		if removeErr := os.RemoveAll(path); removeErr != nil {
-			err = fmt.Errorf("%w (failed to remove incomplete clone %q: %w)", err, path, removeErr)
+	_, err := gitpaths.GetOrCreate(g.cloneKey(), func() (string, error) {
+		path, err := os.MkdirTemp("", "*")
+		if err != nil {
+			return "", fmt.Errorf("failed to create temp directory: %w", err)
 		}
-		return err
+		logger.V(4).Info("Created directory", "directory", path)
+
+		start := time.Now()
+		stdout, stderr, err := g.initClone(ctx, path)
+		metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationClone, metrics.GitOperationResultFromError(err), time.Since(start))
+		if err != nil {
+			logger.Error(err, "Cloned repo failed", "repo", g.gap.GetGitHttpsRepoUrl(*g.gitRepo), "stdout", stdout, "stderr", stderr)
+			if removeErr := os.RemoveAll(path); removeErr != nil {
+				err = fmt.Errorf("%w (failed to remove incomplete clone %q: %w)", err, path, removeErr)
+			}
+			return "", err
+		}
+		logger.V(4).Info("Cloned repo successful", "repo", g.gap.GetGitHttpsRepoUrl(*g.gitRepo), "identity", g.identity)
+		return path, nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create clone: %w", err)
 	}
-
-	logger.V(4).Info("Cloned repo successful", "repo", g.gap.GetGitHttpsRepoUrl(*g.gitRepo), "identity", g.identity)
-
-	gitpaths.Set(g.cloneKey(), path)
-
 	return nil
 }
 
@@ -224,6 +247,18 @@ func (g *EnvironmentOperations) CloneRepo(ctx context.Context) error {
 // only through a later fetch that names them. Blobs stay promisor objects until something reads them.
 // Command output is returned for the caller to log. It is not included in the error, which is what
 // surfaces on the reconcile.
+//
+// The clone is shared, so every fetch of the repository adds a pack to it, and git's automatic gc, which
+// a fetch starts in the background, is what keeps the number of packs and loose refs down. Three settings
+// keep that gc working alongside the commands this package runs:
+//   - core.filesRefLockTimeout and core.packedRefsTimeout make a command wait up to ten seconds for a
+//     ref lock that gc holds, rather than failing after git's default of a tenth of a second.
+//   - repack.writeBitmaps is off. Git writes a bitmap when repacking a bare repository. That fails
+//     in a partial clone as soon as it holds a commit made on top of fetched ones, such as a note or
+//     a merge, and the failed repack fails gc.
+//   - gc.logExpiry is an hour. Background gc records any output in gc.log, even a warning from a
+//     successful run, and skips every automatic gc while that file is younger than gc.logExpiry
+//     (a day by default).
 func (g *EnvironmentOperations) initClone(ctx context.Context, dir string) (string, string, error) {
 	repoURL := g.gap.GetGitHttpsRepoUrl(*g.gitRepo)
 	args := []string{"init", "--bare"}
@@ -254,6 +289,13 @@ func (g *EnvironmentOperations) initClone(ctx context.Context, dir string) (stri
 [user]
 	name = GitOps Promoter
 	email = GitOpsPromoter@argoproj.io
+[core]
+	filesRefLockTimeout = 10000
+	packedRefsTimeout = 10000
+[repack]
+	writeBitmaps = false
+[gc]
+	logExpiry = 1.hour
 `)
 	closeErr := config.Close()
 	if writeErr != nil {
@@ -275,21 +317,6 @@ func cmdFailure(err error, stderr string) error {
 		return cause
 	}
 	return err
-}
-
-// RemoveClone deletes this environment's on-disk clone and forgets it, so a later CloneRepo for the
-// same identity clones afresh. It is a no-op when there is no clone. Use it for short-lived
-// identities whose clone would otherwise stay on disk for the life of the process.
-func (g *EnvironmentOperations) RemoveClone() error {
-	path := g.ClonePath()
-	if path == "" {
-		return nil
-	}
-	gitpaths.Delete(g.cloneKey())
-	if err := os.RemoveAll(path); err != nil {
-		return fmt.Errorf("failed to remove clone %q: %w", path, err)
-	}
-	return nil
 }
 
 func buildHydratorMetadataPath(activePath string) string {
@@ -329,8 +356,34 @@ func (e *MalformedHydratorMetadataError) Unwrap() error { return e.Err }
 // themselves. On error the snapshot is left unchanged and callers may carry on; the later calls then
 // fall back to their own probes or fetches.
 //
-// Read-only: queries the remote only; never touches the clone.
+// Read-only: queries the remote and reads local refs; never writes to the clone.
 func (g *EnvironmentOperations) SnapshotRemoteRefs(ctx context.Context, branches ...string) error {
+	// The probe does not use the clone, so it runs before the clone lock is taken.
+	if err := g.probeRemoteRefs(ctx, branches...); err != nil {
+		return err
+	}
+	if g.ClonePath() != "" {
+		unlock := g.lock()
+		defer unlock()
+		g.primeLocalRefs(ctx, branches...)
+	}
+	return nil
+}
+
+// snapshotRemoteRefs is SnapshotRemoteRefs for a caller that holds the clone lock.
+func (g *EnvironmentOperations) snapshotRemoteRefs(ctx context.Context, branches ...string) error {
+	if err := g.probeRemoteRefs(ctx, branches...); err != nil {
+		return err
+	}
+	if g.ClonePath() != "" {
+		g.primeLocalRefs(ctx, branches...)
+	}
+	return nil
+}
+
+// probeRemoteRefs records the remote tips of the given branches and of both notes refs with a single
+// ls-remote. It does not use the clone.
+func (g *EnvironmentOperations) probeRemoteRefs(ctx context.Context, branches ...string) error {
 	refs := make([]string, 0, len(branches)+2)
 	for _, branch := range branches {
 		refs = append(refs, branchRef(branch))
@@ -342,20 +395,21 @@ func (g *EnvironmentOperations) SnapshotRemoteRefs(ctx context.Context, branches
 		return err
 	}
 	maps.Copy(g.remoteRefs, snapshot)
-
-	// Read the matching local tips in one go as well, so the comparisons in GetBranchSha and FetchNotes
-	// don't each spawn git. Best effort: they read whatever is missing on their own.
-	if g.ClonePath() != "" {
-		localRefs := make([]string, 0, len(refs))
-		for _, branch := range branches {
-			localRefs = append(localRefs, TrackingRef(branch))
-		}
-		localRefs = append(localRefs, HydratorNotesRef, PromoterHistoryNotesRef)
-		if _, err := g.localRefShas(ctx, localRefs...); err != nil {
-			log.FromContext(ctx).V(4).Info("failed to read local refs for snapshot", "error", err)
-		}
-	}
 	return nil
+}
+
+// primeLocalRefs reads the local tips that match a remote snapshot in one go, so the comparisons in
+// GetBranchSha and FetchNotes don't each spawn git. Best effort: they read whatever is missing on their
+// own. The caller holds the clone lock.
+func (g *EnvironmentOperations) primeLocalRefs(ctx context.Context, branches ...string) {
+	localRefs := make([]string, 0, len(branches)+2)
+	for _, branch := range branches {
+		localRefs = append(localRefs, TrackingRef(branch))
+	}
+	localRefs = append(localRefs, HydratorNotesRef, PromoterHistoryNotesRef)
+	if _, err := g.localRefShas(ctx, localRefs...); err != nil {
+		log.FromContext(ctx).V(4).Info("failed to read local refs for snapshot", "error", err)
+	}
 }
 
 // forgetRemoteRef drops a ref from the remote snapshot after this instance changed it on the remote,
@@ -379,8 +433,10 @@ func branchRef(branch string) string {
 // this name, not by origin/<branch>: git resolves the short name to a tag refs/tags/origin/<branch>
 // before the remote-tracking ref.
 func TrackingRef(branch string) string {
-	return "refs/remotes/origin/" + branch
+	return trackingRefPrefix + branch
 }
+
+const trackingRefPrefix = "refs/remotes/origin/"
 
 // lsRemoteRefs runs a single ls-remote for the given full ref names and returns the remote SHA of each.
 // Every requested ref is present in the result; refs that do not exist on the remote map to "".
@@ -469,14 +525,53 @@ func (g *EnvironmentOperations) localRefShas(ctx context.Context, refs ...string
 	return shas, nil
 }
 
+// localRefMatches reports whether ref points at sha in the clone. The cached tip decides when it equals sha.
+// When it differs it may predate another instance's fetch of the ref, so the ref is read again before the
+// caller goes on to fetch it.
+//
+// Read-only: never mutates the clone's index/worktree/HEAD.
+func (g *EnvironmentOperations) localRefMatches(ctx context.Context, ref, sha string) (bool, error) {
+	_, cached := g.localRefs[ref]
+	local, err := g.localRefShas(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+	if local[ref] == sha {
+		return true, nil
+	}
+	if !cached {
+		// That was a fresh read.
+		return false, nil
+	}
+	g.forgetLocalRef(ref)
+	local, err = g.localRefShas(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+	return local[ref] == sha, nil
+}
+
+// pinnedRev returns the commit this instance last read for ref, or ref itself when it has read none and the
+// ref cannot be read now. Operations that take several steps on a branch resolve its tracking ref through
+// this, so that they keep working on the tip the reconcile saw (GetBranchSha records it) when another
+// instance fetches the same branch in between.
+func (g *EnvironmentOperations) pinnedRev(ctx context.Context, ref string) string {
+	if tips, err := g.localRefShas(ctx, ref); err == nil && tips[ref] != "" {
+		return tips[ref]
+	}
+	return ref
+}
+
 // GetBranchSha fetches the given branch when needed and returns the commit SHA at origin/<branch>.
 //
 // The fetch is skipped when the branch's current remote SHA equals the clone's own origin/<branch>
 // ref: the commit is then already present locally, so rev-parse resolves the tip without a network
 // fetch. The remote SHA comes from the SnapshotRemoteRefs snapshot when the branch was part of it,
-// otherwise from a live ls-remote taken here, right before the fetch would run. Comparing against the
-// clone's own ref keeps the skip decision self-contained: it never relies on a SHA observed by a
-// different clone/identity or recorded by an earlier reconcile.
+// otherwise from a live ls-remote taken here, right before the fetch would run. The clone's ref is
+// shared, so the fetch is also skipped when another instance already fetched that remote SHA.
+//
+// The returned SHA is recorded in this instance: later calls on it that take the branch's tracking ref
+// work on this commit, even if another instance moves the ref meanwhile (see pinnedRev).
 //
 // lastKnownHydratedSha is the tip the caller observed on a previous reconcile. When the branch is not
 // in the snapshot and lastKnownHydratedSha is empty (no SHA has been observed yet, so a fetch is
@@ -488,6 +583,35 @@ func (g *EnvironmentOperations) localRefShas(ctx context.Context, refs ...string
 // Read-only: fetches the branch ref and reads from refs/object DB; never mutates the clone's
 // index/worktree/HEAD.
 func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKnownHydratedSha string) (string, error) {
+	if g.ClonePath() == "" {
+		return "", fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
+	}
+	// The probe does not use the clone, so it runs before the clone lock is taken.
+	remoteSha := g.remoteBranchSha(ctx, branch, lastKnownHydratedSha)
+	unlock := g.lock()
+	defer unlock()
+	return g.getBranchSha(ctx, branch, remoteSha)
+}
+
+// remoteBranchSha returns the branch's remote tip for GetBranchSha to compare the local ref with: from the
+// snapshot, else from an ls-remote taken here when lastKnownHydratedSha is set. It returns "" when the tip is
+// unknown or the branch is missing on the remote; GetBranchSha then fetches. It does not use the clone.
+func (g *EnvironmentOperations) remoteBranchSha(ctx context.Context, branch, lastKnownHydratedSha string) string {
+	remoteSha, probed := g.remoteRefs[branchRef(branch)]
+	if !probed && lastKnownHydratedSha != "" {
+		remoteHeads, err := LsRemote(ctx, g.gap, g.gitRepo, branch)
+		if err != nil {
+			log.FromContext(ctx).V(4).Info("ls-remote probe failed, falling back to unconditional fetch", "branch", branch, "error", err)
+		} else {
+			remoteSha = remoteHeads[branch]
+		}
+	}
+	return remoteSha
+}
+
+// getBranchSha is GetBranchSha once the remote tip is known (remoteSha, or "" to fetch unconditionally). The
+// caller holds the clone lock.
+func (g *EnvironmentOperations) getBranchSha(ctx context.Context, branch, remoteSha string) (string, error) {
 	logger := log.FromContext(ctx)
 
 	gitPath := g.ClonePath()
@@ -497,40 +621,32 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 
 	logger.V(4).Info("git path", "path", gitPath)
 
-	remoteSha, probed := g.remoteRefs[branchRef(branch)]
-	if !probed && lastKnownHydratedSha != "" {
-		remoteHeads, err := LsRemote(ctx, g.gap, g.gitRepo, branch)
-		if err != nil {
-			logger.V(4).Info("ls-remote probe failed, falling back to unconditional fetch", "branch", branch, "error", err)
-		} else {
-			remoteSha = remoteHeads[branch]
-		}
-	}
-
+	tracking := TrackingRef(branch)
 	if remoteSha != "" {
-		tracking := TrackingRef(branch)
-		local, err := g.localRefShas(ctx, tracking)
+		matches, err := g.localRefMatches(ctx, tracking, remoteSha)
 		if err != nil {
 			return "", err
 		}
-		if local[tracking] == remoteSha {
+		if matches {
 			logger.V(4).Info("local branch already matches remote, skipping fetch", "branch", branch, "sha", remoteSha)
 			return remoteSha, nil
 		}
 	}
 
-	if err := g.FetchBranch(ctx, branch); err != nil {
+	sha, err := g.fetchBranch(ctx, branch)
+	if err != nil {
 		return "", err
 	}
-
-	// Get the SHA of the remote branch
-	stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", "--verify", TrackingRef(branch))
-	if err != nil {
-		logger.Error(err, "could not get branch sha", "gitError", stderr)
-		return "", fmt.Errorf("failed to get SHA for branch %q: %w", branch, err)
+	if sha == "" {
+		// The fetch reports the tip it wrote; this only runs if it did not.
+		stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", "--verify", tracking)
+		if err != nil {
+			logger.Error(err, "could not get branch sha", "gitError", stderr)
+			return "", fmt.Errorf("failed to get SHA for branch %q: %w", branch, err)
+		}
+		sha = strings.TrimSpace(stdout)
 	}
-
-	sha := strings.TrimSpace(stdout)
+	g.localRefs[tracking] = sha
 	logger.V(4).Info("Got branch sha", "branch", branch, "sha", sha)
 	return sha, nil
 }
@@ -539,28 +655,35 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 //
 // Read-only: updates the remote-tracking ref only; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) FetchBranch(ctx context.Context, branch string) error {
+	unlock := g.lock()
+	defer unlock()
+	_, err := g.fetchBranch(ctx, branch)
+	return err
+}
+
+// fetchBranch is FetchBranch for a caller that holds the clone lock. It also returns the commit the fetch
+// reported for the tracking ref, or "" if it reported none.
+func (g *EnvironmentOperations) fetchBranch(ctx context.Context, branch string) (string, error) {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 	if gitPath == "" {
-		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
+		return "", fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
 
 	start := time.Now()
 	// The destination is explicit because the clone has no remote.origin.fetch wildcard.
-	// `git fetch origin <branch>` would store FETCH_HEAD only and leave origin/<branch> unset.
-	// --no-tags: with a destination, git also fetches every tag that points into the branch, and
-	// nothing here reads tags.
+	// `git fetch origin <branch>` would leave origin/<branch> unset.
 	refspec := "+" + branchRef(branch) + ":" + TrackingRef(branch)
-	_, stderr, err := g.runCmd(ctx, gitPath, "fetch", "--no-tags", "origin", refspec)
+	stdout, stderr, err := g.runCmd(ctx, gitPath, fetchArgs(refspec)...)
 	g.forgetLocalRef(TrackingRef(branch))
 	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationFetch, metrics.GitOperationResultFromError(err), time.Since(start))
 	if err != nil {
 		logger.Error(err, "could not fetch branch", "gitError", stderr)
-		return fmt.Errorf("failed to fetch branch %q: %w", branch, err)
+		return "", fmt.Errorf("failed to fetch branch %q: %w", branch, err)
 	}
 	logger.V(4).Info("Fetched branch", "branch", branch)
 
-	return nil
+	return fetchedSha(stdout, TrackingRef(branch)), nil
 }
 
 // GetShaMetadataFromFile retrieves commit metadata from the hydrator.metadata file for a given SHA.
@@ -572,6 +695,12 @@ func (g *EnvironmentOperations) FetchBranch(ctx context.Context, branch string) 
 // callers can degrade gracefully (for example pre-promotion commits without activePath metadata).
 // Transient read failures (network, promisor/lazy-fetch, unknown revisions) are returned as errors.
 func (g *EnvironmentOperations) GetShaMetadataFromFile(ctx context.Context, sha, activePath string) (v1alpha1.CommitShaState, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.getShaMetadataFromFile(ctx, sha, activePath)
+}
+
+func (g *EnvironmentOperations) getShaMetadataFromFile(ctx context.Context, sha, activePath string) (v1alpha1.CommitShaState, error) {
 	logger := log.FromContext(ctx)
 
 	if g.ClonePath() == "" {
@@ -589,7 +718,7 @@ func (g *EnvironmentOperations) GetShaMetadataFromFile(ctx context.Context, sha,
 		// Only degrade when the commit itself exists; unknown revisions must stay errors.
 		// A commit already in the per-reconcile cache is known to exist without spawning git.
 		_, cached := g.commits[strings.ToLower(sha)]
-		if cached || g.CommitExists(ctx, sha) {
+		if cached || g.commitExists(ctx, sha) {
 			logger.V(4).Info("hydrator metadata path not present in commit", "sha", sha, "path", metaPath)
 			return v1alpha1.CommitShaState{}, nil
 		}
@@ -628,6 +757,12 @@ func (g *EnvironmentOperations) GetShaMetadataFromFile(ctx context.Context, sha,
 // Read-only: never mutates the clone's index/worktree/HEAD. Requires the SHA's commit object to have
 // been fetched.
 func (g *EnvironmentOperations) GetShaMetadataFromGit(ctx context.Context, sha string) (v1alpha1.CommitShaState, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.getShaMetadataFromGit(ctx, sha)
+}
+
+func (g *EnvironmentOperations) getShaMetadataFromGit(ctx context.Context, sha string) (v1alpha1.CommitShaState, error) {
 	if g.ClonePath() == "" {
 		return v1alpha1.CommitShaState{}, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
@@ -679,8 +814,14 @@ func LsRemote(ctx context.Context, gap scms.GitOperationsProvider, gitRepo *v1al
 }
 
 // runCmd runs a git command in the given directory with the provided arguments and returns stdout, stderr, and error.
+// A command that fails on a stale lock file in the clone (see removeStaleLock), or because an object directory
+// vanished while it wrote into it (see objectDirVanished), runs once more.
 func (g *EnvironmentOperations) runCmd(ctx context.Context, directory string, args ...string) (string, string, error) {
-	return runCmdWithEnv(ctx, g.gap, directory, nil, args...)
+	stdout, stderr, err := runCmdWithEnv(ctx, g.gap, directory, nil, args...)
+	if err != nil && retryAfterFailure(ctx, directory, stderr) {
+		return runCmdWithEnv(ctx, g.gap, directory, nil, args...)
+	}
+	return stdout, stderr, err
 }
 
 // runCmdWithEnv is like runCmd but sets additional environment variables (for example
@@ -777,11 +918,19 @@ func runCmdWithEnvAndStdin(ctx context.Context, gap scms.GitOperationsProvider, 
 	cmd.Stdin = stdin
 	cmd.Dir = directory
 
+	subcommand := ""
+	if len(args) > 0 {
+		subcommand = args[0]
+	}
+	start := time.Now()
 	if err = cmd.Start(); err != nil {
+		commandStats.record(subcommand, time.Since(start), nil, true)
 		return "", "failed to start", fmt.Errorf("failed to start git command: %w", err)
 	}
 
-	if err = cmd.Wait(); err != nil {
+	err = cmd.Wait()
+	commandStats.record(subcommand, time.Since(start), cmd.ProcessState, err != nil)
+	if err != nil {
 		stdErr := stderrBuf.String()
 		if stdErr != "" {
 			return stdoutBuf.String(), stdErr, fmt.Errorf("%w: %s", err, stdErr)
@@ -798,6 +947,12 @@ func runCmdWithEnvAndStdin(ctx context.Context, gap scms.GitOperationsProvider, 
 // mutates the clone's index/worktree/HEAD. Requires origin/<active> and origin/<proposed> to have
 // been fetched (GetBranchSha earlier in the reconcile).
 func (g *EnvironmentOperations) HasConflict(ctx context.Context, proposedBranch, activeBranch string) (bool, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.hasConflict(ctx, proposedBranch, activeBranch)
+}
+
+func (g *EnvironmentOperations) hasConflict(ctx context.Context, proposedBranch, activeBranch string) (bool, error) {
 	logger := log.FromContext(ctx)
 	repoPath := g.ClonePath()
 
@@ -905,11 +1060,18 @@ func (c *conflictCache) put(key conflictKey, conflict bool) {
 // state invariant" docs). Requires origin/<proposed> and origin/<active> to have been fetched
 // (GetBranchSha earlier in the reconcile).
 func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, proposedBranch, activeBranch string) error {
+	unlock := g.lock()
+	defer unlock()
+	return g.mergeWithOursStrategy(ctx, proposedBranch, activeBranch)
+}
+
+func (g *EnvironmentOperations) mergeWithOursStrategy(ctx context.Context, proposedBranch, activeBranch string) error {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 
-	proposedRef := TrackingRef(proposedBranch)
-	activeRef := TrackingRef(activeBranch)
+	// The tips this instance read, not the refs: another instance may have fetched either branch since.
+	proposedRef := g.pinnedRev(ctx, TrackingRef(proposedBranch))
+	activeRef := g.pinnedRev(ctx, TrackingRef(activeBranch))
 
 	// The "ours" strategy keeps proposed's tree wholesale and records active as a second parent. We
 	// build that commit directly from the already-fetched refs, so nothing is checked out and the
@@ -931,7 +1093,9 @@ func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, propo
 	// Push the computed commit straight to the remote proposed ref; no local branch, no checkout.
 	// origin/<proposed> stays at the pre-push tip until the next fetch. This clone has no fetch
 	// refspec, so git push does not move that remote-tracking ref.
+	pushStart := time.Now()
 	_, stderr, err = g.runCmd(ctx, gitPath, "push", "origin", commitSha+":refs/heads/"+proposedBranch)
+	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPush, metrics.GitOperationResultFromError(err), time.Since(pushStart))
 	g.forgetRemoteRef(branchRef(proposedBranch))
 	g.forgetLocalRef(TrackingRef(proposedBranch))
 	if err != nil {
@@ -952,11 +1116,18 @@ func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, propo
 // dirty worktree or an in-progress merge (see the package "Clone state invariant" docs). Requires
 // origin/<proposed> and origin/<active> to have been fetched (GetBranchShas earlier in the reconcile).
 func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context, proposedBranch, activeBranch, activePath string) error {
+	unlock := g.lock()
+	defer unlock()
+	return g.mergeWithOursStrategyForPath(ctx, proposedBranch, activeBranch, activePath)
+}
+
+func (g *EnvironmentOperations) mergeWithOursStrategyForPath(ctx context.Context, proposedBranch, activeBranch, activePath string) error {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 
-	proposedRef := TrackingRef(proposedBranch)
-	activeRef := TrackingRef(activeBranch)
+	// The tips this instance read, not the refs: another instance may have fetched either branch since.
+	proposedRef := g.pinnedRev(ctx, TrackingRef(proposedBranch))
+	activeRef := g.pinnedRev(ctx, TrackingRef(activeBranch))
 
 	// Active wins outside activePath, proposed wins inside it (including deletions).
 	treeSha, err := g.overlayPathTree(ctx, activeRef, proposedRef, activePath)
@@ -976,7 +1147,9 @@ func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context
 	// Push the computed commit straight to the remote proposed ref; no local branch, no checkout.
 	// origin/<proposed> stays at the pre-push tip until the next fetch. This clone has no fetch
 	// refspec, so git push does not move that remote-tracking ref.
+	pushStart := time.Now()
 	_, stderr, err := g.runCmd(ctx, gitPath, "push", "origin", commitSha+":refs/heads/"+proposedBranch)
+	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPush, metrics.GitOperationResultFromError(err), time.Since(pushStart))
 	g.forgetRemoteRef(branchRef(proposedBranch))
 	g.forgetLocalRef(TrackingRef(proposedBranch))
 	if err != nil {
@@ -989,11 +1162,18 @@ func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context
 }
 
 // GetRevListFirstParent retrieves the first-parent commit SHAs starting at revision using git rev-list.
-// revision may be a branch ref (e.g. origin/main) or a commit SHA.
+// revision may be a tracking ref (TrackingRef) or a commit SHA. A tracking ref is read as the tip this
+// instance last read for it (see pinnedRev), which is the one GetBranchSha returned.
 //
 // Read-only: never mutates the clone's index/worktree/HEAD. Requires the revision's commits to have
 // been fetched.
 func (g *EnvironmentOperations) GetRevListFirstParent(ctx context.Context, revision string, maxCount int) ([]string, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.getRevListFirstParent(ctx, revision, maxCount)
+}
+
+func (g *EnvironmentOperations) getRevListFirstParent(ctx context.Context, revision string, maxCount int) ([]string, error) {
 	logger := log.FromContext(ctx)
 
 	gitPath := g.ClonePath()
@@ -1004,6 +1184,9 @@ func (g *EnvironmentOperations) GetRevListFirstParent(ctx context.Context, revis
 	args := make([]string, 0, 4)
 	args = append(args, "rev-list", "--first-parent")
 	args = append(args, "--max-count="+strconv.Itoa(maxCount))
+	if strings.HasPrefix(revision, trackingRefPrefix) {
+		revision = g.pinnedRev(ctx, revision)
+	}
 	args = append(args, revision)
 
 	stdout, stderr, err := g.runCmd(ctx, gitPath, args...)
@@ -1058,15 +1241,17 @@ func AddTrailerToCommitMessage(ctx context.Context, commitMessage, trailerKey, t
 //
 // Read-only: never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) PromotionHistoryNotesMatchSnapshot(ctx context.Context) (bool, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.promotionHistoryNotesMatchSnapshot(ctx)
+}
+
+func (g *EnvironmentOperations) promotionHistoryNotesMatchSnapshot(ctx context.Context) (bool, error) {
 	remoteSha, ok := g.remoteRefs[PromoterHistoryNotesRef]
 	if !ok {
 		return false, nil
 	}
-	local, err := g.localRefShas(ctx, PromoterHistoryNotesRef)
-	if err != nil {
-		return false, err
-	}
-	return local[PromoterHistoryNotesRef] == remoteSha, nil
+	return g.localRefMatches(ctx, PromoterHistoryNotesRef, remoteSha)
 }
 
 // FetchNotes brings the local notes refs (HydratorNotesRef, PromoterHistoryNotesRef) up to date with
@@ -1077,9 +1262,20 @@ func (g *EnvironmentOperations) PromotionHistoryNotesMatchSnapshot(ctx context.C
 //
 // Read-only: updates the notes refs only; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) FetchNotes(ctx context.Context) error {
-	logger := log.FromContext(ctx)
-	notesRefs := []string{HydratorNotesRef, PromoterHistoryNotesRef}
+	// The probe does not use the clone, so it runs before the clone lock is taken.
+	remote, probed := g.remoteNotesShas(ctx)
+	unlock := g.lock()
+	defer unlock()
+	return g.fetchNotes(ctx, remote, probed)
+}
 
+// notesRefs are the notes refs FetchNotes keeps up to date.
+var notesRefs = []string{HydratorNotesRef, PromoterHistoryNotesRef}
+
+// remoteNotesShas returns the remote tips of the notes refs for FetchNotes, with "" for a ref missing on the
+// remote: from the snapshot, else from a single ls-remote taken here. It returns false when that ls-remote
+// failed. It does not use the clone.
+func (g *EnvironmentOperations) remoteNotesShas(ctx context.Context) (map[string]string, bool) {
 	// A snapshot answers one FetchNotes call: its entries are consumed here so a later call on this
 	// instance probes the remote again instead of trusting an older view.
 	remote := make(map[string]string, len(notesRefs))
@@ -1095,16 +1291,26 @@ func (g *EnvironmentOperations) FetchNotes(ctx context.Context) error {
 	if len(unprobed) > 0 {
 		probed, err := lsRemoteRefs(ctx, g.gap, g.gitRepo, unprobed...)
 		if err != nil {
-			// Fall back to fetching every ref; fetchNotesRef reports the underlying failure.
-			logger.V(4).Info("ls-remote probe for notes refs failed, fetching unconditionally", "error", err)
-			for _, ref := range notesRefs {
-				if err := g.fetchNotesRef(ctx, ref); err != nil {
-					return err
-				}
-			}
-			return nil
+			log.FromContext(ctx).V(4).Info("ls-remote probe for notes refs failed, fetching unconditionally", "error", err)
+			return nil, false
 		}
 		maps.Copy(remote, probed)
+	}
+	return remote, true
+}
+
+// fetchNotes is FetchNotes once the remote tips are known. probed is false when they could not be read, and
+// every ref is then fetched. The caller holds the clone lock.
+func (g *EnvironmentOperations) fetchNotes(ctx context.Context, remote map[string]string, probed bool) error {
+	logger := log.FromContext(ctx)
+	if !probed {
+		// fetchNotesRef reports the underlying failure.
+		for _, ref := range notesRefs {
+			if err := g.fetchNotesRef(ctx, ref); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
 	local, err := g.localRefShas(ctx, notesRefs...)
@@ -1125,7 +1331,12 @@ func (g *EnvironmentOperations) FetchNotes(ctx context.Context) error {
 			}
 			continue
 		}
-		if local[ref] == remoteSha {
+		// The ref is shared, so this also holds when another instance fetched or pushed that tip.
+		matches, err := g.localRefMatches(ctx, ref, remoteSha)
+		if err != nil {
+			return err
+		}
+		if matches {
 			logger.V(4).Info("Git notes ref unchanged on remote, skipping fetch", "ref", ref)
 			continue
 		}
@@ -1148,7 +1359,7 @@ func (g *EnvironmentOperations) fetchNotesRef(ctx context.Context, ref string) e
 
 	// Fetch the notes ref from origin. We use + to force update in case of divergence.
 	start := time.Now()
-	_, stderr, err := g.runCmd(ctx, gitPath, "fetch", "--no-tags", "origin", "+"+ref+":"+ref)
+	_, stderr, err := g.runCmd(ctx, gitPath, fetchArgs("+"+ref+":"+ref)...)
 	g.forgetLocalRef(ref)
 	if err != nil {
 		// Notes ref might not exist yet, which is fine
@@ -1167,9 +1378,8 @@ func (g *EnvironmentOperations) fetchNotesRef(ctx context.Context, ref string) e
 	return nil
 }
 
-// deleteLocalNotesRef drops a notes ref that does not exist on the remote. A note added locally whose push
-// failed would otherwise outlive the failure, and GetHistoryNote would report it as written. Deleting a
-// ref that is already absent succeeds.
+// deleteLocalNotesRef drops a notes ref that does not exist on the remote. Deleting a ref that is already
+// absent succeeds.
 //
 // Read-only with respect to the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) deleteLocalNotesRef(ctx context.Context, ref string) error {
@@ -1189,6 +1399,12 @@ func (g *EnvironmentOperations) deleteLocalNotesRef(ctx context.Context, ref str
 //
 // Read-only: never mutates the clone's index/worktree/HEAD. Requires FetchNotes to have run.
 func (g *EnvironmentOperations) GetHydratorNote(ctx context.Context, sha string) (*HydratorMetadata, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.getHydratorNote(ctx, sha)
+}
+
+func (g *EnvironmentOperations) getHydratorNote(ctx context.Context, sha string) (*HydratorMetadata, error) {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 	if gitPath == "" {
@@ -1222,6 +1438,12 @@ func (g *EnvironmentOperations) GetHydratorNote(ctx context.Context, sha string)
 //
 // Read-only: never mutates the clone's index/worktree/HEAD. Requires FetchNotes to have run.
 func (g *EnvironmentOperations) GetHistoryNote(ctx context.Context, sha string) (map[string][]string, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.getHistoryNote(ctx, sha)
+}
+
+func (g *EnvironmentOperations) getHistoryNote(ctx context.Context, sha string) (map[string][]string, error) {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 	if gitPath == "" {
@@ -1258,9 +1480,9 @@ func (g *EnvironmentOperations) GetHistoryNote(ctx context.Context, sha string) 
 	return trailers, nil
 }
 
-// setHistoryNoteMaxAttempts bounds the fetch/add/push retry loop in SetHistoryNote. The notes ref is shared
-// by every clone of the repository, so concurrent writers can race on the push; each retry re-fetches the
-// ref and re-applies the note on top of the latest remote state.
+// setHistoryNoteMaxAttempts bounds the fetch/add/push retry loop in SetHistoryNote. Writers in this process
+// take turns (the clone lock is held for the whole loop), but the remote notes ref can still move under a
+// writer outside it; each retry re-fetches the ref and re-applies the note on top of the latest remote state.
 const setHistoryNoteMaxAttempts = 3
 
 // setHistoryNoteRetryBaseDelay is the base delay before each in-loop retry after a rejected notes push.
@@ -1270,10 +1492,23 @@ const setHistoryNoteRetryBaseDelay = 50 * time.Millisecond
 
 // SetHistoryNote attaches (or overwrites) the promotion-history note on the given commit SHA and pushes
 // PromoterHistoryNotesRef to origin. The payload is JSON-encoded; GetHistoryNote is the reader.
-// Retries on non-fast-forward pushes since concurrent clones of the same repository share the remote ref.
+//
+// The clone lock is held from the fetch to the push, so the callers in this process that write notes for the
+// same repository never reject each other's pushes. A push can still be rejected because a writer outside the
+// process moved the ref; it is retried on top of the new remote state.
+//
+// The note is added to the shared notes ref before it is pushed. When the add or the push fails, the ref is
+// put back to the fetched state before the lock is released, so no other caller ever reads a note that is not
+// on the remote.
 //
 // Writes only the notes ref and its objects; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, payload map[string][]string) error {
+	unlock := g.lock()
+	defer unlock()
+	return g.setHistoryNote(ctx, sha, payload)
+}
+
+func (g *EnvironmentOperations) setHistoryNote(ctx context.Context, sha string, payload map[string][]string) error {
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 	if gitPath == "" {
@@ -1292,6 +1527,11 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 		if err := g.fetchNotesRef(ctx, PromoterHistoryNotesRef); err != nil {
 			return err
 		}
+		fetched, err := g.localRefShas(ctx, PromoterHistoryNotesRef)
+		if err != nil {
+			return err
+		}
+		fetchedTip := fetched[PromoterHistoryNotesRef]
 
 		// -f overwrites an existing note, which keeps retried reconciles idempotent.
 		_, stderr, err := g.runCmd(ctx, gitPath, "notes", "--ref="+PromoterHistoryNotesRef, "add", "-f", "-m", string(payloadJSON), sha)
@@ -1301,6 +1541,7 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 		delete(g.historyNotes, strings.ToLower(sha))
 		if err != nil {
 			logger.Error(err, "Failed to add history note", "sha", sha, "stderr", stderr)
+			g.resetNotesRef(ctx, PromoterHistoryNotesRef, fetchedTip)
 			return fmt.Errorf("failed to add history note for sha %q: %w", sha, err)
 		}
 
@@ -1312,6 +1553,8 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 			logger.V(4).Info("Pushed history note", "sha", sha, "attempt", attempt)
 			return nil
 		}
+		// The note is not on the remote, so it must not stay in the shared ref for other callers to read.
+		g.resetNotesRef(ctx, PromoterHistoryNotesRef, fetchedTip)
 
 		lastErr = fmt.Errorf("failed to push history note for sha %q: %w", sha, err)
 		if !isRetryableHistoryNotePushStderr(stderr) {
@@ -1332,6 +1575,30 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 	return fmt.Errorf("failed to push history note after %d attempts: %w", setHistoryNoteMaxAttempts, lastErr)
 }
 
+// resetNotesRefTimeout bounds resetNotesRef, which also runs when the caller's context has ended.
+const resetNotesRefTimeout = 10 * time.Second
+
+// resetNotesRef puts a notes ref back to tip, the commit it was fetched at, or deletes it when tip is "". It
+// undoes a note that was added locally and did not reach the remote. It runs even when ctx has ended, because
+// the ref is shared and a canceled reconcile must not leave its unpushed note in it. A failure is logged: the
+// next fetch of the ref, which forces it to the remote's state, repairs it too.
+func (g *EnvironmentOperations) resetNotesRef(ctx context.Context, ref, tip string) {
+	resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resetNotesRefTimeout)
+	defer cancel()
+	args := []string{"update-ref", ref, tip}
+	if tip == "" {
+		args = []string{"update-ref", "-d", ref}
+	}
+	_, stderr, err := g.runCmd(resetCtx, g.ClonePath(), args...)
+	g.forgetLocalRef(ref)
+	if ref == PromoterHistoryNotesRef {
+		clear(g.historyNotes)
+	}
+	if err != nil {
+		log.FromContext(ctx).Error(err, "Failed to put the notes ref back after a note that was not pushed", "ref", ref, "stderr", stderr)
+	}
+}
+
 func isRetryableHistoryNotePushStderr(stderr string) bool {
 	return strings.Contains(stderr, "non-fast-forward") ||
 		strings.Contains(stderr, "fetch first") ||
@@ -1346,6 +1613,12 @@ func isRetryableHistoryNotePushStderr(stderr string) bool {
 //
 // Read-only. Both commits must already be present in the clone.
 func (g *EnvironmentOperations) CommitIsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.commitIsAncestor(ctx, ancestor, descendant)
+}
+
+func (g *EnvironmentOperations) commitIsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
 	if ancestor == "" || descendant == "" || ancestor == descendant {
 		return false, nil
 	}
@@ -1369,6 +1642,12 @@ func (g *EnvironmentOperations) CommitIsAncestor(ctx context.Context, ancestor, 
 // Read-only: never mutates the clone's index/worktree/HEAD. Requires the SHA's commit object to have
 // been fetched.
 func (g *EnvironmentOperations) GetCommitParents(ctx context.Context, sha string) ([]string, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.getCommitParents(ctx, sha)
+}
+
+func (g *EnvironmentOperations) getCommitParents(ctx context.Context, sha string) ([]string, error) {
 	gitPath := g.ClonePath()
 	if gitPath == "" {
 		return nil, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
@@ -1386,6 +1665,12 @@ func (g *EnvironmentOperations) GetCommitParents(ctx context.Context, sha string
 //
 // Read-only: never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) CommitExists(ctx context.Context, sha string) bool {
+	unlock := g.lock()
+	defer unlock()
+	return g.commitExists(ctx, sha)
+}
+
+func (g *EnvironmentOperations) commitExists(ctx context.Context, sha string) bool {
 	gitPath := g.ClonePath()
 	if gitPath == "" {
 		return false
@@ -1427,7 +1712,13 @@ func (g *EnvironmentOperations) notedObjects(ctx context.Context, ref string) (m
 // hydrator.metadata still references an older dry SHA. The ancestor walk (filtered by
 // expectedDrySha) covers ours-merge tips that advance past the hydrated commit without a note.
 func (g *EnvironmentOperations) FindMatchingHydratorNote(ctx context.Context, startSha, expectedDrySha string, maxAncestors int) (*HydratorMetadata, error) {
-	tipNote, err := g.GetHydratorNote(ctx, startSha)
+	unlock := g.lock()
+	defer unlock()
+	return g.findMatchingHydratorNote(ctx, startSha, expectedDrySha, maxAncestors)
+}
+
+func (g *EnvironmentOperations) findMatchingHydratorNote(ctx context.Context, startSha, expectedDrySha string, maxAncestors int) (*HydratorMetadata, error) {
+	tipNote, err := g.getHydratorNote(ctx, startSha)
 	if err != nil {
 		return nil, err
 	}
@@ -1463,7 +1754,7 @@ func (g *EnvironmentOperations) FindMatchingHydratorNote(ctx context.Context, st
 		return nil, nil
 	}
 
-	shas, err := g.GetRevListFirstParent(ctx, startSha, maxAncestors)
+	shas, err := g.getRevListFirstParent(ctx, startSha, maxAncestors)
 	if err != nil {
 		return nil, err
 	}
@@ -1476,7 +1767,7 @@ func (g *EnvironmentOperations) FindMatchingHydratorNote(ctx context.Context, st
 		if _, ok := noted[sha]; !ok {
 			continue
 		}
-		note, err := g.GetHydratorNote(ctx, sha)
+		note, err := g.getHydratorNote(ctx, sha)
 		if err != nil {
 			return nil, err
 		}
@@ -1543,6 +1834,12 @@ func parseTrailerLines(output string) map[string][]string {
 // Read-only: never mutates the clone's index/worktree/HEAD. Requires the SHA's commit object to have
 // been fetched.
 func (g *EnvironmentOperations) GetTrailers(ctx context.Context, sha string) (map[string][]string, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.commitTrailers(ctx, sha)
+}
+
+func (g *EnvironmentOperations) commitTrailers(ctx context.Context, sha string) (map[string][]string, error) {
 	if g.ClonePath() == "" {
 		return nil, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
@@ -1601,7 +1898,8 @@ type RestoreResult struct {
 // Promoter-restored-from is itself a restore and is refused. The commit a restore moved off does
 // not carry that trailer, so it can be restored again.
 //
-// Operates on the object DB only. Requires CloneRepo to have run. Snapshots the active branch and
+// Operates on the object DB only. Requires CloneRepo to have run. The clone lock is held for the whole
+// restore, so no other caller's git work on the repository runs in between. Snapshots the active branch and
 // both notes refs, then fetches only the refs whose local copy differs. A clone that just ran
 // already has the branch, so that fetch is skipped when the snapshot matches.
 //
@@ -1609,7 +1907,7 @@ type RestoreResult struct {
 //
 //	git ls-remote <url> refs/heads/A refs/notes/hydrator.metadata refs/notes/promoter.history
 //	git for-each-ref ...                                                       # local tips for the snapshot
-//	git fetch origin A                      && git rev-parse origin/A          # activeTip; skipped when origin/A matches the snapshot
+//	git fetch origin +refs/heads/A:refs/remotes/origin/A                       # activeTip; skipped when origin/A matches the snapshot
 //	git cat-file -e T^{commit}                                                 # T must be a commit
 //	git merge-base --is-ancestor T <activeTip>                                 # skipped when T is activeTip
 //	git fetch origin +refs/notes/hydrator.metadata:refs/notes/hydrator.metadata  # skipped when the snapshot matches
@@ -1620,7 +1918,7 @@ type RestoreResult struct {
 //	# tree to restore
 //	git rev-parse --verify T^{tree}                                            # no activePath
 //	# with activePath, in a throwaway index (GIT_INDEX_FILE=tmp):
-//	git read-tree origin/A
+//	git read-tree <activeTip>
 //	git rm -r -f --cached --ignore-unmatch -- ':(literal)<activePath>'
 //	git ls-tree T -- ':(literal)<activePath>'                                  # skip overlay if absent
 //	git read-tree --prefix=<activePath>/ T:<activePath>
@@ -1668,6 +1966,12 @@ type RestoreResult struct {
 //	git cat-file --batch <<< '<rolledBack>:<path>/hydrator.metadata'           # .drySha -> BlockedDrySha
 //	git cat-file -e <rolledBack>^{commit}                                      # only if that blob is missing
 func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeBranch, activePath, targetSha string) (RestoreResult, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.restoreActiveBranch(ctx, activeBranch, activePath, targetSha)
+}
+
+func (g *EnvironmentOperations) restoreActiveBranch(ctx context.Context, activeBranch, activePath, targetSha string) (RestoreResult, error) {
 	logger := log.FromContext(ctx)
 	if g.ClonePath() == "" {
 		return RestoreResult{}, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
@@ -1675,27 +1979,28 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 
 	// One ls-remote for the branch and both notes refs. GetBranchSha and FetchNotes below skip
 	// anything the clone already has. On failure they probe on their own.
-	if err := g.SnapshotRemoteRefs(ctx, activeBranch); err != nil {
+	if err := g.snapshotRemoteRefs(ctx, activeBranch); err != nil {
 		logger.V(4).Info("failed to snapshot remote refs, falling back to per-ref probes", "error", err)
 	}
 
-	activeTip, err := g.GetBranchSha(ctx, activeBranch, "")
+	activeTip, err := g.getBranchSha(ctx, activeBranch, g.remoteBranchSha(ctx, activeBranch, ""))
 	if err != nil {
 		return RestoreResult{}, err
 	}
 	if err := g.ensureInHistory(ctx, targetSha, activeBranch, activeTip); err != nil {
 		return RestoreResult{}, err
 	}
-	if err := g.FetchNotes(ctx); err != nil {
+	remoteNotes, probed := g.remoteNotesShas(ctx)
+	if err := g.fetchNotes(ctx, remoteNotes, probed); err != nil {
 		return RestoreResult{}, fmt.Errorf("failed to fetch git notes: %w", err)
 	}
 	// The target note is read twice (refuse, then copy) and the active tip can be read twice on a
 	// repeat call. One git log fills the per-reconcile cache for both.
-	if err := g.LoadHistoryNotes(ctx, activeTip, targetSha); err != nil {
+	if err := g.loadHistoryNotes(ctx, activeTip, targetSha); err != nil {
 		return RestoreResult{}, fmt.Errorf("failed to prefetch history notes: %w", err)
 	}
 
-	wantTree, err := g.restoreTree(ctx, TrackingRef(activeBranch), targetSha, activePath)
+	wantTree, err := g.restoreTree(ctx, activeTip, targetSha, activePath)
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -1733,7 +2038,7 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 	// on proposed. A repeat call's active tip is the restore commit, whose parent is that old tip.
 	rolledBack := activeTip
 	if already {
-		parents, err := g.GetCommitParents(ctx, activeTip)
+		parents, err := g.getCommitParents(ctx, activeTip)
 		if err != nil {
 			return RestoreResult{}, err
 		}
@@ -1741,7 +2046,7 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 			rolledBack = parents[0]
 		}
 	}
-	activeMeta, err := g.GetShaMetadataFromFile(ctx, rolledBack, activePath)
+	activeMeta, err := g.getShaMetadataFromFile(ctx, rolledBack, activePath)
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("failed to read hydrator metadata for active branch %q at %q: %w", activeBranch, rolledBack, err)
 	}
@@ -1784,7 +2089,7 @@ func (g *EnvironmentOperations) createRestoreCommit(ctx context.Context, activeB
 // Promoter-restored-from is appended last. Any Promoter-restored-from already on targetSha is dropped so
 // the restore carries exactly one, pointing at targetSha.
 func (g *EnvironmentOperations) restoreCommitMessage(ctx context.Context, activeBranch, targetSha string) (string, error) {
-	copied, err := g.GetTrailers(ctx, targetSha)
+	copied, err := g.commitTrailers(ctx, targetSha)
 	if err != nil {
 		return "", fmt.Errorf("read commit trailers for %q: %w", targetSha, err)
 	}
@@ -1816,12 +2121,12 @@ func (g *EnvironmentOperations) restoreCommitMessage(ctx context.Context, active
 // only when that note is absent, empty, or not valid JSON, and are parsed at most once per cached
 // commit. A note that parses is returned as-is, even when it lacks a particular key.
 func (g *EnvironmentOperations) promotionTrailers(ctx context.Context, sha string) (map[string][]string, error) {
-	trailers, err := g.GetHistoryNote(ctx, sha)
+	trailers, err := g.getHistoryNote(ctx, sha)
 	if err != nil {
 		return nil, fmt.Errorf("read promotion-history note for %q: %w", sha, err)
 	}
 	if len(trailers) == 0 {
-		trailers, err = g.GetTrailers(ctx, sha)
+		trailers, err = g.commitTrailers(ctx, sha)
 		if err != nil {
 			return nil, err
 		}
@@ -1833,6 +2138,12 @@ func (g *EnvironmentOperations) promotionTrailers(ctx context.Context, sha strin
 // Promoter-restored-from on the promotion-history note, or on the commit trailers when that note is
 // absent, empty, or not valid JSON.
 func (g *EnvironmentOperations) CommitIsRestore(ctx context.Context, sha string) (bool, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.commitIsRestore(ctx, sha)
+}
+
+func (g *EnvironmentOperations) commitIsRestore(ctx context.Context, sha string) (bool, error) {
 	trailers, err := g.promotionTrailers(ctx, sha)
 	if err != nil {
 		return false, err
@@ -1863,6 +2174,12 @@ type RestoreBlock struct {
 // is read from the history note only. BlockedDrySha comes from the first parent's hydrator.metadata,
 // the same derivation RestoreActiveBranch uses on a repeat call.
 func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, activePath string) (RestoreBlock, error) {
+	unlock := g.lock()
+	defer unlock()
+	return g.restoreBlockState(ctx, sha, activePath)
+}
+
+func (g *EnvironmentOperations) restoreBlockState(ctx context.Context, sha, activePath string) (RestoreBlock, error) {
 	if sha == "" {
 		return RestoreBlock{}, nil
 	}
@@ -1875,7 +2192,7 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	}
 	gate := RestoreBlock{IsRestore: true, RestoredFrom: trailers[constants.TrailerRestoredFrom][0]}
 
-	note, err := g.GetHistoryNote(ctx, sha)
+	note, err := g.getHistoryNote(ctx, sha)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
@@ -1883,14 +2200,14 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 		gate.Unblocked = true
 	}
 
-	parents, err := g.GetCommitParents(ctx, sha)
+	parents, err := g.getCommitParents(ctx, sha)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
 	if len(parents) == 0 {
 		return gate, nil
 	}
-	activeMeta, err := g.GetShaMetadataFromFile(ctx, parents[0], activePath)
+	activeMeta, err := g.getShaMetadataFromFile(ctx, parents[0], activePath)
 	if err != nil {
 		return RestoreBlock{}, fmt.Errorf("failed to read hydrator metadata for restore parent %q: %w", parents[0], err)
 	}
@@ -1906,7 +2223,13 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 // The note is preferred; when it is absent, empty, or not valid JSON the note is built from the
 // commit-message trailers (the same fallback writeRestoreNote uses), then the unblock key is added.
 func (g *EnvironmentOperations) UnblockRestore(ctx context.Context, restoreSha string, at time.Time) (bool, error) {
-	restore, err := g.CommitIsRestore(ctx, restoreSha)
+	unlock := g.lock()
+	defer unlock()
+	return g.unblockRestore(ctx, restoreSha, at)
+}
+
+func (g *EnvironmentOperations) unblockRestore(ctx context.Context, restoreSha string, at time.Time) (bool, error) {
+	restore, err := g.commitIsRestore(ctx, restoreSha)
 	if err != nil {
 		return false, err
 	}
@@ -1914,7 +2237,7 @@ func (g *EnvironmentOperations) UnblockRestore(ctx context.Context, restoreSha s
 		return false, nil
 	}
 
-	note, err := g.GetHistoryNote(ctx, restoreSha)
+	note, err := g.getHistoryNote(ctx, restoreSha)
 	if err != nil {
 		return false, fmt.Errorf("read promotion-history note for %q: %w", restoreSha, err)
 	}
@@ -1924,7 +2247,7 @@ func (g *EnvironmentOperations) UnblockRestore(ctx context.Context, restoreSha s
 
 	trailers := note
 	if len(trailers) == 0 {
-		trailers, err = g.GetTrailers(ctx, restoreSha)
+		trailers, err = g.commitTrailers(ctx, restoreSha)
 		if err != nil {
 			return false, fmt.Errorf("read commit trailers for %q: %w", restoreSha, err)
 		}
@@ -1932,7 +2255,7 @@ func (g *EnvironmentOperations) UnblockRestore(ctx context.Context, restoreSha s
 	copied := make(map[string][]string, len(trailers)+1)
 	maps.Copy(copied, trailers)
 	copied[constants.TrailerRestoreUnblockedAt] = []string{at.UTC().Format(time.RFC3339)}
-	if err := g.SetHistoryNote(ctx, restoreSha, copied); err != nil {
+	if err := g.setHistoryNote(ctx, restoreSha, copied); err != nil {
 		return false, fmt.Errorf("write Promoter-restore-unblocked-at for %q: %w", restoreSha, err)
 	}
 	return true, nil
@@ -1945,7 +2268,7 @@ func (g *EnvironmentOperations) UnblockRestore(ctx context.Context, restoreSha s
 // A repeat call before that trailer exists is not an error: it is the same restore retrying after
 // the commit was already pushed.
 func (g *EnvironmentOperations) refuseReleasedRestore(ctx context.Context, activeTip, targetSha string) error {
-	note, err := g.GetHistoryNote(ctx, activeTip)
+	note, err := g.getHistoryNote(ctx, activeTip)
 	if err != nil {
 		return fmt.Errorf("read promotion-history note for %q: %w", activeTip, err)
 	}
@@ -1988,12 +2311,12 @@ func (g *EnvironmentOperations) hasRestoreMarker(ctx context.Context, sha, targe
 // The map is copied before the marker is added: GetTrailers returns the cached map, and mutating it
 // would change what later reads of targetSha's trailers return.
 func (g *EnvironmentOperations) writeRestoreNote(ctx context.Context, restoreSha, targetSha string) error {
-	trailers, err := g.GetHistoryNote(ctx, targetSha)
+	trailers, err := g.getHistoryNote(ctx, targetSha)
 	if err != nil {
 		return fmt.Errorf("read promotion-history note for %q: %w", targetSha, err)
 	}
 	if len(trailers) == 0 {
-		trailers, err = g.GetTrailers(ctx, targetSha)
+		trailers, err = g.commitTrailers(ctx, targetSha)
 		if err != nil {
 			return fmt.Errorf("read commit trailers for %q: %w", targetSha, err)
 		}
@@ -2001,18 +2324,18 @@ func (g *EnvironmentOperations) writeRestoreNote(ctx context.Context, restoreSha
 	copied := make(map[string][]string, len(trailers)+1)
 	maps.Copy(copied, trailers)
 	copied[constants.TrailerRestoredFrom] = []string{targetSha}
-	if err := g.SetHistoryNote(ctx, restoreSha, copied); err != nil {
+	if err := g.setHistoryNote(ctx, restoreSha, copied); err != nil {
 		return fmt.Errorf("write restore note for %q: %w", restoreSha, err)
 	}
 	return nil
 }
 
 // restoreTree is targetSha's tree, or the active tip's tree with activePath replaced by targetSha's.
-func (g *EnvironmentOperations) restoreTree(ctx context.Context, activeRef, targetSha, activePath string) (string, error) {
+func (g *EnvironmentOperations) restoreTree(ctx context.Context, activeTip, targetSha, activePath string) (string, error) {
 	if activePath == "" {
 		return g.revParse(ctx, targetSha+"^{tree}")
 	}
-	return g.overlayPathTree(ctx, activeRef, targetSha, activePath)
+	return g.overlayPathTree(ctx, activeTip, targetSha, activePath)
 }
 
 // overlayPathTree returns baseRef's tree with path replaced by sourceRef's content at path, or with
@@ -2067,7 +2390,7 @@ func (g *EnvironmentOperations) overlayPathTree(ctx context.Context, baseRef, so
 // Promoter-restored-from. That trailer is written only on the restore commit this function creates.
 // The commit the restore moved off of keeps the note it already had, so it does not match here.
 func (g *EnvironmentOperations) refuseRestoreTarget(ctx context.Context, targetSha string) error {
-	restore, err := g.CommitIsRestore(ctx, targetSha)
+	restore, err := g.commitIsRestore(ctx, targetSha)
 	if err != nil {
 		return fmt.Errorf("failed to check whether %q is a restore commit: %w", targetSha, err)
 	}
@@ -2091,7 +2414,7 @@ func (g *EnvironmentOperations) ensureInHistory(ctx context.Context, sha, active
 	if sha == activeTip {
 		return nil
 	}
-	contained, err := g.CommitIsAncestor(ctx, sha, activeTip)
+	contained, err := g.commitIsAncestor(ctx, sha, activeTip)
 	if err != nil {
 		return err
 	}
@@ -2135,7 +2458,9 @@ func (g *EnvironmentOperations) commitTree(ctx context.Context, tree string, par
 func (g *EnvironmentOperations) pushCommitWithLease(ctx context.Context, commitSha, branch, expectedTip string) error {
 	lease := "refs/heads/" + branch + ":" + expectedTip
 	refspec := commitSha + ":refs/heads/" + branch
+	start := time.Now()
 	_, stderr, err := g.runCmd(ctx, g.ClonePath(), "push", "--force-with-lease="+lease, "origin", refspec)
+	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPush, metrics.GitOperationResultFromError(err), time.Since(start))
 	g.forgetRemoteRef(branchRef(branch))
 	g.forgetLocalRef(TrackingRef(branch))
 	if err != nil {

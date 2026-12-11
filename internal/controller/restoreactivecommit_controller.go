@@ -136,16 +136,9 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
 	}
-	// Distinct from the ChangeTransferPolicy controller's identity (namespace/name). The suffix keeps
-	// the restore clone independent of the policy's long-lived clone of the same repo. The restore
-	// runs once, so the clone is removed when this reconcile ends rather than kept for the life of
-	// the process.
+	// The restore works in the repository's shared clone, like the ChangeTransferPolicy controller. The
+	// git package serializes their work in it, and the restore leaves nothing behind to clean up.
 	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, rc.Namespace+"/"+rc.Name+"-revert")
-	defer func() {
-		if rmErr := gitOperations.RemoveClone(); rmErr != nil {
-			logger.Error(rmErr, "failed to remove RestoreActiveCommit clone")
-		}
-	}()
 	if err := gitOperations.CloneRepo(ctx); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to clone repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
@@ -275,11 +268,6 @@ func (r *RestoreActiveCommitReconciler) unblockRestoreOnDelete(ctx context.Conte
 		return fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
 	}
 	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, rc.Namespace+"/"+rc.Name+"-revert")
-	defer func() {
-		if rmErr := gitOperations.RemoveClone(); rmErr != nil {
-			logger.Error(rmErr, "failed to remove RestoreActiveCommit clone during unblock")
-		}
-	}()
 	if err := gitOperations.CloneRepo(ctx); err != nil {
 		return fmt.Errorf("failed to clone repo %q for unblock: %w", ctp.Spec.RepositoryReference.Name, err)
 	}

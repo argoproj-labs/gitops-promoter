@@ -131,9 +131,8 @@ func (r *ChangeTransferPolicyHistoryReconciler) Reconcile(ctx context.Context, r
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
-	// Use this ChangeTransferPolicyHistory's own git identity. The git package is not concurrency-safe
-	// within a single identity, and the ChangeTransferPolicy controller reconciles the same repo under
-	// its own identity concurrently; per-identity clones are independent and safe.
+	// The ChangeTransferPolicy controller reconciles the same repo concurrently, in the same shared
+	// clone. The git package serializes their work in it; this instance is only used by this reconcile.
 	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, ctph.Namespace+"/"+ctph.Name)
 
 	err = gitOperations.CloneRepo(ctx)
