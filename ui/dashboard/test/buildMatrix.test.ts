@@ -253,7 +253,8 @@ describe('buildMatrix restore rows', () => {
       commitStatuses: [],
     };
     env.pullRequest = pullRequest;
-    env.restoreActiveCommit = { name: 'restore-staging', blockedDrySha };
+    env.restoreActiveCommit = { name: 'restore-staging' };
+    env.restore = { blockedDryShas: [blockedDrySha], held: true };
     return strategy;
   };
 
@@ -323,7 +324,8 @@ describe('buildMatrix restore rows', () => {
       url: 'https://github.com/org/repo/pull/2972',
       state: 'merged',
     };
-    // No live RestoreActiveCommit — blockedDrySha must come from history.
+    // No live RestoreActiveCommit; the ChangeTransferPolicy still reports the blocked dry SHA.
+    env.restore = { blockedDryShas: [NEW_DRY], held: false };
     expect(env.restoreActiveCommit).toBeUndefined();
 
     const { rows } = buildMatrix(strategy);

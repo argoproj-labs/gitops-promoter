@@ -184,6 +184,12 @@ type ChangeTransferPolicyStatus struct {
 	// PullRequest is the state of the pull request that was created for this ChangeTransferPolicy.
 	PullRequest *PullRequestCommonStatus `json:"pullRequest,omitempty"`
 
+	// Restore is set while the active branch's tip rolls this environment back to content it had
+	// before, or while a RestoreActiveCommit for this environment has not finished its restore. It is
+	// unset otherwise.
+	// +optional
+	Restore *ChangeTransferPolicyRestoreStatus `json:"restore,omitempty"`
+
 	// Conditions Represents the observations of the current state.
 	// +patchMergeKey=type
 	// +patchStrategy=merge
@@ -199,6 +205,25 @@ type ChangeTransferPolicyStatus struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$`
 	InstanceID *string `json:"instanceID,omitempty"`
+}
+
+// ChangeTransferPolicyRestoreStatus is how a rollback on the active branch holds promotion in one
+// environment.
+type ChangeTransferPolicyRestoreStatus struct {
+	// BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was
+	// rolled back more than once in a row, every version rolled back over is listed. While the rollback
+	// is the active tip, no pull request opens for any of them, whether or not it has been released.
+	// Empty while a RestoreActiveCommit's restore is still pending.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=100
+	// +kubebuilder:validation:items:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
+	// Held is true while nothing is auto-merged in this environment: until the rollback is released
+	// (its RestoreActiveCommit's spec.blockEnvironment is set to false), and while a
+	// RestoreActiveCommit's restore is still pending.
+	// +required
+	Held bool `json:"held"`
 }
 
 const (
