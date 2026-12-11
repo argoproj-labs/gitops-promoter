@@ -313,6 +313,7 @@
   min-width: 0;
   scroll-behavior: smooth;
   &--overflow {
+    padding-right: 8px;
     scrollbar-color: $cell-scroll-thumb $cell-scroll-track;
     --fade-top: 0px;
     --fade-bottom: 0px;
