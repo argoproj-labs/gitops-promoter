@@ -100,7 +100,7 @@ function restoreForEnvironment(
  */
 export function restoreBlockTooltip(name: string, blocked: boolean): string {
   return blocked
-    ? `RestoreActiveCommit ${name} blocked this commit off the active branch, so it will not be promoted. Push a newer commit and set spec.blockEnvironment to false to resume promotion.`
+    ? `RestoreActiveCommit ${name} blocked this commit off the active branch, so it will not be promoted. Push a newer commit and set spec.blockEnvironment to false to resume promotion, or restore this version to put it back.`
     : `RestoreActiveCommit ${name} is blocking this environment, so this pull request will not auto-merge. Set spec.blockEnvironment to false to resume promotion.`;
 }
 

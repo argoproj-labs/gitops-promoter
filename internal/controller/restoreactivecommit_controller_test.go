@@ -722,6 +722,73 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(s.mustRun("rev-parse", "origin/"+testBranchDevelopment)).To(Equal(s.rc.Status.ActiveSha))
 			Expect(s.mustRun("rev-parse", "origin/"+testBranchDevelopmentNext)).To(Equal(s.proposedTip))
 		})
+
+		It("holds the environment when it restores the version the earlier restore rolled back, until it is released", func() {
+			ctx := context.Background()
+			s := setupRestoredPromotionStrategy()
+
+			By("Restoring development to the second promotion, which the first restore moved off of")
+			again := &promoterv1alpha1.RestoreActiveCommit{
+				Name: s.rc.Name + "-again", Namespace: "default",
+				Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: s.promotionStrategy.Name},
+					Branch:               testBranchDevelopment,
+					Sha:                  s.rolledOff,
+				},
+			}
+			Expect(k8sClient.Create(ctx, again)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, again) })
+
+			By("Recording the restore, blocking the first promotion's dry SHA, and holding development")
+			againKey := types.NamespacedName{Name: again.Name, Namespace: "default"}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, againKey, again)).To(Succeed())
+				g.Expect(again.Status.RestoredFrom).To(Equal(s.rolledOff))
+				g.Expect(again.Status.BlockedDrySha).To(Equal(s.drySha1))
+				g.Expect(again.Status.ActiveSha).NotTo(BeEmpty())
+				_, err := runGitCmd(ctx, s.gitPath, "fetch", "origin", testBranchDevelopment)
+				g.Expect(err).NotTo(HaveOccurred())
+				parent, err := runGitCmd(ctx, s.gitPath, "rev-parse", again.Status.ActiveSha+"^")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(parent)).To(Equal(s.rc.Status.ActiveSha))
+
+				err = k8sClient.Get(ctx, types.NamespacedName{Name: s.rc.Name, Namespace: "default"}, &promoterv1alpha1.RestoreActiveCommit{})
+				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "the first RestoreActiveCommit should be deleted as superseded")
+
+				g.Expect(k8sClient.Get(ctx, s.devKey, &s.ctpDev)).To(Succeed())
+				g.Expect(s.ctpDev.Status.Active.Hydrated.Sha).To(Equal(again.Status.ActiveSha))
+				g.Expect(s.ctpDev.Status.Active.Dry.Sha).To(Equal(s.drySha2))
+				g.Expect(s.ctpDev.Status.Restore).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
+					BlockedDryShas: []string{s.drySha1},
+					Held:           true,
+				}))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Opening but not auto-merging a later dry SHA while the restore holds development")
+			laterDrySha := s.hydrate("a later dry commit")
+			prKey := s.developmentPRKey()
+			var pr promoterv1alpha1.PullRequest
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, s.devKey, &s.ctpDev)).To(Succeed())
+				g.Expect(s.ctpDev.Status.Proposed.Dry.Sha).To(Equal(laterDrySha))
+				g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+				g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+			}, constants.EventuallyTimeout).Should(Succeed())
+			Consistently(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+				g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+			}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
+
+			By("Promoting the later dry SHA everywhere once the restore is released")
+			clearRevertBlockEnvironment(ctx, againKey)
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: s.promotionStrategy.Name, Namespace: "default"}, s.promotionStrategy)).To(Succeed())
+				g.Expect(s.promotionStrategy.Status.Environments).To(HaveLen(3))
+				for _, env := range s.promotionStrategy.Status.Environments {
+					g.Expect(env.Active.Dry.Sha).To(Equal(laterDrySha))
+				}
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
 	})
 })
 
@@ -735,6 +802,7 @@ type restoredPromotionStrategy struct {
 	promotionStrategy *promoterv1alpha1.PromotionStrategy
 	mustRun           func(args ...string) string
 	gitRepo           *promoterv1alpha1.GitRepository
+	gitPath           string
 	firstNote         map[string][]string
 	rc                *promoterv1alpha1.RestoreActiveCommit
 	devKey            types.NamespacedName
@@ -918,6 +986,7 @@ func setupRestoredPromotionStrategy() restoredPromotionStrategy {
 
 	return restoredPromotionStrategy{
 		gitRepo:           gitRepo,
+		gitPath:           gitPath,
 		promotionStrategy: promotionStrategy,
 		ctpDev:            ctpDev,
 		devKey:            devKey,

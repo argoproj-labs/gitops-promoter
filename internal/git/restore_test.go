@@ -442,6 +442,58 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(ordinary).To(Equal(git.RestoreBlock{}))
 	})
 
+	Describe("restoring a version after a rollback", func() {
+		dryA := strings.Repeat("a", 40)
+		dryB := strings.Repeat("b", 40)
+		dryC := strings.Repeat("c", 40)
+		// commitDry commits hydrator.metadata for dry and returns the commit.
+		commitDry := func(dry string) string {
+			GinkgoHelper()
+			return commitFile("hydrator.metadata", `{"drySha":"`+dry+`"}`, "promote "+dry[:7])
+		}
+
+		It("holds and blocks the version it moved off of when it puts back the version a rollback moved off of (A, B, A, B)", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			commitDry(dryA)
+			b := commitDry(dryB)
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+			g := newOps()
+			back, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD~1")))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(back.BlockedDrySha).To(Equal(dryB))
+
+			again, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", b)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again.BlockedDrySha).To(Equal(dryA))
+
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), again.ActiveSha, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: b, RestoreSha: again.ActiveSha, BlockedDrySha: dryA, BlockedDryShas: []string{dryA}}))
+		})
+
+		It("keeps the newer version blocked when it puts back an in-between version (A, B, C, A, B)", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			a := commitDry(dryA)
+			b := commitDry(dryB)
+			commitDry(dryC)
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+			g := newOps()
+			back, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", a)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(back.BlockedDrySha).To(Equal(dryC))
+
+			partial, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", b)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(partial.BlockedDrySha).To(Equal(dryC))
+
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), partial.ActiveSha, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: b, RestoreSha: partial.ActiveSha, BlockedDrySha: dryC, BlockedDryShas: []string{dryC}}))
+		})
+	})
+
 	It("RestoreBlockState treats a git revert of the last promotion as a rollback", func() {
 		mustGit(workDir, "checkout", "-b", "environment/development")
 		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+strings.Repeat("a", 40)+`"}`), 0o644)).To(Succeed())
@@ -716,7 +768,10 @@ var _ = Describe("rollbackFromHistory", func() {
 		Entry("forward promotion", []string{"B", "A"}, false, "", nil),
 		Entry("A>B>A", []string{"A", "B", "A"}, true, "A@2", []string{"B@1"}),
 		Entry("A>B>C>A", []string{"A", "C", "B", "A"}, true, "A@3", []string{"C@1"}),
-		Entry("A>B>A>B puts B back, which is forward", []string{"B", "A", "B", "A"}, false, "", nil),
+		Entry("A>B>A>B puts B back, which is not a rollback", []string{"B", "A", "B", "A"}, false, "B@2", nil),
+		Entry("A>B>A>B>A rolls back again", []string{"A", "B", "A", "B", "A"}, true, "A@2", []string{"B@1"}),
+		Entry("A>B>C>A>B puts B back but keeps C rolled back", []string{"B", "A", "C", "B", "A"}, true, "B@3", []string{"C@2"}),
+		Entry("A>B>C>B>A>C puts C back, which is not a rollback", []string{"C", "A", "B", "C", "B", "A"}, false, "C@3", nil),
 		Entry("rolling back twice keeps both versions moved off", []string{"A", "B", "C", "B", "A"}, true, "A@4", []string{"B@1", "C@2"}),
 		Entry("a commit that does not change content stays part of the rollback", []string{"A", "A", "B", "A"}, true, "A@3", []string{"B@2"}),
 		Entry("only one state", []string{"A", "A"}, false, "", nil),
