@@ -1,5 +1,31 @@
 # Multi-Tenancy
 
+## Scope of tenant isolation
+
+Within a single install, GitOps Promoter's tenancy model protects tenants from improper data access. One tenant cannot
+use another tenant's SCM credentials or write to another tenant's repositories, as the sections below describe.
+
+A single install does not protect tenants from denial of service by other tenants. All tenants share one controller
+process, its work queues, and its memory and CPU. A tenant who can create GitOps Promoter resources can degrade or
+stop promotions for every other tenant of that install, whether on purpose or by mistake. For example:
+
+* Go templates in tenant-managed fields, such as a WebRequestCommitStatus `urlTemplate` or `bodyTemplate`, run inside
+  the controller with no time limit. A template that loops for a long time holds a reconcile worker until it finishes.
+  Enough of them occupy every worker for that resource kind.
+* A template or expression that produces a very large result can exhaust the controller's memory and restart it.
+* A large number of resources, or resources that reconcile often, delay other tenants' reconciles.
+* Tenants that share SCM credentials through a ClusterScmProvider also share that credential's API rate limit.
+
+If tenants need to be isolated from each other's resource consumption, run a separate GitOps Promoter install for
+each tenant or group of tenants that trust each other. There are two ways to do that:
+
+* Give each tenant a [namespaced install](#install-modes) in its own namespace. The install reconciles only resources
+  in that namespace, so a tenant cannot place resources in another tenant's install.
+* Run [multiple cluster-scoped installs](../multi-install.md) partitioned by instance ID. The
+  `promoter.argoproj.io/instance-id` label decides which install reconciles a resource, and anyone who can write a
+  resource can set its labels. GitOps Promoter does not restrict who sets that label. To use instance IDs as a tenant
+  boundary, restrict the label per namespace with an admission policy.
+
 ## PromotionStrategy Tenancy
 
 GitOps Promoter provides namespace-based tenancy for PromotionStrategies.
