@@ -140,6 +140,13 @@ replaced. Putting a newer version back is not a rollback: going from A to B, bac
 environment only while A is live. When an environment is rolled back twice in a row, every version rolled back over
 stays blocked, except one whose `hydrator.metadata` cannot be read: its dry SHA is unknown, so it is skipped.
 
+Rollbacks further down the active branch are recorded too. When the ChangeTransferPolicy finds an earlier commit that
+put back content the environment had before, and nothing has marked it yet, it writes that commit's promotion-history
+note with `Promoter-restored-from` the same way. The environment's promotion history then shows every rollback as a
+restore, whoever wrote it. Those commits are no longer live, so they never hold the environment or create a
+RestoreActiveCommit. A commit that already has a promotion-history note, or that carries Promoter's commit-message
+trailers, is left alone.
+
 Limitations:
 
 - Only the last 100 commits of the active branch are compared. A rollback to a version older than that is not
@@ -155,6 +162,10 @@ Limitations:
   content (for example after the DRY branch was reset). Those promotions went through the environment's gates.
   Promoter recognizes them by `Pull-request-id` in the commit's promotion-history note or commit message, so any
   commit that carries it without `Promoter-restored-from` is treated the same way.
+  The exception is such a promotion whose promotion-history note was never written and whose commit message lost
+  Promoter's trailers (for example a squash merge that rewrites the message). Nothing in git tells it apart from a
+  hand-written rollback, so once it is no longer live it is recorded as a restore in history. It never holds the
+  environment.
 - A rollback whose content matches the version waiting on the proposed branch is treated as that promotion, not as a
   rollback, and does not hold the environment.
 
@@ -366,3 +377,197 @@ git notes --ref="$NOTES_REF" add -f -m "$updated" "$RESTORE_SHA"
 git push origin "${NOTES_REF}:${NOTES_REF}"
 echo "stamped Promoter-restore-unblocked-at ${now} on ${RESTORE_SHA}"
 ```
+
+## Reference: rules, decision flow, and scenarios
+
+This section states the rules the controllers keep, the order the ChangeTransferPolicy checks them in, and what
+happens in each case. It uses four terms:
+
+- **Rollback in force**: the environment is running a rolled-back version right now. See
+  [When a rollback is in force](#when-a-rollback-is-in-force).
+- **Held**: nothing is auto-merged. This lasts until the rollback is released.
+- **Blocked list**: the dry SHAs of the versions the rollback moved off of (`status.restore.blockedDryShas` on the
+  ChangeTransferPolicy). This lasts for as long as the rollback is in force.
+- **Released**: the restore commit's promotion-history note carries `Promoter-restore-unblocked-at`.
+
+### When a rollback is in force
+
+**In force means the environment is running a rolled-back version right now.** It is true from the moment the rollback
+commit lands until a different version is promoted over it.
+
+The test: look at the last commit that changed this environment's files (its `activePath`, or the whole branch when
+there is none). If that commit was a rollback, a rollback is in force. If it was a normal promotion, none is.
+
+Releasing a rollback does not end it. After release the environment is still running the old version, so the version
+it rolled back from must still not be promoted again. That is why there are two separate states: in force says what is
+running, and released says whether auto-merge may resume.
+
+A rollback starts being in force when:
+
+- A RestoreActiveCommit writes its restore commit.
+- Someone pushes a commit marked `Promoter-restored-from` that leaves this path at the target's content.
+- An unmarked commit puts older content back and is not a promotion, for example a `git revert`.
+
+It does not end when:
+
+- The rollback is released. Release ends the hold only.
+- Commits land on top that leave this path alone, such as another application's promotion.
+- The RestoreActiveCommit is deleted.
+
+It ends when:
+
+- A commit changes this path's content and is not itself a rollback: a promotion merged by Promoter or by hand.
+- A newer rollback lands. That one is now in force, with its own blocked list and its own hold.
+
+In the table, letters are versions of the active path, oldest first, and the last one is the active tip. `A*` is a
+commit that put older content back. `X+` is a commit that left this path alone.
+
+| Active branch | In force? | Released? | Auto-merge | Blocked list |
+|---|---|---|---|---|
+| `A B C` | No | n/a | Runs | None |
+| `A B C A*` | Yes | No | Held | C |
+| `A B C A* X+` | Yes, X left the path alone | No | Held | C |
+| `A B C A*` | Yes | Yes | Runs | C |
+| `A B C A* D` | No, D replaced the content | n/a | Runs | None |
+
+### Rules
+
+**Gate**
+
+- **G1.** A RestoreActiveCommit that has not recorded its restore (`status.restoredFrom` ≠ `spec.sha`) stops every new
+  pull request and every auto-merge for that environment. Git is not read.
+- **G2.** While a rollback is in force, the dry SHAs it moved off of get no new pull request and never auto-merge.
+  Releasing the rollback does not lift this. Only a new commit that changes the path ends it.
+- **G3.** While a rollback is in force and not released, nothing auto-merges. Pull requests for other dry SHAs still
+  open, and a person can merge them.
+- **G4.** While a rollback is in force, no pull request opens for a proposed commit the active branch already
+  contains.
+- **G5.** Unreadable `hydrator.metadata` on a rolled-back version never fails the gate. The rollback is still held.
+  That one version's dry SHA is unknown, so it is not blocked.
+- **G6.** `status.restore` mirrors the gate. `held` is true while pending or not released. `blockedDryShas` lists only
+  well-formed SHAs, so one bad value cannot fail the status update.
+
+**What counts as a rollback**
+
+- **D1.** A commit marked `Promoter-restored-from` restores a path only when the path's content equals the target's
+  and the commit either changed that path or changed nothing at all. A restore of another application's path on a
+  shared branch does not hold this one.
+- **D2.** The restore in force is the tip if it restores the path. Otherwise it is the newest marked restore above the
+  last commit that changed the path, if its content matches the tip. Otherwise it is that last commit. Commits that
+  leave the path alone never end a rollback.
+- **D3.** An unmarked commit with `Pull-request-id` is a promotion Promoter merged. It is never a rollback.
+- **D4.** An unmarked commit is a rollback only when the path's content returns to a version seen earlier in the
+  history. Content that has not appeared before is never a rollback.
+- **D5.** An unmarked tip that is the proposed commit, or has the same content as it, is a promotion in flight.
+- **D6.** Consecutive commits with the same content are one version. A version's age is its first appearance.
+- **D7.** The blocked list holds each version the history moved back off of that first appeared after the restored
+  version. Each is listed once, newest first. A marked restore with no match in the history blocks its first parent's
+  dry SHA.
+
+**RestoreActiveCommit**
+
+- **R1.** `spec.sha`, `spec.branch`, `spec.promotionStrategyRef` and `spec.adoptedSha` are immutable. Only
+  `spec.blockEnvironment` may change.
+- **R2.** An object with `spec.adoptedSha` never writes to the branch. If the rollback it names is no longer in force,
+  it is deleted with a `RestoreSuperseded` event.
+- **R3.** A restore commit and its note copy the target's promotion details and carry exactly one
+  `Promoter-restored-from`. They never copy `Promoter-restore-unblocked-at`, so a new restore always starts held.
+- **R4.** A rollback is released in two ways only: `blockEnvironment: false`, which stamps the note and then deletes
+  the object, or the stamp pushed with git. The finalizer does not let go until the stamp is written.
+- **R5.** Deleting the object while `blockEnvironment` is true stamps nothing. The rollback stays held and the policy
+  creates the object again.
+- **R6.** An object whose restore a newer commit has replaced is deleted without stamping. An object whose restore is
+  already released is deleted without writing.
+- **R7.** Restoring to content the branch already has writes no commit. The restore is recorded against the commit
+  already there.
+
+**Rollbacks written without Promoter**
+
+- **A1.** When a rollback is in force, not released, and the policy has no RestoreActiveCommit, the policy creates
+  one: `spec.sha` is the restored version and `spec.adoptedSha` is the rollback commit.
+- **A2.** An unmarked rollback gets its restore note before the object is created, so release, history and the UI
+  treat it like any other restore.
+- **A3.** A policy with no PromotionStrategy owner cannot adopt, so it does not hold an unmarked rollback either.
+- **A4.** A released rollback is never adopted. Adoption cannot put a hold back.
+
+**Notes for older rollbacks in history**
+
+- **B1.** Backfill writes restore notes on older commits so history shows them as restores. It never holds or blocks
+  anything.
+- **B2.** It skips commits that already have a note, carry Promoter trailers, or left the content unchanged. It runs
+  once per repository, tip and path.
+- **B3.** A backfilled note copies its target's promotion details, including when the target's own note is written in
+  the same batch.
+
+**Limits**
+
+- **L1.** Detection reads the last 100 first-parent commits. A rollback to a version older than that is not detected
+  unless it is marked.
+- **L2.** Comparison stops at a commit where the active path does not exist.
+
+### How the gate decides
+
+The ChangeTransferPolicy runs these checks, in this order, on every reconcile. Amber outcomes hold auto-merge, red
+outcomes block a dry SHA, and grey outcomes leave promotion alone.
+
+[![Decision flow the ChangeTransferPolicy runs on every reconcile to decide whether a pull request opens and whether it is auto-merged](../assets/rollback-gate-flow.svg)](../assets/rollback-gate-flow.svg)
+
+### Life of a RestoreActiveCommit
+
+A RestoreActiveCommit ends in one of three ways: released on purpose, deleted because there was nothing to restore, or
+deleted because the branch moved on. Only the first stamps `Promoter-restore-unblocked-at`.
+
+[![Lifecycle of a RestoreActiveCommit from creation through pending, recorded and released, with the ways it is deleted early](../assets/rollback-restoreactivecommit-lifecycle.svg)](../assets/rollback-restoreactivecommit-lifecycle.svg)
+
+### Scenarios
+
+The history column uses the same notation as [When a rollback is in force](#when-a-rollback-is-in-force). The last
+column names the rules above that decide the outcome.
+
+**Everyday**
+
+| Scenario | History | State | What happens | Rules |
+|---|---|---|---|---|
+| Normal promotion | `A B C` | No gate | Pull request opens and auto-merges. | D4 |
+| Promoter merges older content, for example after the dry branch was reset | `A B C A` | No gate | The merge carries `Pull-request-id`, so it is a promotion. | D3 |
+| Fast-forward or same-content promotion whose note is not written yet | `A B C A` | No gate | The tip is the proposed commit, or matches it. | D5 |
+
+**Restoring with a RestoreActiveCommit**
+
+| Scenario | History | State | What happens | Rules |
+|---|---|---|---|---|
+| Object created for A, restore not written yet | `A B C` | Pending | No new pull request and no auto-merge for any dry SHA. | G1 |
+| Restore written, still blocking | `A B C A*` | Held, C blocked | C gets no pull request. A new D gets one, but it does not auto-merge. | G2, G3, D7 |
+| Released with `blockEnvironment: false` | `A B C A*` | Released, C blocked | Note stamped, object deleted. D auto-merges. C still gets no pull request. | R4, G2 |
+| Fix forward: D is merged | `A B C A* D` | No gate | The rollback is no longer in force. Its object is deleted without stamping. C is no longer blocked. | R6 |
+| Object deleted by hand while still blocking | `A B C A*` | Held, C blocked | Nothing is stamped. The policy creates the object again. | R5, A1 |
+| Target is what the branch already has | `A B A` | Held | No commit is written. The restore is recorded against the existing tip. | R7 |
+
+**Rollbacks written without Promoter**
+
+| Scenario | History | State | What happens | Rules |
+|---|---|---|---|---|
+| `git revert` of C pushed to the branch | `A B C B*` | Held, C blocked | Detected, restore note written, object created with `adoptedSha`. It never writes to the branch. | D4, A1, A2, R2 |
+| Commit pushed with a `Promoter-restored-from` trailer, even an empty one | `A B C A*` | Held, C blocked | Treated as a restore and adopted. | D1, A1 |
+| Release stamp pushed with git | `A B C A*` | Released, C blocked | The object is deleted without writing. | R4, R6 |
+| Adopted, then a promotion merges before the object reconciles | `A B C B* D` | No gate | Object deleted with `RestoreSuperseded`. D is not rolled back. | R2 |
+| Policy has no PromotionStrategy owner | `A B C B*` | Not held | Logged and left alone, because nothing could release it. | A3 |
+| Rolled-back version has unreadable `hydrator.metadata` | `A B C B*` | Held, nothing blocked | The rollback is held. C's dry SHA is unknown, so C is not blocked. | G5 |
+| Rollback to a version more than 100 commits back | `… C A*` | No gate | Not detected unless the commit is marked. | L1 |
+
+**Shared active branch**
+
+| Scenario | History | State | What happens | Rules |
+|---|---|---|---|---|
+| Another application's path is restored | `A B X+` | No gate | This path did not change, so the marker does not apply to it. | D1 |
+| Other applications commit on top of this path's rollback | `A B C A* X+ Y+` | Held, C blocked | Commits that leave the path alone do not end the rollback. | D2 |
+
+**Longer histories**
+
+| Scenario | History | State | What happens | Rules |
+|---|---|---|---|---|
+| Rolled back twice | `A B C B* A*` | Held, B and C blocked | Both versions were moved back off of and are newer than A. | D7 |
+| Ping-pong | `A B C A* B A* B` | Held, C blocked | The tip is B. Only C was moved back off of and is newer than B. A is older, so it is not blocked. | D6, D7 |
+| Rollback, new version, rollback again | `A B C A* D B*` | Held, D and C blocked | D and C are both newer than B and were both moved back off of. | D7 |
+| Rollback, then a new version | `A B C A* D` | No gate | D has not appeared before, so the tip is not a rollback. | D4 |
+| Old unmarked rollbacks below the tip | `A B A* C D` | No gate | Backfill writes a restore note on the old rollback so history shows it. Nothing is held. | B1, B2 |

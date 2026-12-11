@@ -25,6 +25,10 @@ owned by a PromotionStrategy does not hold them. See
 [Rollbacks written outside Promoter](advanced-usage/rolling-back.md#rollbacks-written-outside-promoter) for the
 full list of limits.
 
+Earlier rollbacks of that kind, further down the active branch, are recorded as restores in promotion history: the
+ChangeTransferPolicy writes their promotion-history notes with `Promoter-restored-from`. On the first reconcile after
+the upgrade this looks back up to 100 commits per environment and pushes the new notes in one push. They do not hold
+the environment.
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from
