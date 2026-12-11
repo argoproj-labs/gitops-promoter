@@ -194,6 +194,37 @@ describe('CellChecks overflow indicator', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('contains overscroll once the user scrolls the list under the pointer', () => {
+    const { list } = renderCell(10);
+    expect(list).not.toHaveClass('cell__checks--engaged');
+    fireEvent.pointerEnter(list);
+    scrollList(list, 56);
+    expect(list).toHaveClass('cell__checks--engaged');
+    fireEvent.pointerLeave(list);
+    expect(list).not.toHaveClass('cell__checks--engaged');
+  });
+
+  it('does not contain overscroll for a scroll without the pointer over the list', () => {
+    const { list } = renderCell(10);
+    fireEvent.click(hint()!);
+    scrollList(list, 84);
+    expect(list).not.toHaveClass('cell__checks--engaged');
+  });
+
+  it('contains overscroll while the list has keyboard focus', () => {
+    const { list } = renderCell(10);
+    act(() => list.focus());
+    expect(list).toHaveClass('cell__checks--engaged');
+    act(() => list.blur());
+    expect(list).not.toHaveClass('cell__checks--engaged');
+  });
+
+  it('does not contain overscroll when the checks fit', () => {
+    const { list } = renderCell(3);
+    act(() => list.focus());
+    expect(list).not.toHaveClass('cell__checks--engaged');
+  });
+
   it('does not let keyboard scrolling on the list select the cell', () => {
     const { list, onSelect } = renderCell(10);
     fireEvent.keyDown(list, { key: ' ' });

@@ -329,6 +329,9 @@
       outline-offset: -2px;
     }
   }
+  &--engaged {
+    overscroll-behavior: contain;
+  }
   &--fade-top {
     --fade-top: #{$cell-checks-fade};
   }
