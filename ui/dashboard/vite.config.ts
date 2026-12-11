@@ -29,6 +29,12 @@ export default defineConfig({
         secure: false,
       },
 
+      '/plugins.js': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+        secure: false,
+      },
+
       '/watch': {
         target: 'http://localhost:8080',
         changeOrigin: true,

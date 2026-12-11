@@ -1,9 +1,13 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FlowCell from '@lib/components/PromotionExplorer/FlowCell/FlowCell';
 import type { CellKind, CellState, CommitRow } from '@lib/components/PromotionExplorer/types';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import {
+  UI_PLUGIN_ANNOTATION,
+  commitStatusPlugins,
+  registerCommitStatusPlugin,
+} from '@shared/components/plugins';
 import type { CommitStatusContext, CommitStatusPlugin } from '@shared/components/plugins';
 import type { CommitStatusManager } from '@shared/types/promotion';
 
@@ -492,5 +496,72 @@ describe('FlowCell commit-status plugins', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide details for gate' }));
     expect(panel.hidden).toBe(true);
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('re-renders when a plugin is registered after mount', () => {
+    renderCell(cell('in-flight', [gate()]));
+    expect(document.querySelector('.late-header')).toBeNull();
+
+    let unregister = () => {};
+    act(() => {
+      unregister = registerCommitStatusPlugin(
+        { cell: { header: () => <span className="late-header">late</span> } },
+        { group: 'promoter.argoproj.io', version: 'v1alpha1', kind: 'GitCommitStatus' },
+      );
+    });
+    expect(document.querySelector('.late-header')?.textContent).toBe('late');
+
+    act(() => unregister());
+    expect(document.querySelector('.late-header')).toBeNull();
+  });
+
+  it('renders the annotation-targeted plugin over the GVK plugin', () => {
+    const target = { group: 'promoter.argoproj.io', version: 'v1alpha1', kind: 'GitCommitStatus' };
+    const cleanups = [
+      registerCommitStatusPlugin(
+        { cell: { header: () => <span className="gvk-header">gvk</span> } },
+        target,
+      ),
+      registerCommitStatusPlugin(
+        { cell: { header: () => <span className="annotated-header">annotated</span> } },
+        { ...target, annotation: 'change-management' },
+      ),
+    ];
+    try {
+      renderCell(
+        cell('in-flight', [
+          gate(),
+          {
+            ...gate(),
+            key: 'change',
+            manager: {
+              ...timedManager,
+              metadata: { annotations: { [UI_PLUGIN_ANNOTATION]: 'change-management' } },
+            } as CommitStatusManager,
+          },
+        ]),
+      );
+      const gateRow = screen.getByTitle('gate: running');
+      const changeRow = screen.getByTitle('change: running');
+      expect(gateRow.querySelector('.gvk-header')).not.toBeNull();
+      expect(changeRow.querySelector('.annotated-header')).not.toBeNull();
+      expect(changeRow.querySelector('.gvk-header')).toBeNull();
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+    }
+  });
+
+  it('falls back to the generic row when a plugin throws', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    registerGitPlugin({
+      cell: {
+        header: () => {
+          throw new Error('boom');
+        },
+      },
+    });
+    renderCell(cell('in-flight', [gate()]));
+    expect(rowNames()).toEqual(['gate']);
+    error.mockRestore();
   });
 });

@@ -313,6 +313,7 @@
   min-width: 0;
   scroll-behavior: smooth;
   &--overflow {
+    padding-right: 8px;
     scrollbar-color: $cell-scroll-thumb $cell-scroll-track;
     --fade-top: 0px;
     --fade-bottom: 0px;
@@ -327,6 +328,9 @@
       outline: 2px solid $cell-link-ink;
       outline-offset: -2px;
     }
+  }
+  &--engaged {
+    overscroll-behavior: contain;
   }
   &--fade-top {
     --fade-top: #{$cell-checks-fade};

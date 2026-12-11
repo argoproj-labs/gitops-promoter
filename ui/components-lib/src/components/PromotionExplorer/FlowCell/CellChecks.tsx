@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { FiChevronDown, FiChevronUp } from 'react-icons/fi';
-import { commitStatusPlugins } from '@shared/components/plugins';
+import { PluginErrorBoundary, useCommitStatusPluginResolver } from '@shared/components/plugins';
 import { getChecks } from '@shared/utils/PSData';
 import type { EnrichedBranchCommitStatus } from '@shared/types/promotion';
 import { safeHttpUrl } from '../helpers';
@@ -58,14 +58,23 @@ const CheckRow: React.FC<{
 }> = ({ status, tone, branch }) => {
   const [expanded, setExpanded] = useState(false);
   const [panelId] = useState(() => `cell-check-panel-${++panelSeq}`);
+  const resolvePlugin = useCommitStatusPluginResolver();
   const href = safeHttpUrl(status.url);
-  const surface = status.kind ? commitStatusPlugins[status.kind]?.cell : undefined;
+  const surface = resolvePlugin(status.kind, status.manager)?.cell;
   const context =
     surface && status.manager
       ? { check: getChecks([status], branch)[0], manager: status.manager }
       : undefined;
   const Header = context ? surface?.header : undefined;
   const Content = context ? surface?.content : undefined;
+  const label =
+    Header && context ? (
+      <PluginErrorBoundary fallback={status.key}>
+        <Header {...context} />
+      </PluginErrorBoundary>
+    ) : (
+      status.key
+    );
 
   return (
     <li
@@ -83,12 +92,10 @@ const CheckRow: React.FC<{
           onClick={(e) => e.stopPropagation()}
           onKeyDown={stopActivation}
         >
-          {Header && context ? <Header {...context} /> : status.key}
+          {label}
         </a>
       ) : (
-        <span className="cell-check__name">
-          {Header && context ? <Header {...context} /> : status.key}
-        </span>
+        <span className="cell-check__name">{label}</span>
       )}
       <span className="hp-sr-only">{TONE_LABEL[tone]}</span>
       {Content && context && (
@@ -117,7 +124,9 @@ const CheckRow: React.FC<{
             onClick={(e) => e.stopPropagation()}
             onKeyDown={stopActivation}
           >
-            <Content {...context} />
+            <PluginErrorBoundary fallback={null}>
+              <Content {...context} />
+            </PluginErrorBoundary>
           </div>
         </>
       )}
@@ -131,6 +140,8 @@ const CellChecks: React.FC<{
 }> = ({ statuses, branch }) => {
   const listRef = useRef<HTMLUListElement>(null);
   const overflow = useScrollOverflow(listRef, statuses.length);
+  const pointerInside = useRef(false);
+  const [engaged, setEngaged] = useState(false);
 
   if (statuses.length === 0) return null;
 
@@ -154,6 +165,7 @@ const CellChecks: React.FC<{
     hasOverflow ? 'cell__checks--overflow' : '',
     hasOverflow && !atTop ? 'cell__checks--fade-top' : '',
     hasOverflow && !atBottom ? 'cell__checks--fade-bottom' : '',
+    hasOverflow && engaged ? 'cell__checks--engaged' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -166,6 +178,22 @@ const CellChecks: React.FC<{
         aria-label={`Checks in ${branch}, ${checks.length} total`}
         tabIndex={hasOverflow ? 0 : undefined}
         onKeyDown={stopActivation}
+        onPointerEnter={() => {
+          pointerInside.current = true;
+        }}
+        onPointerLeave={(e) => {
+          pointerInside.current = false;
+          if (!e.currentTarget.contains(document.activeElement)) setEngaged(false);
+        }}
+        onScroll={() => {
+          if (pointerInside.current) setEngaged(true);
+        }}
+        onFocus={() => setEngaged(true)}
+        onBlur={(e) => {
+          if (!pointerInside.current && !e.currentTarget.contains(e.relatedTarget)) {
+            setEngaged(false);
+          }
+        }}
       >
         {checks.map(({ s, tone }) => (
           <CheckRow key={s.key} status={s} tone={tone} branch={branch} />
