@@ -126,6 +126,13 @@ replaced. Putting a newer version back is not a rollback: going from A to B, bac
 environment only while A is live. When an environment is rolled back twice in a row, every version rolled back over
 stays blocked.
 
+Rollbacks further down the active branch are recorded too. When the ChangeTransferPolicy finds an earlier commit that
+put back content the environment had before, and nothing has marked it yet, it writes that commit's promotion-history
+note with `Promoter-restored-from` the same way. The environment's promotion history then shows every rollback as a
+restore, whoever wrote it. Those commits are no longer live, so they never hold the environment or create a
+RestoreActiveCommit. A commit that already has a promotion-history note, or that carries Promoter's commit-message
+trailers, is left alone.
+
 Limitations:
 
 - Only the last 100 commits of the active branch are compared. A rollback to a version older than that is not
@@ -134,6 +141,10 @@ Limitations:
   `activePath` at the same time, is an ordinary change.
 - A pull request that Promoter merged is never treated as a rollback, even when it moves the environment to older
   content (for example after the DRY branch was reset). Those promotions went through the environment's gates.
+  The exception is such a promotion whose promotion-history note was never written and whose commit message lost
+  Promoter's trailers (for example a squash merge that rewrites the message). Nothing in git tells it apart from a
+  hand-written rollback, so once it is no longer live it is recorded as a restore in history. It never holds the
+  environment.
 - A rollback whose content matches the version waiting on the proposed branch is treated as that promotion, not as a
   rollback, and does not hold the environment.
 

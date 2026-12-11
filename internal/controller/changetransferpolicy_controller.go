@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
@@ -224,6 +225,17 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, fmt.Errorf("failed to evaluate revert gate: %w", err)
 	}
 	ctp.Status.Restore = gate.restoreStatus()
+
+	// Record older rollbacks (below the active tip) as restores in their promotion-history notes, so
+	// history shows every rollback whoever wrote it. This never gates promotion, so a failure is only
+	// logged; the next reconcile tries again.
+	if marked, err := gitOperations.BackfillRestoreNotes(ctx, ctp.Status.Active.Hydrated.Sha, ctp.Spec.ActivePath); err != nil {
+		logger.Error(err, "Failed to record earlier rollbacks of the active branch as restores", "branch", ctp.Spec.ActiveBranch)
+	} else if marked > 0 && firstBackfillWake(client.ObjectKeyFromObject(&ctp), ctp.Status.Active.Hydrated.Sha) {
+		logger.Info("Recorded earlier rollbacks of the active branch as restores", "branch", ctp.Spec.ActiveBranch, "count", marked)
+		// The history rebuild reads these notes; without a wake it waits for its periodic requeue.
+		r.enqueueChangeTransferPolicyHistory(&ctp)
+	}
 
 	mergedProposedBranch, err := r.gitMergeStrategyOurs(ctx, gitOperations, &ctp)
 	if err != nil {
@@ -1636,6 +1648,28 @@ func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoter
 	}
 
 	return desiredLabels, true, nil
+}
+
+// backfillWoken records, per ChangeTransferPolicy, the active tip whose backfilled restore notes its
+// history was woken for. BackfillRestoreNotes writes the notes for a tip once, for whichever policy
+// sharing that tip reconciles first, and reports them to every policy, so each policy wakes its own
+// history once per tip instead of only the one that wrote them. An entry for a deleted policy only
+// costs a map slot until the controller restarts.
+var (
+	backfillWokenMu sync.Mutex
+	backfillWoken   = map[client.ObjectKey]string{}
+)
+
+// firstBackfillWake reports whether the history of the policy at key has not been woken for tip's
+// backfilled notes yet, and records that it now has been.
+func firstBackfillWake(key client.ObjectKey, tip string) bool {
+	backfillWokenMu.Lock()
+	defer backfillWokenMu.Unlock()
+	if backfillWoken[key] == tip {
+		return false
+	}
+	backfillWoken[key] = tip
+	return true
 }
 
 // skipPullRequestAfterRevert reports whether createOrUpdatePullRequest must not open a pull request

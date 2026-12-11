@@ -494,6 +494,127 @@ var _ = Describe("RestoreActiveBranch", func() {
 		})
 	})
 
+	Describe("BackfillRestoreNotes", func() {
+		dryA := strings.Repeat("a", 40)
+		dryB := strings.Repeat("b", 40)
+		dryC := strings.Repeat("c", 40)
+		writeDry := func(dry, message string) string {
+			GinkgoHelper()
+			return commitFile("hydrator.metadata", `{"drySha":"`+dry+`"}`, message)
+		}
+
+		It("marks a rollback below the tip, leaves promotions alone, and does the walk once per tip", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			a := writeDry(dryA, "promote a\n\nPull-request-id: 1\n")
+			writeDry(dryB, "promote b\n\nPull-request-id: 2\n")
+			revert := writeDry(dryA, "Revert b\n\nSigned-off-by: Someone <someone@example.com>\n")
+			writeDry(dryC, "promote c\n\nPull-request-id: 3\n")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+			tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+
+			g := newOps()
+			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(marked).To(Equal(1))
+
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+			note, err := g.GetHistoryNote(GinkgoT().Context(), revert)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(note).To(HaveKeyWithValue(constants.TrailerRestoredFrom, []string{a}))
+			Expect(note).To(HaveKeyWithValue(constants.TrailerPullRequestID, []string{"1"}))
+			Expect(note).NotTo(HaveKey(constants.TrailerRestoreUnblockedAt))
+
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gate).To(Equal(git.RestoreBlock{}))
+
+			// A second call (for example from another policy sharing this tip) writes nothing, but still
+			// reports the notes for this tip, so that policy can wake its own history.
+			before := mustGit(workDir, "ls-remote", "origin", git.PromoterHistoryNotesRef)
+			again, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again).To(Equal(marked))
+			Expect(mustGit(workDir, "ls-remote", "origin", git.PromoterHistoryNotesRef)).To(Equal(before), "nothing pushed again")
+		})
+
+		It("reuses the rollback-detection walk for the same tip on the same instance", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			first := writeDry(dryA, "promote a")
+			writeDry(dryB, "promote b")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+			tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+
+			g := newOps()
+			commits, contents, err := g.RollbackWalk(GinkgoT().Context(), tip, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(commits).To(HaveLen(len(contents)))
+			Expect(commits).To(ContainElement(first))
+
+			By("Removing the clone's objects, so any further git read fails")
+			Expect(os.RemoveAll(filepath.Join(g.ClonePath(), "objects"))).To(Succeed())
+
+			again, againContents, err := g.RollbackWalk(GinkgoT().Context(), tip, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again).To(Equal(commits))
+			Expect(againContents).To(Equal(contents))
+
+			_, _, err = g.RollbackWalk(GinkgoT().Context(), first, "")
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("does not mark a rollback that carries Promoter trailers or already has a note", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			writeDry(dryA, "promote a")
+			writeDry(dryB, "promote b")
+			promoted := writeDry(dryA, "promote a again\n\nPull-request-id: 7\n")
+			writeDry(dryB, "promote b again")
+			noted := writeDry(dryA, "promote a a third time")
+			writeDry(dryC, "promote c")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+			tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+
+			g := newOps()
+			existing := map[string][]string{"Some-key": {"kept"}}
+			Expect(g.SetHistoryNote(GinkgoT().Context(), noted, existing)).To(Succeed())
+
+			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "")
+			Expect(err).NotTo(HaveOccurred())
+			// "promote b again" puts B back after A, B, A: a forward move, which is marked too.
+			Expect(marked).To(Equal(1))
+
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+			note, err := g.GetHistoryNote(GinkgoT().Context(), promoted)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(note).To(BeEmpty())
+			note, err = g.GetHistoryNote(GinkgoT().Context(), noted)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(note).To(Equal(existing))
+		})
+
+		It("does not carry a released restore's Promoter-restore-unblocked-at to the restore that copies it", func() {
+			v1 := commitFile("version.txt", "v1\n", "version v1")
+			v2 := commitFile("version.txt", "v2\n", "version v2")
+			mustGit(workDir, "branch", "-M", "environment/development")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+			g := newOps()
+			Expect(g.SetHistoryNote(GinkgoT().Context(), v1, map[string][]string{
+				constants.TrailerPullRequestID:      {"9"},
+				constants.TrailerRestoredFrom:       {strings.Repeat("e", 40)},
+				constants.TrailerRestoreUnblockedAt: {"2024-08-01T00:00:00Z"},
+			})).To(Succeed())
+			Expect(g.WriteRestoreNote(GinkgoT().Context(), v2, v1)).To(Succeed())
+
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+			note, err := g.GetHistoryNote(GinkgoT().Context(), v2)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(note).To(Equal(map[string][]string{
+				constants.TrailerPullRequestID: {"9"},
+				constants.TrailerRestoredFrom:  {v1},
+			}))
+		})
+	})
+
 	It("RestoreBlockState treats a git revert of the last promotion as a rollback", func() {
 		mustGit(workDir, "checkout", "-b", "environment/development")
 		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+strings.Repeat("a", 40)+`"}`), 0o644)).To(Succeed())
@@ -792,6 +913,25 @@ var _ = Describe("rollbackFromHistory", func() {
 		Entry("not a rollback", []string{"B", "B", "A"}, "B@1"),
 		Entry("one state", []string{"A", "A"}, "A@1"),
 		Entry("missing subtree at the tip", []string{"", "A"}, ""),
+	)
+
+	DescribeTable("finds every commit below the tip that put earlier content back",
+		func(contents []string, want [][2]string) {
+			commits, ids := walk(contents...)
+			found, err := git.RestoresInWindow(commits, ids)
+			Expect(err).NotTo(HaveOccurred())
+			if want == nil {
+				Expect(found).To(BeEmpty())
+				return
+			}
+			Expect(found).To(Equal(want))
+		},
+		Entry("nothing put back", []string{"C", "B", "A"}, nil),
+		Entry("a rollback below the tip", []string{"C", "A", "B", "A"}, [][2]string{{"A@1", "A@3"}}),
+		Entry("the tip itself is left out", []string{"A", "B", "A"}, nil),
+		Entry("commits under the tip that left its content alone are left out", []string{"A", "A", "B", "A"}, nil),
+		Entry("a rollback and a forward move below the tip", []string{"D", "B", "A", "B", "A"}, [][2]string{{"B@1", "B@3"}, {"A@2", "A@4"}}),
+		Entry("missing subtree ends the walk", []string{"C", "A", "", "A"}, nil),
 	)
 
 	It("reports a bug when the content IDs do not line up with the commits", func() {
