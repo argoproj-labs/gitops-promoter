@@ -88,7 +88,7 @@ interface CommitStatusPlugin {
 - `cell` renders in the history view cells. `header` replaces the check name inside the host's row, which keeps the status icon, tooltip and link. `content` is shown behind an expand toggle.
 - `drawer` renders in the details drawer. `header` replaces the whole check row and `content` is shown behind an expand toggle.
 
-If the selected plugin lacks a surface, that surface uses the generic rendering. If a plugin component throws, the host renders the generic content in its place.
+If the selected plugin lacks a surface, that surface uses the generic rendering. If a plugin's `header` throws, the host renders the generic header in its place; if its `content` throws, the host renders nothing in the expanded panel. The host retries the component when the plugin is re-registered or the check's data changes.
 
 ### Plugin resolution
 
@@ -141,7 +141,7 @@ See [argoproj-labs/gitops-promoter-ui-plugins](https://github.com/argoproj-labs/
 
 ### Loading external plugins in the dashboard
 
-The standalone dashboard installs the same `window.promoterPluginsAPI`, sets `window.React` and `window.ReactDOM`, and loads `/plugins.js`. That route concatenates every file under the dashboard's `--plugins-dir` (default `/tmp/plugins`, searched recursively) whose name matches `plugin*.js` or `extension-plugin*.js`. Files are read on every request and served as-is, so a bundle with a syntax error stops every plugin in the response from loading.
+The standalone dashboard installs the same `window.promoterPluginsAPI`, sets `window.React` and `window.ReactDOM`, and loads `/plugins.js`. That route concatenates every file under the dashboard's `--plugins-dir` (default `/tmp/plugins`, searched recursively) whose name matches `plugin*.js` or `extension-plugin*.js`. Files are read on every request and each one is wrapped in its own `try`/`catch`, as Argo CD does for `/extensions.js`, so a bundle that throws at load time is logged to the browser console without stopping the others. A bundle with a syntax error still breaks the whole response, because the combined script fails to parse and no plugin in it loads.
 
 Name a bundle `extension-plugin-<name>.js` to load it in both Argo CD and the dashboard. To install plugins into the dashboard, use the same `argocd-extension-installer` init container as for Argo CD, and mount its volume at the plugins directory in the dashboard container:
 

@@ -120,7 +120,10 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
                 </button>
               )}
               {Header && manager ? (
-                <PluginErrorBoundary fallback={genericHeader}>
+                <PluginErrorBoundary
+                  fallback={genericHeader}
+                  resetKeys={[Header, manager, check.status]}
+                >
                   <Header check={check} manager={manager} />
                 </PluginErrorBoundary>
               ) : (
@@ -129,7 +132,7 @@ const DrawerChecks: React.FC<{ checks: Check[] }> = ({ checks }) => {
             </div>
             {Content && manager && (
               <div id={panelId} className="hp-drawer__check-panel" hidden={!isExpanded}>
-                <PluginErrorBoundary fallback={null}>
+                <PluginErrorBoundary fallback={null} resetKeys={[Content, manager, check.status]}>
                   <Content check={check} manager={manager} />
                 </PluginErrorBoundary>
               </div>

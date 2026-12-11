@@ -69,7 +69,7 @@ const CheckRow: React.FC<{
   const Content = context ? surface?.content : undefined;
   const label =
     Header && context ? (
-      <PluginErrorBoundary fallback={status.key}>
+      <PluginErrorBoundary fallback={status.key} resetKeys={[Header, status]}>
         <Header {...context} />
       </PluginErrorBoundary>
     ) : (
@@ -124,7 +124,7 @@ const CheckRow: React.FC<{
             onClick={(e) => e.stopPropagation()}
             onKeyDown={stopActivation}
           >
-            <PluginErrorBoundary fallback={null}>
+            <PluginErrorBoundary fallback={null} resetKeys={[Content, status]}>
               <Content {...context} />
             </PluginErrorBoundary>
           </div>

@@ -49,7 +49,38 @@ func TestHTTPPluginsConcatenatesMatchingBundles(t *testing.T) {
 	if got := rec.Header().Get("Content-Type"); got != "application/javascript" {
 		t.Errorf("Content-Type = %q", got)
 	}
-	want := "a()\n;\nb()\n;\n"
+	want := wrappedPlugin("plugin-a.js", "a()") + wrappedPlugin("resources/b/extension-plugin-b.js", "b()")
+	if got := rec.Body.String(); got != want {
+		t.Errorf("body = %q, want %q", got, want)
+	}
+}
+
+func wrappedPlugin(name, content string) string {
+	return "try {\n" + content + "\n} catch (e) {\nconsole.error('Plugin file ' + \"" + name + "\" + ' failed to load', e);\n}\n"
+}
+
+func TestHTTPPluginsIsolatesEachFileInTryCatch(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	files := map[string]string{
+		"plugin-a.js":         "throw new Error('boom')",
+		"plugin-b.js":         "b() // trailing comment",
+		"plugin-\"quote\".js": "c()",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := servePlugins(t, dir)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	want := "try {\nc()\n} catch (e) {\nconsole.error('Plugin file ' + \"plugin-\\\"quote\\\".js\" + ' failed to load', e);\n}\n" +
+		wrappedPlugin("plugin-a.js", "throw new Error('boom')") +
+		wrappedPlugin("plugin-b.js", "b() // trailing comment")
 	if got := rec.Body.String(); got != want {
 		t.Errorf("body = %q, want %q", got, want)
 	}

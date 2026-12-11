@@ -305,7 +305,7 @@ func (ws *WebServer) StartDashboard(ctx context.Context, addr string) error {
 	return nil
 }
 
-// httpPlugins concatenates every plugin bundle under PluginsDir, read on each request.
+// httpPlugins concatenates every plugin bundle under PluginsDir, read on each request, isolating runtime errors per file.
 func (ws *WebServer) httpPlugins(c *gin.Context) {
 	var body bytes.Buffer
 	err := filepath.WalkDir(ws.PluginsDir, func(p string, d fs.DirEntry, err error) error {
@@ -319,8 +319,17 @@ func (ws *WebServer) httpPlugins(c *gin.Context) {
 		if err != nil {
 			return fmt.Errorf("failed to read plugin %s: %w", p, err)
 		}
+		rel, err := filepath.Rel(ws.PluginsDir, p)
+		if err != nil {
+			return fmt.Errorf("failed to resolve plugin path %s: %w", p, err)
+		}
+		name, err := json.Marshal(filepath.ToSlash(rel))
+		if err != nil {
+			return fmt.Errorf("failed to encode plugin name %s: %w", rel, err)
+		}
+		body.WriteString("try {\n")
 		body.Write(content)
-		body.WriteString("\n;\n")
+		fmt.Fprintf(&body, "\n} catch (e) {\nconsole.error('Plugin file ' + %s + ' failed to load', e);\n}\n", name)
 		return nil
 	})
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
