@@ -14,6 +14,11 @@ Previously these rollbacks were treated as ordinary commits and promotion contin
 If an environment's active tip is such a rollback when you upgrade, it is held on the first reconcile. See
 [Rollbacks written outside Promoter](advanced-usage/rolling-back.md#rollbacks-written-outside-promoter).
 
+Earlier rollbacks of that kind, further down the active branch, are recorded as restores in promotion history: the
+ChangeTransferPolicy writes their promotion-history notes with `Promoter-restored-from`. On the first reconcile after
+the upgrade this looks back up to 100 commits per environment and pushes the new notes in one push. They do not hold
+the environment.
+
 When a ChangeTransferPolicy sets `activePath`, a commit that leaves that directory alone (for example another
 application's promotion on a shared branch) no longer ends a restore. Previously any new commit on top of a restore
 commit lifted its hold and deleted its RestoreActiveCommit. Now the environment stays held until its content changes or

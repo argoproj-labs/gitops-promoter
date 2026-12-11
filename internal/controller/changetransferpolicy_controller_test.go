@@ -434,6 +434,90 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Entry("when the rollback carries no marker, like a git revert or a pull request merged outside Promoter", false),
 			)
 
+			It("records an older rollback written via git as a restore in history without holding the environment", func() {
+				gitPath, err := os.MkdirTemp("", "*")
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
+
+				By("Attaching a PromotionStrategy owner and promoting one commit")
+				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
+				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
+				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+
+				promotedDrySha, _ := makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+				restoreTo, err := runGitCmd(ctx, gitPath, "rev-parse", "origin/"+testBranchDevelopment)
+				Expect(err).NotTo(HaveOccurred())
+				restoreTo = strings.TrimSpace(restoreTo)
+
+				prKey := types.NamespacedName{Name: utils.KubeSafeUniqueName(prName), Namespace: "default"}
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+				}, constants.EventuallyTimeout).Should(Succeed())
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					changeTransferPolicy.OwnerReferences = []metav1.OwnerReference{{
+						APIVersion: promoterv1alpha1.GroupVersion.String(),
+						Kind:       "PromotionStrategy",
+						Name:       ps.Name,
+						UID:        ps.UID,
+						Controller: new(true),
+					}}
+					changeTransferPolicy.Spec.AutoMerge = new(true)
+					g.Expect(k8sClient.Update(ctx, changeTransferPolicy)).To(Succeed())
+				}, constants.EventuallyTimeout).Should(Succeed())
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Active.Dry.Sha).To(Equal(promotedDrySha))
+					err := k8sClient.Get(ctx, prKey, &pr)
+					g.Expect(errors.IsNotFound(err)).To(BeTrue())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Pushing a git revert and, in the same push, a commit that puts the promotion back")
+				_, err = runGitCmd(ctx, gitPath, "fetch", "origin", testBranchDevelopment)
+				Expect(err).NotTo(HaveOccurred())
+				promoted, err := runGitCmd(ctx, gitPath, "rev-parse", "origin/"+testBranchDevelopment)
+				Expect(err).NotTo(HaveOccurred())
+				promoted = strings.TrimSpace(promoted)
+				revert, err := runGitCmd(ctx, gitPath, "commit-tree", restoreTo+"^{tree}", "-p", promoted, "-m", "Revert "+testBranchDevelopment)
+				Expect(err).NotTo(HaveOccurred())
+				revert = strings.TrimSpace(revert)
+				reapply, err := runGitCmd(ctx, gitPath, "commit-tree", promoted+"^{tree}", "-p", revert, "-m", "Reapply "+testBranchDevelopment)
+				Expect(err).NotTo(HaveOccurred())
+				reapply = strings.TrimSpace(reapply)
+				_, err = runGitCmd(ctx, gitPath, "push", "--force-with-lease=refs/heads/"+testBranchDevelopment+":"+promoted, "origin", reapply+":refs/heads/"+testBranchDevelopment)
+				Expect(err).NotTo(HaveOccurred())
+				sendWebhookForPush(ctx, promoted, testBranchDevelopment)
+
+				By("Marking the revert's note with Promoter-restored-from and showing it in history")
+				historyKey := types.NamespacedName{Name: utils.GetChangeTransferPolicyHistoryName(changeTransferPolicy.Name), Namespace: "default"}
+				Eventually(func(g Gomega) {
+					note, err := fetchPromotionHistoryNote(ctx, gitPath, revert)
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(note[constants.TrailerRestoredFrom]).To(Equal([]string{restoreTo}))
+					g.Expect(note).NotTo(HaveKey(constants.TrailerRestoreUnblockedAt))
+
+					var history promoterv1alpha1.ChangeTransferPolicyHistory
+					g.Expect(k8sClient.Get(ctx, historyKey, &history)).To(Succeed())
+					var entry *promoterv1alpha1.History
+					for i := range history.Status.History {
+						if history.Status.History[i].Active.Hydrated.Sha == revert {
+							entry = &history.Status.History[i]
+						}
+					}
+					g.Expect(entry).NotTo(BeNil())
+					g.Expect(entry.RestoredFrom).To(Equal(restoreTo))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Leaving the environment unheld, with no RestoreActiveCommit")
+				Consistently(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Active.Hydrated.Sha).To(Equal(reapply))
+					g.Expect(changeTransferPolicy.Status.Restore).To(BeNil())
+					g.Expect(liveRestoreActiveCommitsForPolicy(ctx, g, changeTransferPolicy)).To(BeEmpty())
+				}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
+			})
+
 			It("blocks promotion from a restore written and unblocked only via git when the adopted RestoreActiveCommit is left in place", func() {
 				gitPath, err := os.MkdirTemp("", "*")
 				Expect(err).NotTo(HaveOccurred())
@@ -5538,6 +5622,22 @@ var _ = Describe("restore decisions under later commits that leave activePath al
 		state, err := restoreState(ctx, ctp, gitOps)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(state).To(Equal(git.RestoreBlock{}))
+	})
+})
+
+// Two policies can share a repository, tip and activePath. Only the first one to reconcile writes the
+// backfilled notes, but both histories read them.
+var _ = Describe("firstBackfillWake", func() {
+	It("wakes each policy's history once per tip, whichever policy wrote the notes", func() {
+		a := ctrlclient.ObjectKey{Namespace: "default", Name: "backfill-wake-a-" + randomString(8)}
+		b := ctrlclient.ObjectKey{Namespace: "default", Name: "backfill-wake-b-" + randomString(8)}
+		tip := strings.Repeat("a", 40)
+
+		Expect(firstBackfillWake(a, tip)).To(BeTrue())
+		Expect(firstBackfillWake(b, tip)).To(BeTrue(), "the policy that did not write the notes still wakes its history")
+		Expect(firstBackfillWake(a, tip)).To(BeFalse())
+		Expect(firstBackfillWake(b, tip)).To(BeFalse())
+		Expect(firstBackfillWake(a, strings.Repeat("b", 40))).To(BeTrue(), "a new tip wakes again")
 	})
 })
 

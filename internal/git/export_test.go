@@ -23,3 +23,21 @@ func (g *EnvironmentOperations) DetectRollback(ctx context.Context, tip, activeP
 
 // Trailers exposes the parsed trailers of a commitObject to package git_test.
 func (c commitObject) Trailers() map[string][]string { return c.trailers }
+
+// RestoresInWindow exposes restoresInWindow to package git_test as (commit, restoredFrom) pairs.
+func RestoresInWindow(commits, contents []string) ([][2]string, error) {
+	found, err := restoresInWindow(commits, contents)
+	if err != nil {
+		return nil, err
+	}
+	pairs := make([][2]string, len(found))
+	for i, f := range found {
+		pairs[i] = [2]string{f.commit, f.restoredFrom}
+	}
+	return pairs, nil
+}
+
+// RollbackWalk exposes rollbackWalk to package git_test.
+func (g *EnvironmentOperations) RollbackWalk(ctx context.Context, tip, activePath string) ([]string, []string, error) {
+	return g.rollbackWalk(ctx, tip, activePath)
+}
