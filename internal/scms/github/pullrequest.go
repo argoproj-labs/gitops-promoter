@@ -168,6 +168,11 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 		return scms.MergeResult{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
 
+	mergeMethod := "merge"
+	if pullRequest.Spec.Merge.IsSquash() {
+		mergeMethod = "squash"
+	}
+
 	start := time.Now()
 	mergeResult, response, err := pr.client.PullRequests.Merge(
 		ctx,
@@ -176,7 +181,7 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 		prNumber,
 		pullRequest.Spec.Commit.Message,
 		&github.PullRequestOptions{
-			MergeMethod:        "merge",
+			MergeMethod:        mergeMethod,
 			DontDefaultIfBlank: false,
 			SHA:                pullRequest.Spec.MergeSha,
 		})

@@ -30,6 +30,9 @@ spec:
     labels:
       expression: |
         all(Status.Proposed.CommitStatuses, {.Phase == 'success'}) ? ['lgtm'] : []
+    merge:
+      # How the promoter merges promotion pull requests: merge (default, a merge commit) or squash.
+      method: merge
 status:
   observedGeneration: 123 # compare with metadata.generation to detect stale status
   conditions:
