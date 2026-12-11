@@ -5,6 +5,7 @@ import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PromotionExplorerProps } from '@components-lib/components/PromotionExplorer/PromotionExplorer';
+import type { TreeNode } from '@shared/types/extension';
 
 const makeStrategy = (name: string, namespace = 'default') =>
   JSON.stringify({
@@ -35,15 +36,25 @@ const makeStrategy = (name: string, namespace = 'default') =>
     changeTransferPolicies: [],
   });
 
-const makeTreeNode = (name: string, namespace = 'default', version = 'v1alpha1') => ({
+const makeTreeNode = (name: string, namespace = 'default', version = 'v1alpha1'): TreeNode => ({
   kind: 'PromotionStrategyDetails',
   name,
   namespace,
   group: 'view.promoter.argoproj.io',
   version,
+  uid: 'uid-' + name,
 });
 
-const makeProps = (nodes: ReturnType<typeof makeTreeNode>[]) => ({
+const makeFallbackNode = (name: string, namespace = 'default'): TreeNode => ({
+  kind: 'PromotionStrategy',
+  name,
+  namespace,
+  group: 'promoter.argoproj.io',
+  version: 'v1alpha1',
+  uid: '',
+});
+
+const makeProps = (nodes: TreeNode[]) => ({
   tree: { nodes },
   application: { metadata: { name: 'test-app', namespace: 'test-ns' } },
 });
@@ -121,6 +132,7 @@ describe('AppViewExtension', () => {
     document.body.appendChild(container);
     vi.stubGlobal('fetch', vi.fn());
     explorerProps.current = null;
+    window.localStorage.clear();
     window.history.replaceState(null, '', '/');
   });
 
@@ -133,6 +145,12 @@ describe('AppViewExtension', () => {
   const render = async (props: ReturnType<typeof makeProps>) => {
     const { default: AppViewExtension } = await import('./AppViewExtension');
     root = createRoot(container);
+    root.render(React.createElement(AppViewExtension, props));
+    await wait();
+  };
+
+  const rerender = async (props: ReturnType<typeof makeProps>) => {
+    const { default: AppViewExtension } = await import('./AppViewExtension');
     root.render(React.createElement(AppViewExtension, props));
     await wait();
   };
@@ -264,6 +282,120 @@ describe('AppViewExtension', () => {
       const lastCall = replaceState.mock.calls[replaceState.mock.calls.length - 1];
       const url = new URL(lastCall[2] as string, 'http://localhost');
       expect(url.searchParams.get('promotionstrategy')).toBe('default/strategy-2');
+    });
+
+    it('selects the strategy specified by the promotionstrategy URL param', async () => {
+      window.history.replaceState(null, '', '/?promotionstrategy=default%2Fstrategy-2');
+      await setupTwoStrategies();
+
+      expect(container.querySelector('.strategy-dropdown__single-value')?.textContent).toBe(
+        'strategy-2',
+      );
+      expect(explorerProps.current?.strategy?.metadata.name).toBe('strategy-2');
+      expect(new URLSearchParams(window.location.search).get('promotionstrategy')).toBe(
+        'default/strategy-2',
+      );
+    });
+
+    it('preserves the promotionstrategy URL param across Argo CD fallbackTree before resourceTree loads', async () => {
+      window.history.replaceState(
+        null,
+        '',
+        '/?view=GitOps+Promoter&resource=&promotionstrategy=default%2Fstrategy-2',
+      );
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ manifest: makeStrategy('strategy-1') }),
+          text: async () => '',
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ manifest: makeStrategy('strategy-2') }),
+          text: async () => '',
+        } as Response);
+
+      // Initial render receives Argo CD's fallbackTree (built from app.status.resources with uid: '').
+      await render(makeProps([makeFallbackNode('strategy-1'), makeFallbackNode('strategy-2')]));
+
+      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+      expect(container.textContent).toBe('Loading...');
+      expect(new URLSearchParams(window.location.search).get('promotionstrategy')).toBe(
+        'default/strategy-2',
+      );
+
+      // Subsequent render receives the full resource tree with PromotionStrategyDetails nodes.
+      await rerender(
+        makeProps([
+          makeFallbackNode('strategy-1'),
+          makeFallbackNode('strategy-2'),
+          makeTreeNode('strategy-1'),
+          makeTreeNode('strategy-2'),
+        ]),
+      );
+
+      expect(container.querySelector('.strategy-dropdown__single-value')?.textContent).toBe(
+        'strategy-2',
+      );
+      expect(explorerProps.current?.strategy?.metadata.name).toBe('strategy-2');
+      expect(new URLSearchParams(window.location.search).get('promotionstrategy')).toBe(
+        'default/strategy-2',
+      );
+    });
+
+    it('preserves the promotionstrategy URL param when initial tree is empty before resourceTree loads', async () => {
+      window.history.replaceState(null, '', '/?promotionstrategy=default%2Fstrategy-2');
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ manifest: makeStrategy('strategy-1') }),
+          text: async () => '',
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ manifest: makeStrategy('strategy-2') }),
+          text: async () => '',
+        } as Response);
+
+      await render(makeProps([]));
+      await rerender(makeProps([makeTreeNode('strategy-1'), makeTreeNode('strategy-2')]));
+
+      expect(container.querySelector('.strategy-dropdown__single-value')?.textContent).toBe(
+        'strategy-2',
+      );
+      expect(explorerProps.current?.strategy?.metadata.name).toBe('strategy-2');
+      expect(new URLSearchParams(window.location.search).get('promotionstrategy')).toBe(
+        'default/strategy-2',
+      );
+    });
+
+    it('preserves localStorage strategy selection across Argo CD fallbackTree when URL has no param', async () => {
+      window.localStorage.setItem(
+        'gitops-promoter:lastStrategy:test-ns/test-app',
+        'default/strategy-2',
+      );
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ manifest: makeStrategy('strategy-1') }),
+          text: async () => '',
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ manifest: makeStrategy('strategy-2') }),
+          text: async () => '',
+        } as Response);
+
+      await render(makeProps([makeFallbackNode('strategy-1'), makeFallbackNode('strategy-2')]));
+      await rerender(makeProps([makeTreeNode('strategy-1'), makeTreeNode('strategy-2')]));
+
+      expect(container.querySelector('.strategy-dropdown__single-value')?.textContent).toBe(
+        'strategy-2',
+      );
+      expect(explorerProps.current?.strategy?.metadata.name).toBe('strategy-2');
+      expect(new URLSearchParams(window.location.search).get('promotionstrategy')).toBe(
+        'default/strategy-2',
+      );
     });
   });
 
