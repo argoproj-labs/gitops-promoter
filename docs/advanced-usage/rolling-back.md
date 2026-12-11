@@ -15,9 +15,10 @@ live and you need the previous version back now, before a fix can go through the
    `Pull-request-merge-time`, still describe that version's original promotion.
 2. **Block.** Until the restore lands, the RestoreActiveCommit itself blocks every promotion pull request and auto-merge
    for that environment (there is no marker in git yet). Once `status.restoredFrom` is set, the block moves to the
-   restore commit's promotion-history note: the dry SHA that was live before the restore (also recorded in
-   `status.blockedDrySha`) cannot open a pull request, and nothing is auto-merged, while that note carries
-   `Promoter-restored-from` and lacks `Promoter-restore-unblocked-at`.
+   restore commit's promotion-history note. While the restore commit is the active tip, the dry SHA that was live
+   before the restore (also recorded in `status.blockedDrySha`) cannot open a pull request, even after the block is
+   released, and a pull request already open for it is not auto-merged. Nothing is auto-merged while that note carries `Promoter-restored-from` and lacks
+   `Promoter-restore-unblocked-at`.
 3. **Wait.** A pull request for a newer dry SHA can still open and run its checks, but auto-merge waits until the
    environment is unblocked.
 
@@ -74,10 +75,9 @@ The restore also shows up in the environment's promotion history, marked by `res
 ## Resuming promotion
 
 > [!WARNING]
-> Deleting the RestoreActiveCommit does **not** by itself put the blocked dry SHA back, and usually does not open a pull
-> request for it at all. The restore commit sits on top of the blocked dry SHA, so when promotions use merge commits the
-> active branch already contains the proposed commit, and no pull request opens for the blocked dry SHA until a new
-> commit lands on the proposed branch. Plan to fix forward.
+> Releasing the RestoreActiveCommit does **not** put the blocked dry SHA back. While the restore commit is the active
+> tip, no pull request opens for the blocked dry SHA, whether promotions use merge commits, squash merges, or fast
+> forwards. Plan to fix forward: the environment resumes when a newer commit lands on the proposed branch.
 
 1. Fix forward: get a new dry commit hydrated onto the environment's proposed branch.
 2. Set `spec.blockEnvironment` to `false` on the RestoreActiveCommit. The controller stamps
@@ -240,7 +240,7 @@ This stamps `Promoter-restore-unblocked-at` on the restore commit's note, which 
 controller makes when `spec.blockEnvironment` is set to `false`. The commit message stays as it is. The trailer is note-only.
 
 [Resuming promotion](#resuming-promotion) still applies: the stamp allows auto-merge again, and the blocked dry SHA
-stays contained in the active branch until a new commit lands on the proposed branch.
+is not proposed again while the restore commit is the active tip.
 
 `RESTORE_SHA` defaults to the current active tip. Set it when the restore commit you are releasing is an older one.
 

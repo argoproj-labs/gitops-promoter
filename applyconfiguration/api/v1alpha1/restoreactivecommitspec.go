@@ -46,7 +46,7 @@ type RestoreActiveCommitSpecApplyConfiguration struct {
 	// The proposed branch is left as the hydrator wrote it. The ChangeTransferPolicy does not open
 	// a promotion pull request that would put the active branch's dry SHA back. A pull request
 	// for a different proposed dry SHA may open, but nothing is auto-merged while this
-	// RestoreActiveCommit exists. Deleting it lifts that block but does not by itself propose the
+	// RestoreActiveCommit exists. Releasing it lifts that block but does not propose the
 	// blocked dry SHA again; see status.blockedDrySha.
 	// The restore runs once. Later promotions are left alone.
 	Sha *string `json:"sha,omitempty"`

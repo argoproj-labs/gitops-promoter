@@ -34,17 +34,14 @@ type RestoreActiveCommitStatusApplyConfiguration struct {
 	// ActiveSha is the commit on the active branch after a successful restore.
 	ActiveSha *string `json:"activeSha,omitempty"`
 	// BlockedDrySha is the dry SHA read from hydrator.metadata on the active tip that this restore
-	// moved off of. The ChangeTransferPolicy does not open a promotion pull request while its
-	// proposed dry SHA still equals this value, so the blocked dry SHA is not put back. A different
+	// moved off of. While the restore commit is the active tip, the ChangeTransferPolicy does not open
+	// a promotion pull request whose proposed dry SHA equals this value, whether or not the restore has
+	// been released, so the blocked dry SHA is not put back under any merge strategy. A different
 	// proposed dry SHA may open a pull request, but nothing is auto-merged until spec.blockEnvironment
 	// is set to false. That stamps Promoter-restore-unblocked-at and deletes this object. Deleting it
 	// while the field is still true does not stamp the trailer, so the block stays. Empty when that
 	// active tip had no hydrator.metadata, or when the active branch already had spec.sha's content
-	// so nothing was moved off it. A
-	// promotion pull request only opens when the proposed branch has a commit the
-	// active branch does not already contain. The restore commit is parented on the tip it moved
-	// off of, so when that tip already contains the proposed commit (a merge-commit promotion),
-	// this dry SHA is not proposed again until the hydrator writes a new commit to the proposed branch.
+	// so nothing was moved off it.
 	BlockedDrySha *string `json:"blockedDrySha,omitempty"`
 	// RestoredFrom is the spec.sha this status applied. It is written in the same status update as
 	// activeSha and blockedDrySha, so it alone marks the restore as done. While it matches spec.sha
