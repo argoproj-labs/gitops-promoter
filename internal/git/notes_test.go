@@ -260,7 +260,7 @@ var _ = Describe("Promotion history notes", func() {
 		Expect(g.LoadHistoryNotes(ctx, shaOne, strings.ToUpper(shaTwo), shaOne)).To(Succeed())
 
 		By("deleting the local notes ref so only the cache can answer")
-		_, err = runGitCmd(g.ClonePath(), "update-ref", "-d", git.PromoterHistoryNotesRef)
+		_, err = runGitCmd(g.ClonePath(), "update-ref", "-d", g.LocalNotesRef(git.PromoterHistoryNotesRef))
 		Expect(err).NotTo(HaveOccurred())
 		got, err := g.GetHistoryNote(ctx, shaOne)
 		Expect(err).NotTo(HaveOccurred())

@@ -20,6 +20,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	goerrors "errors"
 	"fmt"
 	"os"
 	"path"
@@ -44,6 +45,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -4618,7 +4620,7 @@ var _ = Describe("handlePRFinalizerRemoval early promotion history note", func()
 		By("Confirming the controller's clone has not fetched the merge yet")
 		// The clone predates the external merge. The tracking ref is either absent or still the
 		// pre-merge tip; it only advances when FetchBranch runs.
-		activeTip, err := runGitCmd(ctx, gitOps.ClonePath(), "rev-parse", "--verify", "--quiet", "origin/"+activeBranch)
+		activeTip, err := runGitCmd(ctx, gitOps.ClonePath(), "rev-parse", "--verify", "--quiet", gitOps.TrackingRef(activeBranch))
 		if err == nil {
 			Expect(strings.TrimSpace(activeTip)).NotTo(Equal(squashSha))
 		}
@@ -4630,7 +4632,7 @@ var _ = Describe("handlePRFinalizerRemoval early promotion history note", func()
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Verifying the active branch was fetched so the merge commit could be read")
-		Expect(mustRunGit(gitOps.ClonePath(), "rev-parse", "origin/"+activeBranch)).To(Equal(squashSha))
+		Expect(mustRunGit(gitOps.ClonePath(), "rev-parse", gitOps.TrackingRef(activeBranch))).To(Equal(squashSha))
 
 		By("Verifying the note is on the remote with the PR's trailers")
 		note, err := fetchPromotionHistoryNote(ctx, workDir, squashSha)
@@ -4794,7 +4796,7 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 		Expect(k8sClient.Delete(ctx, scmProvider)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, scmSecret)).To(Succeed())
 		if gitOps != nil {
-			_ = gitOps.RemoveClone()
+			_ = gitOps.ReleaseRefs(ctx)
 		}
 		_ = os.RemoveAll(gitPath)
 	})
@@ -5086,7 +5088,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 
 		AfterEach(func() {
 			if gitOps != nil {
-				_ = gitOps.RemoveClone()
+				_ = gitOps.ReleaseRefs(ctx)
 			}
 			_ = os.RemoveAll(bareDir)
 			_ = os.RemoveAll(workDir)
@@ -5380,4 +5382,31 @@ var _ = Describe("setPullRequestState with a terminating PullRequest", func() {
 		Entry("merged or closed, not read back from the SCM yet", promoterv1alpha1.PullRequestMergedOrClosed, "", false),
 		Entry("still open on the SCM", promoterv1alpha1.PullRequestOpen, "", false),
 	)
+})
+
+var _ = Describe("requeueWhileHistoryNoteBusy", func() {
+	It("turns a busy history note write into a short requeue with no error", func() {
+		result := ctrl.Result{}
+		err := fmt.Errorf("failed to handle PR finalizer removal: %w", fmt.Errorf("write note: %w", git.ErrHistoryNoteBusy))
+
+		requeueWhileHistoryNoteBusy(context.Background(), &result, &err)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">=", historyNoteBusyRequeue))
+		Expect(result.RequeueAfter).To(BeNumerically("<=", 2*historyNoteBusyRequeue))
+	})
+
+	It("leaves other errors and successful results alone", func() {
+		other := goerrors.New("push rejected")
+		result := ctrl.Result{RequeueAfter: time.Minute}
+		err := other
+		requeueWhileHistoryNoteBusy(context.Background(), &result, &err)
+		Expect(err).To(BeIdenticalTo(other))
+		Expect(result).To(Equal(ctrl.Result{RequeueAfter: time.Minute}))
+
+		err = nil
+		requeueWhileHistoryNoteBusy(context.Background(), &result, &err)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(ctrl.Result{RequeueAfter: time.Minute}))
+	})
 })

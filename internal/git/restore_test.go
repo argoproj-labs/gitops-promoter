@@ -33,6 +33,8 @@ var _ = Describe("RestoreActiveBranch", func() {
 		GinkgoHelper()
 		g := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: tempRepoDir}, "default/restore-"+strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD")))
 		Expect(g.CloneRepo(GinkgoT().Context())).To(Succeed())
+		// ReleaseRefs leaves the shared clone in place, so remove it once the spec is done.
+		DeferCleanup(func() { Expect(g.RemoveClone()).To(Succeed()) })
 		return g
 	}
 
@@ -272,6 +274,27 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(v1))
 	})
 
+	It("pushes nothing when its history note cannot be written in time", func() {
+		DeferCleanup(git.SetHistoryNoteMaxWait(50 * time.Millisecond))
+		v1 := commitFile("version.txt", "v1\n", "version v1")
+		v2 := commitFile("version.txt", "v2\n", "version v2")
+		mustGit(workDir, "branch", "-M", "environment/development")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		other := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: tempRepoDir}, "ChangeTransferPolicy/default/other")
+		release := holdNoteWriter(other, nil)
+		_, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
+		Expect(err).To(MatchError(git.ErrHistoryNoteBusy))
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(v2))
+		Expect(mustGit(tempRepoDir, "for-each-ref", git.PromoterHistoryNotesRef)).To(BeEmpty())
+
+		release()
+		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/environment/development"))).To(Equal(restored.ActiveSha))
+	})
+
 	It("writes nothing and blocks nothing when the active tree already matches an older target", func() {
 		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"5555555555555555555555555555555555555555"}`), 0o644)).To(Succeed())
 		mustGit(workDir, "add", "hydrator.metadata")
@@ -293,22 +316,31 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(again).To(Equal(restored))
 	})
 
-	It("removes the clone and forgets it", func() {
+	It("releases its refs and leaves the shared clone to other identities", func() {
 		commitFile("version.txt", "v1\n", "version v1")
 		mustGit(workDir, "branch", "-M", "environment/development")
 		mustGit(workDir, "push", "-u", "origin", "environment/development")
 
 		g := newOps()
+		ctx := GinkgoT().Context()
+		sha, err := g.GetBranchSha(ctx, "environment/development", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
 		path := g.ClonePath()
 		Expect(path).NotTo(BeEmpty())
+		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).NotTo(BeEmpty())
+		indexedRef, indexed := git.KnownTipRef(path, sha)
+		Expect(indexed).To(BeTrue())
+		Expect(indexedRef).To(Equal(g.TrackingRef("environment/development")))
 
-		Expect(g.RemoveClone()).To(Succeed())
-		Expect(g.ClonePath()).To(BeEmpty())
-		_, err := os.Stat(path)
-		Expect(os.IsNotExist(err)).To(BeTrue())
+		Expect(g.ReleaseRefs(ctx)).To(Succeed())
+		Expect(g.ClonePath()).To(Equal(path))
+		Expect(strings.TrimSpace(mustGit(path, "for-each-ref"))).To(BeEmpty())
+		_, indexed = git.KnownTipRef(path, sha)
+		Expect(indexed).To(BeFalse(), "the tip index still names a released ref")
 
-		// A second call has nothing to remove.
-		Expect(g.RemoveClone()).To(Succeed())
+		// A second call has nothing to release.
+		Expect(g.ReleaseRefs(ctx)).To(Succeed())
 	})
 
 	It("returns an error when the target is not a commit", func() {
