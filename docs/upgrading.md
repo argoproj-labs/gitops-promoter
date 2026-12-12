@@ -2,6 +2,14 @@
 
 This page documents breaking changes and migration steps between releases.
 
+## 0.52 — A restore on a shared active branch is scoped to its `activePath`
+
+When a ChangeTransferPolicy sets `activePath`, a commit that leaves that directory alone (for example another
+application's promotion on a shared branch) no longer ends a restore, and a restore of another application's
+`activePath` no longer holds this one. Previously any new commit on top of a restore commit lifted its hold and deleted
+its RestoreActiveCommit. Now the environment stays held until a commit changes its `activePath` again or the restore is
+released. See [On a shared active branch](advanced-usage/rolling-back.md#on-a-shared-active-branch).
+
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from

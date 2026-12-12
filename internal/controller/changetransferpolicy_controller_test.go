@@ -5022,7 +5022,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 		pr.Status.State = promoterv1alpha1.PullRequestOpen
 		pr.Status.ID = "1"
 		r := reconcilerWith(pr)
-		gate := revertGate{isRestoreTip: true, unblocked: true, blockedDrySha: proposedDry}
+		gate := revertGate{isRestore: true, unblocked: true, blockedDrySha: proposedDry}
 
 		merged, err := r.mergePullRequests(ctx, ctp, gate)
 		Expect(err).NotTo(HaveOccurred())
@@ -5060,7 +5060,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			state, err := gitOps.RestoreBlockState(ctx, ctp.Status.Active.Hydrated.Sha, ctp.Spec.ActivePath)
 			Expect(err).NotTo(HaveOccurred())
 			return revertGate{
-				isRestoreTip:  state.IsRestore,
+				isRestore:     state.IsRestore,
 				unblocked:     state.Unblocked,
 				blockedDrySha: state.BlockedDrySha,
 			}
@@ -5209,7 +5209,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			gate, err := reconcilerWith(rc).evaluateRevertGate(ctx, ctp, gitOps)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gate.pendingRevert).To(BeEmpty())
-			Expect(gate.isRestoreTip).To(BeFalse())
+			Expect(gate.isRestore).To(BeFalse())
 
 			skip, err := reconcilerWith(rc).skipPullRequestAfterRevert(ctx, ctp, gate, gitOps)
 			Expect(err).NotTo(HaveOccurred())
@@ -5232,7 +5232,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			ctp.Status.Proposed.Dry.Sha = proposedDry
 
 			gate := gateFromGit()
-			Expect(gate.isRestoreTip).To(BeTrue())
+			Expect(gate.isRestore).To(BeTrue())
 			Expect(gate.unblocked).To(BeFalse())
 			Expect(gate.blockedDrySha).To(Equal(proposedDry))
 
@@ -5261,7 +5261,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			ctp.Status.Proposed.Dry.Sha = proposedDry
 
 			gate := gateFromGit()
-			Expect(gate.isRestoreTip).To(BeTrue())
+			Expect(gate.isRestore).To(BeTrue())
 			Expect(gate.unblocked).To(BeTrue())
 
 			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gate, gitOps)
