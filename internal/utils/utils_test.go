@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -850,6 +851,23 @@ var _ = Describe("HandleReconciliationResult fallback status apply", func() {
 		Expect(readyCondition.Status).To(Equal(metav1.ConditionFalse))
 		Expect(readyCondition.Message).To(ContainSubstring("Reconciliation failed"))
 		Expect(readyCondition.Message).To(ContainSubstring("reconciliation failed for test"))
+	})
+})
+
+var _ = Describe("KubeSafeLabel", func() {
+	It("returns a valid label value when the name ends with a character that is replaced", func() {
+		for _, name := range []string{"feature-", "env_", "environment/dev/", "staging--"} {
+			label := utils.KubeSafeLabel(name)
+			Expect(validation.IsValidLabelValue(label)).To(BeEmpty(), "KubeSafeLabel(%q) = %q", name, label)
+		}
+		Expect(utils.KubeSafeLabel("env_")).To(Equal("env"))
+	})
+
+	It("keeps the end of a long name and still returns a valid label value", func() {
+		name := strings.Repeat("a", 70) + "/prod_"
+		label := utils.KubeSafeLabel(name)
+		Expect(validation.IsValidLabelValue(label)).To(BeEmpty(), "label %q", label)
+		Expect(label).To(HaveSuffix("-prod"))
 	})
 })
 
