@@ -5,9 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"testing"
 
 	"code.gitea.io/sdk/gitea"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -15,49 +16,52 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 )
 
-func TestSetRecordsCommitStatusIDInDecimal(t *testing.T) {
-	t.Parallel()
+var _ = Describe("CommitStatus", func() {
+	var server *httptest.Server
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/repos/owner/repo/statuses/abc123" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	AfterEach(func() {
+		if server != nil {
+			server.Close()
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{"id":31,"status":"success","context":"ci"}`)
-	}))
-	defer server.Close()
+	})
 
-	client, err := gitea.NewClient(server.URL, gitea.SetGiteaVersion(""))
-	if err != nil {
-		t.Fatalf("create client: %v", err)
-	}
-	gitRepo := &promoterv1alpha1.GitRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
-		Spec: promoterv1alpha1.GitRepositorySpec{
-			Gitea: &promoterv1alpha1.GiteaRepo{Owner: "owner", Name: "repo"},
-		},
-	}
-	provider := CommitStatus{
-		giteaClient: client,
-		k8sClient:   fake.NewClientBuilder().WithScheme(utils.GetScheme()).WithObjects(gitRepo).Build(),
-	}
-	csObj := &promoterv1alpha1.CommitStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: "cs", Namespace: "default"},
-		Spec: promoterv1alpha1.CommitStatusSpec{
-			RepositoryReference: promoterv1alpha1.ObjectReference{Name: "repo"},
-			Sha:                 "abc123",
-			Name:                "ci",
-			Phase:               promoterv1alpha1.CommitPhaseSuccess,
-		},
-	}
+	Context("when Set creates a commit status", func() {
+		It("records the SCM's status ID in decimal", func() {
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer GinkgoRecover()
+				Expect(r.Method).To(Equal(http.MethodPost))
+				Expect(r.URL.Path).To(Equal("/api/v1/repos/owner/repo/statuses/abc123"))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, `{"id":31,"status":"success","context":"ci"}`)
+			}))
 
-	got, err := provider.Set(context.Background(), csObj)
-	if err != nil {
-		t.Fatalf("Set: %v", err)
-	}
-	// The SCM reports the ID in decimal, as the other providers record it.
-	if got.Status.Id != "31" {
-		t.Fatalf("Status.Id = %q, want %q", got.Status.Id, "31")
-	}
-}
+			client, err := gitea.NewClient(server.URL, gitea.SetGiteaVersion(""))
+			Expect(err).NotTo(HaveOccurred())
+			gitRepo := &promoterv1alpha1.GitRepository{
+				ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
+				Spec: promoterv1alpha1.GitRepositorySpec{
+					Gitea: &promoterv1alpha1.GiteaRepo{Owner: "owner", Name: "repo"},
+				},
+			}
+			provider := CommitStatus{
+				giteaClient: client,
+				k8sClient:   fake.NewClientBuilder().WithScheme(utils.GetScheme()).WithObjects(gitRepo).Build(),
+			}
+			csObj := &promoterv1alpha1.CommitStatus{
+				ObjectMeta: metav1.ObjectMeta{Name: "cs", Namespace: "default"},
+				Spec: promoterv1alpha1.CommitStatusSpec{
+					RepositoryReference: promoterv1alpha1.ObjectReference{Name: "repo"},
+					Sha:                 "abc123",
+					Name:                "ci",
+					Phase:               promoterv1alpha1.CommitPhaseSuccess,
+				},
+			}
+
+			got, err := provider.Set(context.Background(), csObj)
+			Expect(err).NotTo(HaveOccurred())
+			// The SCM reports the ID in decimal, as the other providers record it.
+			Expect(got.Status.Id).To(Equal("31"))
+		})
+	})
+})
