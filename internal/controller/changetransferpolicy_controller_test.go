@@ -307,12 +307,12 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Expect(foundUnblock).To(BeTrue(), "Promoter-restore-unblocked-at should be on the restore commit's note after the release")
 			})
 
-			DescribeTable("holds a rollback written via git without creating a RestoreActiveCommit, until it is released", func(marked bool) {
+			DescribeTable("holds a rollback written via git without creating a RestoreActiveCommit, until a ReleaseRestoredCommit releases it", func(marked bool) {
 				gitPath, err := os.MkdirTemp("", "*")
 				Expect(err).NotTo(HaveOccurred())
 				DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
 
-				By("Creating the PromotionStrategy")
+				By("Creating the PromotionStrategy the ReleaseRestoredCommit names")
 				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
 				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
@@ -393,7 +393,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
 				}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
 
-				By("Releasing it, which stamps Promoter-restore-unblocked-at and resumes auto-merge")
+				By("Releasing it with a ReleaseRestoredCommit, which stamps Promoter-restore-unblocked-at and resumes auto-merge")
 				releaseRestore(ctx, restoreStrategyName)
 
 				Eventually(func(g Gomega) {
@@ -640,7 +640,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				}, constants.EventuallyTimeout).Should(Succeed())
 			})
 
-			It("releases a restore stamped by hand with git, at a time the note records (R4′)", func() {
+			It("releases a restore stamped by hand with git, with no ReleaseRestoredCommit (R4′)", func() {
 				gitPath, err := os.MkdirTemp("", "*")
 				Expect(err).NotTo(HaveOccurred())
 				DeferCleanup(func() { _ = os.RemoveAll(gitPath) })

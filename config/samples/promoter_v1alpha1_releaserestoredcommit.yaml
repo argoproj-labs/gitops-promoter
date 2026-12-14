@@ -1,0 +1,11 @@
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: ReleaseRestoredCommit
+metadata:
+  labels:
+    app.kubernetes.io/name: promoter
+    app.kubernetes.io/managed-by: kustomize
+  name: releaserestoredcommit-sample
+spec:
+  promotionStrategyRef:
+    name: example-promotion-strategy
+  branch: environment/development
