@@ -50,6 +50,8 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils/httpauth"
 	"github.com/argoproj-labs/gitops-promoter/internal/webrequest"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 // WebRequestCommitStatusReconciler reconciles WebRequestCommitStatus resources by running HTTP requests
@@ -60,7 +62,6 @@ type WebRequestCommitStatusReconciler struct {
 	Recorder    events.EventRecorder
 	Scheme      *runtime.Scheme
 	SettingsMgr *settings.Manager
-	EnqueueCTP  CTPEnqueueFunc
 	httpClient  *http.Client
 }
 
@@ -74,8 +75,8 @@ type WebRequestCommitStatusReconciler struct {
 
 // Reconcile fetches the WebRequestCommitStatus and its PromotionStrategy, processes each applicable
 // environment (evaluating trigger and optionally making the HTTP request and validation), upserts
-// CommitStatus resources, cleans up orphaned CommitStatuses, and enqueues ChangeTransferPolicies when
-// an environment transitions to success. Result status and requeue time are updated via the deferred handler.
+// CommitStatus resources, and cleans up orphaned CommitStatuses. Result status and requeue time are updated
+// via the deferred handler.
 func (r *WebRequestCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling WebRequestCommitStatus")
@@ -131,17 +132,16 @@ func (r *WebRequestCommitStatusReconciler) Reconcile(ctx context.Context, req ct
 	// 4. Dispatch based on context mode
 	wr := webrequest.NewReconciler(r, wrcsCommitUpserter{r: r})
 	var (
-		commitStatuses           []*promoterv1alpha1.CommitStatus
-		transitionedEnvironments []string
-		requeueAfter             time.Duration
+		commitStatuses []*promoterv1alpha1.CommitStatus
+		requeueAfter   time.Duration
 	)
 	// Snapshot the per-branch phases persisted by the previous reconcile before the webrequest
 	// reconcile overwrites wrcs.Status, so phase-change events stay transition-only.
 	previousPhases := wrcsPhasesByBranch(&wrcs.Status)
 	if wrcs.Spec.Mode.Context == promoterv1alpha1.ContextPromotionStrategy {
-		commitStatuses, transitionedEnvironments, requeueAfter, err = wr.ReconcileWebRequestCommitStatusPromotionStrategy(ctx, &wrcs, &ps, namespaceMeta)
+		commitStatuses, requeueAfter, err = wr.ReconcileWebRequestCommitStatusPromotionStrategy(ctx, &wrcs, &ps, namespaceMeta)
 	} else {
-		commitStatuses, transitionedEnvironments, requeueAfter, err = wr.ReconcileWebRequestCommitStatusEnvironments(ctx, &wrcs, &ps, namespaceMeta)
+		commitStatuses, requeueAfter, err = wr.ReconcileWebRequestCommitStatusEnvironments(ctx, &wrcs, &ps, namespaceMeta)
 	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to process WebRequestCommitStatus: %w", err)
@@ -158,9 +158,6 @@ func (r *WebRequestCommitStatusReconciler) Reconcile(ctx context.Context, req ct
 
 	// 6. Inherit conditions from CommitStatus objects
 	utils.InheritNotReadyConditionFromObjects(&wrcs, promoterConditions.CommitStatusesNotReady, commitStatuses...)
-
-	// 7. If any validations transitioned to success, enqueue the corresponding ChangeTransferPolicies to trigger reconciliation
-	utils.EnqueueChangeTransferPolicies(ctx, r.EnqueueCTP, &ps, transitionedEnvironments, "validation transition")
 
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
@@ -193,7 +190,8 @@ func (r *WebRequestCommitStatusReconciler) SetupWithManager(ctx context.Context,
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.WebRequestCommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.WebRequestCommitStatusList](r.Client)).
+		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.WebRequestCommitStatusList](r.Client),
+			builder.WithPredicates(webRequestCommitStatusPromotionStrategyPredicate())).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Named("webrequestcommitstatus").
 		Complete(r)
@@ -672,4 +670,24 @@ func (r *WebRequestCommitStatusReconciler) validateURLHostAgainstScmProvider(
 		return "", err
 	}
 	return allowed, nil
+}
+
+// webRequestCommitStatusPromotionStrategyPredicate limits the PromotionStrategy watch to updates this gate can
+// act on. Unlike the other gates, WebRequestCommitStatus hands the whole PromotionStrategy to user templates
+// and trigger expressions (TemplateData.PromotionStrategy), so any field of status.environments may matter:
+// the documented examples read proposed.commitStatuses, and templates can read pull request state or health
+// history. The predicate therefore passes an update on a spec change or on any change to status.environments,
+// and drops only what no expression can see: conditions, observedGeneration and instanceID. Creates, deletes
+// and generic events pass unchanged.
+func webRequestCommitStatusPromotionStrategyPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldPS, okOld := e.ObjectOld.(*promoterv1alpha1.PromotionStrategy)
+			newPS, okNew := e.ObjectNew.(*promoterv1alpha1.PromotionStrategy)
+			if !okOld || !okNew || oldPS.Generation != newPS.Generation {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldPS.Status.Environments, newPS.Status.Environments)
+		},
+	}
 }

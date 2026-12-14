@@ -418,7 +418,7 @@ spec:
                     key:
                       maxLength: 63
                       minLength: 1
-                      pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                      pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                       type: string
                   required:
                   - key
@@ -472,7 +472,7 @@ spec:
                     key:
                       maxLength: 63
                       minLength: 1
-                      pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                      pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                       type: string
                   required:
                   - key
@@ -536,7 +536,7 @@ spec:
                           description: Key staging hydrated branch
                           maxLength: 63
                           minLength: 1
-                          pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                          pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                           type: string
                         phase:
                           description: Phase what phase is the status in
@@ -901,7 +901,7 @@ spec:
                           description: Key staging hydrated branch
                           maxLength: 63
                           minLength: 1
-                          pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                          pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                           type: string
                         phase:
                           description: Phase what phase is the status in
@@ -1422,7 +1422,7 @@ spec:
                                 description: Key staging hydrated branch
                                 maxLength: 63
                                 minLength: 1
-                                pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                                pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                                 type: string
                               phase:
                                 description: Phase what phase is the status in
@@ -1729,7 +1729,7 @@ spec:
                                 description: Key staging hydrated branch
                                 maxLength: 63
                                 minLength: 1
-                                pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                                pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                                 type: string
                               phase:
                                 description: Phase what phase is the status in
@@ -6352,7 +6352,7 @@ spec:
                             description: Key staging hydrated branch
                             maxLength: 63
                             minLength: 1
-                            pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                            pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                             type: string
                           phase:
                             description: Phase what phase is the status in
@@ -7192,7 +7192,7 @@ spec:
                     key:
                       maxLength: 63
                       minLength: 1
-                      pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                      pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                       type: string
                   required:
                   - key
@@ -7229,7 +7229,7 @@ spec:
                           key:
                             maxLength: 63
                             minLength: 1
-                            pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                            pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                             type: string
                         required:
                         - key
@@ -7300,7 +7300,7 @@ spec:
                           key:
                             maxLength: 63
                             minLength: 1
-                            pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                            pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                             type: string
                         required:
                         - key
@@ -7386,7 +7386,7 @@ spec:
                     key:
                       maxLength: 63
                       minLength: 1
-                      pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                      pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                       type: string
                   required:
                   - key
@@ -7517,7 +7517,7 @@ spec:
                                 description: Key staging hydrated branch
                                 maxLength: 63
                                 minLength: 1
-                                pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                                pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                                 type: string
                               phase:
                                 description: Phase what phase is the status in
@@ -7842,7 +7842,7 @@ spec:
                                 description: Key staging hydrated branch
                                 maxLength: 63
                                 minLength: 1
-                                pattern: ([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]
+                                pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
                                 type: string
                               phase:
                                 description: Phase what phase is the status in
@@ -12259,7 +12259,6 @@ rules:
   - promoter.argoproj.io
   resources:
   - changetransferpolicies
-  - commitstatuses
   - pullrequests
   - restoreactivecommits
   verbs:
@@ -12274,6 +12273,7 @@ rules:
   - promoter.argoproj.io
   resources:
   - changetransferpolicyhistories
+  - commitstatuses
   verbs:
   - create
   - delete

@@ -98,7 +98,7 @@ func (g *EnvironmentOperations) SyncDryRefs(ctx context.Context, dryBranch strin
 	}
 
 	localRefs := make([]string, 0, len(refs))
-	localRefs = append(localRefs, trackingRef(dryBranch), PromoterValidationsNotesRef)
+	localRefs = append(localRefs, TrackingRef(dryBranch), PromoterValidationsNotesRef)
 	for _, tag := range tags {
 		localRefs = append(localRefs, tagRef(tag))
 	}
@@ -107,11 +107,11 @@ func (g *EnvironmentOperations) SyncDryRefs(ctx context.Context, dryBranch strin
 		return DryRefs{}, err
 	}
 
-	if local[trackingRef(dryBranch)] != remote[branchRef(dryBranch)] {
-		if err := g.fetchCommitsOnly(ctx, "+"+branchRef(dryBranch)+":"+trackingRef(dryBranch)); err != nil {
+	if local[TrackingRef(dryBranch)] != remote[branchRef(dryBranch)] {
+		if err := g.fetchCommitsOnly(ctx, "+"+branchRef(dryBranch)+":"+TrackingRef(dryBranch)); err != nil {
 			return DryRefs{}, fmt.Errorf("failed to fetch dry branch %q: %w", dryBranch, err)
 		}
-		g.forgetLocalRef(trackingRef(dryBranch))
+		g.forgetLocalRef(TrackingRef(dryBranch))
 	}
 	// The tags are fetched after the branch, and on their own: nearly always they point into history
 	// that is already here, and a failure can then be put down to a tag.
@@ -130,7 +130,7 @@ func (g *EnvironmentOperations) SyncDryRefs(ctx context.Context, dryBranch strin
 
 	// Report what the clone now holds rather than what ls-remote said: a ref that moved between the
 	// two reads is then described by the objects that were actually fetched.
-	head, err := g.revParse(ctx, trackingRef(dryBranch)+"^{commit}")
+	head, err := g.revParse(ctx, TrackingRef(dryBranch)+"^{commit}")
 	if err != nil {
 		return DryRefs{}, fmt.Errorf("failed to resolve dry branch %q: %w", dryBranch, err)
 	}

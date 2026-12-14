@@ -2,14 +2,14 @@
 
 This page documents breaking changes and migration steps between releases.
 
-## 0.51 — ControllerConfiguration needs `validatedCommitStatus` and `commitValidation`
+## 0.52 — ControllerConfiguration needs `validatedCommitStatus` and `commitValidation`
 
 > [!IMPORTANT]
 > If you maintain your own `ControllerConfiguration`, add the two blocks below **before** upgrading. They are required
 > whether or not you use the new kinds, as the block of every other controller is. Without them the controller
 > rejects the configuration at startup.
 
-0.51 adds two kinds, [ValidatedCommitStatus](crd-specs.md#validatedcommitstatus) and
+0.52 adds two kinds, [ValidatedCommitStatus](crd-specs.md#validatedcommitstatus) and
 [CommitValidation](crd-specs.md#commitvalidation), and a controller for each. Each controller reads its work queue
 settings from the ControllerConfiguration:
 
@@ -59,6 +59,30 @@ Also in this release:
   tags is pushed. If your SCM webhook only sends branch pushes, add tag pushes to pick up tags moved by hand without
   waiting for the next poll.
 - The webhook receiver read every Bitbucket Cloud push as a branch push. A tag push is now read as a tag push.
+
+## 0.52 — Commit status keys must be valid label values and are matched exactly
+
+`activeCommitStatuses[].key` and `proposedCommitStatuses[].key` in a `PromotionStrategy` must now be a valid
+Kubernetes label value: 1 to 63 characters, starting and ending with a letter or digit, with only letters,
+digits, `-`, `_` and `.` in between. The pattern was meant to enforce this before, but it was not anchored, so
+any key containing a letter or digit was accepted (for example `env_`, `-env` or `my key`).
+
+A ChangeTransferPolicy now selects CommitStatuses whose `promoter.argoproj.io/commit-status` label equals the
+key exactly. It used to sanitize the key first, replacing each run of characters other than letters and digits
+with `-`.
+
+Who is affected:
+
+- **Keys that are not valid label values.** New PromotionStrategies with such keys, and edits that set one, are
+  rejected. Kubernetes 1.30+ lets existing objects keep an unchanged invalid key on update (validation
+  ratcheting), but those keys still have to be renamed for the promotion to work. Rename the key in the
+  PromotionStrategy and in the label your CommitStatus controller sets.
+- **Keys that contain `_`, `.` or consecutive `-`, served by a controller that labeled its CommitStatuses with
+  the sanitized form** (for example key `my_check` with label `my-check`). Set the label to the key itself.
+  Built-in gates already set the label to their `spec.key`, so they need no change. A built-in gate with
+  consecutive hyphens in its key (for example `a--b`) did not match before and now does.
+
+Keys made only of letters, digits and single hyphens behave as before.
 
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 

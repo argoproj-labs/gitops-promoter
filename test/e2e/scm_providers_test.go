@@ -267,7 +267,8 @@ func scmProviderSpecs() {
 	// The test SCM server refuses an Azure DevOps completion request synchronously while the required status has not
 	// passed, so the provider's Merge returns an error and the controller retries, as for the other providers. Azure
 	// DevOps does not document that response; Behavior.AzureAsyncCompletionFailures models the alternative, an
-	// accepted completion that fails later, which the provider treats as merged and waits for indefinitely.
+	// accepted completion that fails later, which the provider's Merge reports as an error after it waits for the
+	// completion, so the controller retries the same way.
 	It("waits for a merge the provider blocks until a required status passes", func(ctx SpecContext) {
 		name := func(p scmserver.Provider) string { return string(p) + "-protected" }
 		cleanupPromotions("promotionstrategy,commitstatus", name, "-required")

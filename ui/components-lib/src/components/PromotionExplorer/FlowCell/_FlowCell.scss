@@ -404,6 +404,32 @@
   color: $cell-check-name;
   flex: 0 0 auto;
   box-sizing: border-box;
+  &--expandable {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+  }
+}
+
+.cell-check__toggle {
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  line-height: 1;
+  &:focus-visible {
+    outline: 2px solid $cell-link-ink;
+    outline-offset: 1px;
+  }
+}
+
+.cell-check__panel {
+  grid-column: 1 / -1;
+  padding: 2px 4px 2px 26px;
+  font-weight: 400;
+  cursor: auto;
 }
 
 .cell-check__link {

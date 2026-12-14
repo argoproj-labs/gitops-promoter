@@ -3,7 +3,7 @@
 GitOps Promoter controllers set Kubernetes labels to associate resources, filter `CommitStatus` objects during promotion checks, and tie child objects back to their owning gate or policy. Label **keys** for built-in behavior are defined as constants in [`api/v1alpha1/constants.go`](https://github.com/argoproj-labs/gitops-promoter/blob/main/api/v1alpha1/constants.go). Gate controllers also use **derived** parent-gate label keys (see below).
 
 > [!NOTE]
-> Branch names and other free-form strings are passed through `utils.KubeSafeLabel()` before they are stored as label **values** (slashes become hyphens, length is capped at 63 characters). When debugging, compare the label value to the sanitized form, not always the raw branch string from your spec.
+> Branch names and other free-form strings are passed through `utils.KubeSafeLabel()` before they are stored as label **values** (slashes become hyphens, length is capped at 63 characters). When debugging, compare the label value to the sanitized form, not always the raw branch string from your spec. Commit status keys are the exception: they are matched exactly, without sanitizing (see below).
 
 ## Label reference
 
@@ -24,7 +24,7 @@ Built-in gate controllers set **three gating labels** on each `CommitStatus` via
 
 | Label key | Value | Purpose |
 | --------- | ----- | ------- |
-| `promoter.argoproj.io/commit-status` | Gate `spec.key` (for example `argocd-health`, `timer`) | Must match the `key` in `PromotionStrategy` `activeCommitStatuses` or `proposedCommitStatuses`. ChangeTransferPolicy lists CommitStatuses by this label plus `.spec.sha`. |
+| `promoter.argoproj.io/commit-status` | Gate `spec.key` (for example `argocd-health`, `timer`) | Must equal the `key` in `PromotionStrategy` `activeCommitStatuses` or `proposedCommitStatuses` exactly. The key is not sanitized: `my_check` matches only `my_check`, not `my-check`. ChangeTransferPolicy lists CommitStatuses by this label plus `.spec.sha`. |
 | `promoter.argoproj.io/environment` | `KubeSafeLabel` of the environment branch | Identifies which environment branch this status applies to. |
 | `promoter.argoproj.io/<gate-stem>-commit-status` | `KubeSafeLabel` of the parent gate CR name | Parent-gate label for orphan cleanup and ownership correlation. **Key is derived** from the parent Kind (see table below). |
 
