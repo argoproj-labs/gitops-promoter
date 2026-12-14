@@ -5,6 +5,7 @@ resources:
 - bases/promoter.argoproj.io_pullrequests.yaml
 - bases/promoter.argoproj.io_commitstatuses.yaml
 - bases/promoter.argoproj.io_restoreactivecommits.yaml
+- bases/promoter.argoproj.io_releaserestoredcommits.yaml
 - bases/promoter.argoproj.io_promotionstrategies.yaml
 - bases/promoter.argoproj.io_scmproviders.yaml
 - bases/promoter.argoproj.io_gitrepositories.yaml

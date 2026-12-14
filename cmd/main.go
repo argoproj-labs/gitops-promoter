@@ -389,6 +389,16 @@ func runController(
 		panic(fmt.Errorf("unable to create RestoreActiveCommit controller: %w", err))
 	}
 
+	if err = (&controller.ReleaseRestoredCommitReconciler{
+		Client:      localManager.GetClient(),
+		Scheme:      localManager.GetScheme(),
+		Recorder:    localManager.GetEventRecorder("ReleaseRestoredCommit"),
+		SettingsMgr: settingsMgr,
+		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
+	}).SetupWithManager(runCtx, localManager); err != nil {
+		panic(fmt.Errorf("unable to create ReleaseRestoredCommit controller: %w", err))
+	}
+
 	if err = (&controller.CommitStatusReconciler{
 		Client:      localManager.GetClient(),
 		Scheme:      localManager.GetScheme(),

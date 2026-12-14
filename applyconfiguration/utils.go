@@ -229,6 +229,14 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &apiv1alpha1.RateLimiterApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("RateLimiterTypes"):
 		return &apiv1alpha1.RateLimiterTypesApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ReleaseRestoredCommit"):
+		return &apiv1alpha1.ReleaseRestoredCommitApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ReleaseRestoredCommitConfiguration"):
+		return &apiv1alpha1.ReleaseRestoredCommitConfigurationApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ReleaseRestoredCommitSpec"):
+		return &apiv1alpha1.ReleaseRestoredCommitSpecApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ReleaseRestoredCommitStatus"):
+		return &apiv1alpha1.ReleaseRestoredCommitStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResponseOutputSpec"):
 		return &apiv1alpha1.ResponseOutputSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("RestoreActiveCommit"):

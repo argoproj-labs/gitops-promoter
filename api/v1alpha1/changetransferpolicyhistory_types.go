@@ -113,7 +113,7 @@ type History struct {
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	RestoredFrom string `json:"restoredFrom,omitempty"`
 	// RestoreUnblockedAt is Promoter-restore-unblocked-at from the restore commit's promotion-history note
-	// (RFC 3339): when the rollback was released, pushed by hand. While the restore is
+	// (RFC 3339): when the rollback was released, by a ReleaseRestoredCommit or by hand. While the restore is
 	// in force and this field is empty, auto-merge is blocked. The dry SHAs the restore moved off of stay
 	// blocked from opening a pull request either way.
 	// +optional

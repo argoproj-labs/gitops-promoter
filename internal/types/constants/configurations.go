@@ -61,6 +61,10 @@ const (
 	// performed by the RestoreActiveCommit controller.
 	RestoreActiveCommitControllerFieldOwner = "promoter.argoproj.io/restoreactivecommit-controller"
 
+	// ReleaseRestoredCommitControllerFieldOwner is the field owner for Server-Side Apply operations
+	// performed by the ReleaseRestoredCommit controller.
+	ReleaseRestoredCommitControllerFieldOwner = "promoter.argoproj.io/releaserestoredcommit-controller"
+
 	// GitCommitStatusControllerFieldOwner is the field owner for Server-Side Apply operations
 	// performed by the GitCommitStatus controller.
 	GitCommitStatusControllerFieldOwner = "promoter.argoproj.io/gitcommitstatus-controller"

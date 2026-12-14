@@ -83,6 +83,7 @@ rules:
   - gitrepositories/status
   - promotionstrategies/status
   - pullrequests/status
+  - releaserestoredcommits/status
   - restoreactivecommits/status
   - scheduledcommitstatuses/status
   - scmproviders/status
@@ -148,6 +149,15 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - promoter.argoproj.io
+  resources:
+  - releaserestoredcommits
+  verbs:
+  - delete
+  - get
+  - list
+  - watch
 - apiGroups:
   - promoter.argoproj.io
   resources:

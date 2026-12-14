@@ -290,7 +290,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 				g.Expect(live.Status.Restore.ReleasedAt).To(BeNil())
 			}, constants.EventuallyTimeout).Should(Succeed())
 
-			By("Releasing it by pushing Promoter-restore-unblocked-at to its promotion-history note (R4′)")
+			By("Releasing it with a ReleaseRestoredCommit, which stamps Promoter-restore-unblocked-at (R4′, X1, X3)")
 			releaseRestore(ctx, strategyName)
 
 			mustRun("fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
@@ -1028,51 +1028,25 @@ func waitRestoreActiveCommitGone(ctx context.Context, key types.NamespacedName) 
 	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
-// releaseRestore releases the rollback in force on strategy's development environment by hand: it
-// pushes Promoter-restore-unblocked-at onto the restore commit's promotion-history note, then waits
-// until the ChangeTransferPolicy reports the rollback released.
+// releaseRestore creates a ReleaseRestoredCommit for strategy's development environment and waits until it has deleted
+// itself, which it does once the rollback in force carries Promoter-restore-unblocked-at (or there is
+// nothing to release).
 func releaseRestore(ctx context.Context, strategy string) {
 	GinkgoHelper()
-	ctpKey := types.NamespacedName{Name: utils.ChangeTransferPolicyNameForEnvironment(strategy, testBranchDevelopment), Namespace: "default"}
-	var ctp promoterv1alpha1.ChangeTransferPolicy
-	var restoreSha string
+	rrc := &promoterv1alpha1.ReleaseRestoredCommit{
+		Name: utils.KubeSafeUniqueName(strategy + "-release-" + randomString(5)), Namespace: "default",
+		Spec: promoterv1alpha1.ReleaseRestoredCommitSpec{
+			PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: strategy},
+			Branch:               testBranchDevelopment,
+		},
+	}
+	Expect(k8sClient.Create(ctx, rrc)).To(Succeed())
+	DeferCleanup(func() { _ = k8sClient.Delete(ctx, rrc) })
+	key := ctrlclient.ObjectKeyFromObject(rrc)
 	Eventually(func(g Gomega) {
-		g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
-		g.Expect(ctp.Status.Restore).NotTo(BeNil())
-		restoreSha = ctp.Status.Restore.RestoreSha
-		g.Expect(restoreSha).NotTo(BeEmpty())
-	}, constants.EventuallyTimeout).Should(Succeed())
-
-	var gitRepo promoterv1alpha1.GitRepository
-	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ctp.Spec.RepositoryReference.Name, Namespace: ctp.Namespace}, &gitRepo)).To(Succeed())
-	gitPath, err := cloneTestRepo(ctx, &gitRepo)
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
-
-	at := time.Now().UTC().Format(time.RFC3339)
-	notesRef := git.PromoterHistoryNotesRef
-	// The controller can push other notes at the same time (backfill, marking a rollback), so a
-	// rejected push is retried on top of the remote's notes.
-	Eventually(func(g Gomega) {
-		_, _ = runGitCmd(ctx, gitPath, "fetch", "origin", "+"+notesRef+":"+notesRef)
-		trailers := map[string][]string{}
-		raw, showErr := runGitCmd(ctx, gitPath, "notes", "--ref="+notesRef, "show", restoreSha)
-		if showErr == nil && strings.TrimSpace(raw) != "" {
-			g.Expect(json.Unmarshal([]byte(raw), &trailers)).To(Succeed())
-		}
-		trailers[constants.TrailerRestoreUnblockedAt] = []string{at}
-		payload, err := json.Marshal(trailers)
-		g.Expect(err).NotTo(HaveOccurred())
-		_, err = runGitCmd(ctx, gitPath, "notes", "--ref="+notesRef, "add", "-f", "-m", string(payload), restoreSha)
-		g.Expect(err).NotTo(HaveOccurred())
-		_, err = runGitCmd(ctx, gitPath, "push", "origin", notesRef+":"+notesRef)
-		g.Expect(err).NotTo(HaveOccurred())
-	}, constants.EventuallyTimeout).Should(Succeed())
-
-	Eventually(func(g Gomega) {
-		enqueueCTP(ctpKey.Namespace, ctpKey.Name)
-		g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
-		g.Expect(ctp.Status.Restore == nil || ctp.Status.Restore.State == promoterv1alpha1.RestoreStateReleased).To(BeTrue(), "status.restore: %+v", ctp.Status.Restore)
+		var live promoterv1alpha1.ReleaseRestoredCommit
+		err := k8sClient.Get(ctx, key, &live)
+		g.Expect(errors.IsNotFound(err)).To(BeTrue(), "ReleaseRestoredCommit %s still exists: conditions %v", key, live.Status.Conditions)
 	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
@@ -1093,6 +1067,94 @@ func promotionStrategyForRestore(name, repoName, branch string) *promoterv1alpha
 		},
 	}
 }
+
+//go:embed testdata/ReleaseRestoredCommit.yaml
+var testReleaseRestoredCommitYAML string
+
+var _ = Describe("ReleaseRestoredCommit Controller", func() {
+	Context("When unmarshalling the test data", func() {
+		It("should unmarshal the ReleaseRestoredCommit resource", func() {
+			Expect(unmarshalYamlStrict(testReleaseRestoredCommitYAML, &promoterv1alpha1.ReleaseRestoredCommit{})).To(Succeed())
+		})
+	})
+
+	Context("When the spec is updated", func() {
+		It("rejects changes to spec.promotionStrategyRef and spec.branch", func() {
+			ctx := context.Background()
+			rrc := &promoterv1alpha1.ReleaseRestoredCommit{
+				Name: "release-immutable-" + utils.KubeSafeUniqueName(randomString(10)), Namespace: "default",
+				Spec: promoterv1alpha1.ReleaseRestoredCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "does-not-exist"},
+					Branch:               testBranchDevelopment,
+				},
+			}
+			Expect(k8sClient.Create(ctx, rrc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rrc) })
+			err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				var live promoterv1alpha1.ReleaseRestoredCommit
+				Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(rrc), &live)).To(Succeed())
+				live.Spec.Branch = testBranchStaging
+				if err := k8sClient.Update(ctx, &live); err != nil {
+					return fmt.Errorf("update ReleaseRestoredCommit spec: %w", err)
+				}
+				return nil
+			})
+			Expect(err).To(MatchError(ContainSubstring("immutable")))
+		})
+	})
+
+	Context("When no rollback is in force", func() {
+		It("writes nothing and deletes itself (X3)", func() {
+			ctx := context.Background()
+			name, scmSecret, scmProvider, gitRepo, _, ctp := changeTransferPolicyResources(ctx, "release-nothing", "default")
+			strategyName := name + "-ps"
+			ctp.Name = utils.ChangeTransferPolicyNameForEnvironment(strategyName, testBranchDevelopment)
+			ctp.Spec.ActiveBranch = testBranchDevelopment
+			ctp.Spec.ProposedBranch = testBranchDevelopmentNext
+			ctp.Spec.AutoMerge = new(false)
+			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+			Expect(k8sClient.Create(ctx, ctp)).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, ctp)
+				_ = k8sClient.Delete(ctx, gitRepo)
+				_ = k8sClient.Delete(ctx, scmProvider)
+				_ = k8sClient.Delete(ctx, scmSecret)
+			})
+			ps := promotionStrategyForRestore(strategyName, gitRepo.Name, testBranchDevelopment)
+			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+
+			gitPath, err := os.MkdirTemp("", "release-nothing-*")
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
+			mustRun := func(args ...string) string {
+				GinkgoHelper()
+				out, err := runGitCmd(ctx, gitPath, args...)
+				Expect(err).NotTo(HaveOccurred())
+				return strings.TrimSpace(out)
+			}
+			mustRun("clone", testGitRepoCloneURL(gitRepo), ".")
+			mustRun("config", "user.name", "testuser")
+			mustRun("config", "user.email", "testemail@test.com")
+			mustRun("config", "commit.gpgsign", "false")
+			mustRun("checkout", testBranchDevelopment)
+			Expect(os.WriteFile(path.Join(gitPath, "version.txt"), []byte("v1\n"), 0o644)).To(Succeed())
+			mustRun("add", "version.txt")
+			mustRun("commit", "-m", "version v1")
+			tip := mustRun("rev-parse", "HEAD")
+			mustRun("push", "origin", "HEAD:refs/heads/"+testBranchDevelopment)
+
+			releaseRestore(ctx, strategyName)
+
+			mustRun("fetch", "origin", testBranchDevelopment)
+			Expect(mustRun("rev-parse", "origin/"+testBranchDevelopment)).To(Equal(tip))
+			_, err = fetchPromotionHistoryNote(ctx, gitPath, tip)
+			Expect(err).To(HaveOccurred(), "no promotion-history note should be written on a commit that is not a rollback")
+		})
+	})
+})
 
 // Two PromotionStrategies, one per application directory, share one active branch through
 // spec.activePath. A restore of one of them must not restore or hold the other, and commits the
@@ -1226,7 +1288,7 @@ var _ = Describe("Restore on a shared active branch", func() {
 		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, scmSecret))).To(Succeed())
 	})
 
-	It("restores and holds only its own PromotionStrategy, until it is released under the other's commits (D1, D2, R4′)", func() {
+	It("restores and holds only its own PromotionStrategy, until a ReleaseRestoredCommit releases it under the other's commits (D1, D2, X1)", func() {
 		gitPath, err := cloneTestRepo(ctx, gitRepo)
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { _ = os.RemoveAll(gitPath) }()

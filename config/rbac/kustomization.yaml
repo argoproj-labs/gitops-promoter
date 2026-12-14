@@ -34,6 +34,8 @@ resources:
 - pullrequest_viewer_role.yaml
 - restoreactivecommit_editor_role.yaml
 - restoreactivecommit_viewer_role.yaml
+- releaserestoredcommit_editor_role.yaml
+- releaserestoredcommit_viewer_role.yaml
 - scmprovider_editor_role.yaml
 - scmprovider_viewer_role.yaml
 

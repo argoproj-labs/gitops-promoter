@@ -1,0 +1,19 @@
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: ReleaseRestoredCommit
+metadata:
+  name: release-production
+  namespace: default
+spec:
+  promotionStrategyRef:
+    name: example-promotion-strategy
+  branch: environment/production
+status:
+  observedGeneration: 1
+  instanceID: example-instance
+  conditions:
+    - type: Ready
+      status: "True"
+      reason: ReconciliationSuccess
+      message: Reconciliation successful
+      lastTransitionTime: "2026-12-14T18:03:00Z"
+      observedGeneration: 1
