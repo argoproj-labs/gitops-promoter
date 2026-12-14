@@ -3395,6 +3395,72 @@ var _ = Describe("changeTransferPoliciesForShas", func() {
 	})
 })
 
+var _ = Describe("setCommitStatusState", func() {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+
+	var r *ChangeTransferPolicyReconciler
+
+	commitStatus := func(name, keyLabel string, phase promoterv1alpha1.CommitStatusPhase) *promoterv1alpha1.CommitStatus {
+		return &promoterv1alpha1.CommitStatus{
+			Name:      name,
+			Namespace: "default",
+			Labels:    map[string]string{promoterv1alpha1.CommitStatusLabel: keyLabel},
+			Spec:      promoterv1alpha1.CommitStatusSpec{Sha: sha, Phase: phase},
+		}
+	}
+
+	newReconciler := func(objs ...ctrlclient.Object) *ChangeTransferPolicyReconciler {
+		scheme := runtime.NewScheme()
+		Expect(promoterv1alpha1.AddToScheme(scheme)).To(Succeed())
+		c := ctrlfake.NewClientBuilder().WithScheme(scheme).
+			WithIndex(&promoterv1alpha1.CommitStatus{}, ".spec.sha", func(o ctrlclient.Object) []string {
+				return []string{o.(*promoterv1alpha1.CommitStatus).Spec.Sha} //nolint:forcetypeassert // test index
+			}).
+			WithObjects(objs...).Build()
+		return &ChangeTransferPolicyReconciler{Client: c}
+	}
+
+	phases := func(keys ...string) map[string]string {
+		state := &promoterv1alpha1.CommitBranchState{}
+		state.Hydrated.Sha = sha
+		selectors := make([]promoterv1alpha1.CommitStatusSelector, 0, len(keys))
+		for _, key := range keys {
+			selectors = append(selectors, promoterv1alpha1.CommitStatusSelector{Key: key})
+		}
+		Expect(r.setCommitStatusState(context.Background(), state, selectors)).To(Succeed())
+		got := map[string]string{}
+		for _, cs := range state.CommitStatuses {
+			got[cs.Key] = cs.Phase
+		}
+		return got
+	}
+
+	It("matches a key containing '.' or '_' against the same label value", func() {
+		r = newReconciler(
+			commitStatus("soak", "soak.time", promoterv1alpha1.CommitPhaseSuccess),
+			commitStatus("check", "my_check", promoterv1alpha1.CommitPhaseFailure),
+		)
+		Expect(phases("soak.time", "my_check")).To(Equal(map[string]string{
+			"soak.time": string(promoterv1alpha1.CommitPhaseSuccess),
+			"my_check":  string(promoterv1alpha1.CommitPhaseFailure),
+		}))
+	})
+
+	It("matches a gate key with consecutive hyphens against the label the gate stamps", func() {
+		r = newReconciler(commitStatus("gate", "a--b", promoterv1alpha1.CommitPhaseSuccess))
+		Expect(phases("a--b")).To(Equal(map[string]string{"a--b": string(promoterv1alpha1.CommitPhaseSuccess)}))
+	})
+
+	It("does not let keys that differ only in punctuation read each other's CommitStatus", func() {
+		r = newReconciler(commitStatus("hyphen", "my-check", promoterv1alpha1.CommitPhaseSuccess))
+		Expect(phases("my_check", "my.check", "my-check")).To(Equal(map[string]string{
+			"my_check": string(promoterv1alpha1.CommitPhasePending),
+			"my.check": string(promoterv1alpha1.CommitPhasePending),
+			"my-check": string(promoterv1alpha1.CommitPhaseSuccess),
+		}))
+	})
+})
+
 var _ = Describe("tooManyPRsError", func() {
 	Context("When formatting tooManyPRsError", func() {
 		It("returns an error listing all PR names if 3 or fewer", func() {
