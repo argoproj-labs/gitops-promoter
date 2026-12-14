@@ -243,7 +243,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	// Record older rollbacks (below the active tip) as restores in their promotion-history notes, so
 	// history shows every rollback whoever wrote it. This never gates promotion, so a failure is only
 	// logged; the next reconcile tries again.
-	if marked, err := gitOperations.BackfillRestoreNotes(ctx, ctp.Status.Active.Hydrated.Sha, ctp.Spec.ActivePath, promotions...); err != nil {
+	if marked, err := gitOperations.BackfillRestoreNotes(ctx, ctp.Status.Active.Hydrated.Sha, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, promotions...); err != nil {
 		logger.Error(err, "Failed to record earlier rollbacks of the active branch as restores", "branch", ctp.Spec.ActiveBranch)
 	} else if marked > 0 && firstBackfillWake(client.ObjectKeyFromObject(&ctp), ctp.Status.Active.Hydrated.Sha) {
 		logger.Info("Recorded earlier rollbacks of the active branch as restores", "branch", ctp.Spec.ActiveBranch, "count", marked)
@@ -327,6 +327,8 @@ func addCommitStatusTrailers(commitTrailers trailers, prefix string, statuses []
 	return nil
 }
 
+// TODO: if rollbacks ever land through pull requests, keep Promoter-restored-from in the pull request's
+// commit message (do not strip it here), so the merge commit is recognized as a restore (D3).
 func removeKnownTrailers(input string) string {
 	toRemove := []string{
 		constants.TrailerPullRequestID,
@@ -1039,6 +1041,8 @@ func (r *ChangeTransferPolicyReconciler) ensurePromotionHistoryNote(ctx context.
 	// this pull request's merge commit proves it is a promotion, so Promoter's note replaces it. The
 	// pull request's trailers never carry Promoter-restored-from (removeKnownTrailers strips it), so once
 	// replaced the note is reused on later passes rather than rewritten.
+	// TODO: if rollbacks ever land through pull requests, replace the note only when this pull request
+	// is a promotion; a rollback pull request's merge commit must keep Promoter-restored-from.
 	if len(existing) > 0 && len(existing[constants.TrailerRestoredFrom]) == 0 {
 		logger.V(4).Info("Promotion history note already present",
 			"mergeCommit", mergedTargetSha, "prID", livePR.Status.ID)
@@ -1944,6 +1948,8 @@ func (r *ChangeTransferPolicyReconciler) markRollbackInForce(ctx context.Context
 // and the merge commit of a merged pull request whose finalizer this controller still holds (its
 // promotion-history note may not be written yet). Rollback detection and backfill treat them as
 // promotions, so a promotion of older content is not mistaken for a rollback while its note is pending.
+// TODO: if rollbacks ever land through pull requests, leave out merged pull requests whose trailers
+// carry Promoter-restored-from: their merge commits are restores, not promotions (N1).
 func (r *ChangeTransferPolicyReconciler) knownPromotions(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) ([]string, error) {
 	promotions := []string{ctp.Status.Proposed.Hydrated.Sha}
 	prs := &promoterv1alpha1.PullRequestList{}
@@ -1993,7 +1999,7 @@ func restoreState(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolic
 	if err := gitOperations.LoadHistoryNotes(ctx, tip); err != nil {
 		return git.RestoreBlock{}, fmt.Errorf("failed to prefetch history note for active tip %q: %w", tip, err)
 	}
-	state, err := gitOperations.RestoreBlockState(ctx, tip, ctp.Spec.ActivePath, promotions...)
+	state, err := gitOperations.RestoreBlockState(ctx, tip, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, promotions...)
 	if err != nil {
 		return git.RestoreBlock{}, fmt.Errorf("failed to read restore gate for active tip %q: %w", tip, err)
 	}

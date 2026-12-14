@@ -1830,7 +1830,7 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 	// The dry SHA to refuse is the one this restore moved off of the active branch, not whatever is
 	// on proposed. The CTP gate reads it from the restore commit the same way, so both agree, including
 	// after rolling back twice or restoring an in-between version.
-	state, err := g.RestoreBlockState(ctx, restoreSha, activePath, "")
+	state, err := g.RestoreBlockState(ctx, restoreSha, activeBranch, activePath, "")
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("failed to read restore state of %q on active branch %q: %w", restoreSha, activeBranch, err)
 	}
@@ -1970,9 +1970,9 @@ type RestoreBlock struct {
 // The markers are read from restoreCommit: sha, or the restore in force under commits on top that left
 // activePath alone. It is a rollback when that commit carries Promoter-restored-from (read via
 // promotionTrailers: note, then commit trailers), or when detectRollback, walking from that commit,
-// finds that its content was on the active branch before the content it replaced. A commit whose note or trailers carry
-// Pull-request-id and no Promoter-restored-from is a promotion Promoter merged through a gated pull request, and is never
-// treated as a rollback, even when it moves the branch to older content.
+// finds that its content was on the active branch before the content it replaced. An unmarked commit whose trailers
+// show it is a promotion Promoter merged into activeBranch (see isPromoterPromotion) is never treated as a rollback,
+// even when it moves the branch to older content.
 //
 // A commit marked with Promoter-restored-from is always a restore, held until
 // Promoter-restore-unblocked-at, even when it puts back a version newer than the one it replaced (B
@@ -1992,7 +1992,7 @@ type RestoreBlock struct {
 //
 // hydrator.metadata that cannot be parsed on a commit the rollback moved off of never fails the call:
 // that dry SHA is left out of BlockedDryShas and the rollback still holds auto-merge.
-func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, activePath string, promotions ...string) (RestoreBlock, error) {
+func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, activeBranch, activePath string, promotions ...string) (RestoreBlock, error) {
 	if sha == "" {
 		return RestoreBlock{}, nil
 	}
@@ -2008,21 +2008,18 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	}
 	restoredFrom := trailers[constants.TrailerRestoredFrom]
 	marked := len(restoredFrom) > 0
-	if !marked && len(trailers[constants.TrailerPullRequestID]) > 0 {
-		return RestoreBlock{}, nil
-	}
 	if !marked && !found {
 		return RestoreBlock{}, nil
 	}
 	if !marked {
 		// Checked before any hydrator.metadata is read: the versions a promotion moved off of are not
 		// blocked, so their metadata does not have to be readable.
-		promotion, err := g.isKnownPromotion(ctx, sha, restoreSha, activePath, promotions)
+		promotion, err := g.isKnownPromotion(ctx, sha, restoreSha, activeBranch, activePath, promotions)
 		if err != nil {
 			return RestoreBlock{}, err
 		}
 		if promotion != "" {
-			log.FromContext(ctx).V(4).Info("Commit moves back to older content but is, or matches, a known promotion; treating it as a promotion",
+			log.FromContext(ctx).V(4).Info("Commit moves back to older content but is a promotion; treating it as a promotion",
 				"sha", sha, "promotion", promotion)
 			return RestoreBlock{}, nil
 		}
@@ -2077,9 +2074,11 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	return gate, nil
 }
 
-// isKnownPromotion returns the entry of promotions that sha or restoreSha is, or has the same activePath
-// content as, or "" when there is none. Empty entries are skipped.
-func (g *EnvironmentOperations) isKnownPromotion(ctx context.Context, sha, restoreSha, activePath string, promotions []string) (string, error) {
+// isKnownPromotion returns the commit that shows the unmarked rollback restoreSha is a promotion, or ""
+// when there is none: the entry of promotions that sha or restoreSha is, or has the same activePath
+// content as (empty entries are skipped), or else restoreSha itself when its trailers show Promoter
+// promoted it into activeBranch (isPromoterPromotion).
+func (g *EnvironmentOperations) isKnownPromotion(ctx context.Context, sha, restoreSha, activeBranch, activePath string, promotions []string) (string, error) {
 	for _, promotion := range promotions {
 		if promotion == "" {
 			continue
@@ -2095,7 +2094,15 @@ func (g *EnvironmentOperations) isKnownPromotion(ctx context.Context, sha, resto
 			return promotion, nil
 		}
 	}
-	return "", nil
+	commits, contents, err := g.rollbackWalk(ctx, restoreSha, activePath)
+	if err != nil {
+		return "", err
+	}
+	promoted, err := g.isPromoterPromotion(ctx, commits, contents, 0, activeBranch, activePath)
+	if err != nil || !promoted {
+		return "", err
+	}
+	return restoreSha, nil
 }
 
 // RestoreStateCommit returns the commit whose restore marker decides the restore state at sha: sha
@@ -2470,8 +2477,9 @@ var (
 // the ChangeTransferPolicy, which marks the rollback in force when RestoreBlockState detects one. A
 // marked commit below the tip never holds anything.
 //
-// A commit is only marked when it has no promotion-history note and no Promoter trailers in its commit
-// message, so a commit Promoter promoted is never relabeled. Accepted risk: a Promoter promotion back to
+// A commit is only marked when it has no promotion-history note, is not marked with Promoter-restored-from
+// in its commit message, and is not a promotion Promoter merged (isPromoterPromotion, the same check the
+// gate uses), so a commit Promoter promoted is never relabeled. Accepted risk: a Promoter promotion back to
 // an earlier dry SHA whose note was never written and whose message trailers the SCM dropped (for example
 // a squash that rewrites the message) is indistinguishable from a hand-written rollback and is marked.
 // It shows as a restore in history and is refused as a restore target, but never holds promotion.
@@ -2482,7 +2490,7 @@ var (
 // All new notes are pushed at once. Returns how many commits were marked for tip. A tip whose backfill
 // finished is not walked or written again; later calls, for example from another policy sharing the
 // tip, return the count from the call that marked them, so each policy can wake its own history.
-func (g *EnvironmentOperations) BackfillRestoreNotes(ctx context.Context, tip, activePath string, promotions ...string) (int, error) {
+func (g *EnvironmentOperations) BackfillRestoreNotes(ctx context.Context, tip, activeBranch, activePath string, promotions ...string) (int, error) {
 	if tip == "" {
 		return 0, nil
 	}
@@ -2505,7 +2513,7 @@ func (g *EnvironmentOperations) BackfillRestoreNotes(ctx context.Context, tip, a
 	candidates = slices.DeleteFunc(candidates, func(c restoreInWindow) bool {
 		return slices.Contains(promotions, c.commit)
 	})
-	payloads, err := g.restoreNotesToBackfill(ctx, candidates)
+	payloads, err := g.restoreNotesToBackfill(ctx, commits, contents, candidates, activeBranch, activePath)
 	if err != nil {
 		return 0, err
 	}
@@ -2523,8 +2531,9 @@ func (g *EnvironmentOperations) BackfillRestoreNotes(ctx context.Context, tip, a
 }
 
 // restoreNotesToBackfill returns the restore note to write for each candidate that has no
-// promotion-history note and no Promoter trailers in its commit message, keyed by commit.
-func (g *EnvironmentOperations) restoreNotesToBackfill(ctx context.Context, candidates []restoreInWindow) (map[string]map[string][]string, error) {
+// promotion-history note, no Promoter-restored-from in its commit message, and is not a promotion
+// Promoter merged, keyed by commit. commits and contents are the walk the candidates came from.
+func (g *EnvironmentOperations) restoreNotesToBackfill(ctx context.Context, commits, contents []string, candidates []restoreInWindow, activeBranch, activePath string) (map[string]map[string][]string, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -2551,7 +2560,14 @@ func (g *EnvironmentOperations) restoreNotesToBackfill(ctx context.Context, cand
 		if err != nil {
 			return nil, fmt.Errorf("read commit trailers for %q: %w", c.commit, err)
 		}
-		if hasPromoterTrailers(trailers) {
+		if len(trailers[constants.TrailerRestoredFrom]) > 0 {
+			continue
+		}
+		promoted, err := g.isPromoterPromotion(ctx, commits, contents, slices.Index(commits, c.commit), activeBranch, activePath)
+		if err != nil {
+			return nil, err
+		}
+		if promoted {
 			continue
 		}
 		payload, err := g.restoreNotePayload(ctx, c.restoredFrom)
@@ -2563,19 +2579,82 @@ func (g *EnvironmentOperations) restoreNotesToBackfill(ctx context.Context, cand
 	return payloads, nil
 }
 
-// hasPromoterTrailers reports whether commit-message trailers include any key Promoter writes. Trailers
-// that git itself or other tools add, such as Signed-off-by, do not count.
-func hasPromoterTrailers(trailers map[string][]string) bool {
-	for key := range trailers {
-		if strings.HasPrefix(key, "Promoter-") ||
-			strings.HasPrefix(key, "Pull-request-") ||
-			strings.HasPrefix(key, "Sha-") ||
-			strings.HasPrefix(key, constants.TrailerCommitStatusActivePrefix) ||
-			strings.HasPrefix(key, constants.TrailerCommitStatusProposedPrefix) {
-			return true
+// isPromoterPromotion reports whether the commit at index i of a first-parent walk (commits and
+// contents, newest first, as rollbackWalk returns them) is a promotion Promoter merged into
+// activeBranch, read from its promotion-history note or, without one, its commit-message trailers
+// (promotionTrailers). The gate (RestoreBlockState) and backfill both use it, so a commit is never
+// held as a rollback by one and left unannotated as a promotion by the other.
+//
+// A pull request ID alone says how a commit landed, not what it was: a rollback can land through a
+// pull request too, and a commit message (with its trailers) is copied by git cherry-pick or
+// git commit -C. So the trailers must show a new promotion of this content into this branch:
+//   - no Promoter-restored-from (that marks a restore, however it landed);
+//   - Sha-dry-proposed equals the dry SHA in this commit's hydrator.metadata, so the trailers describe
+//     this commit's content;
+//   - Pull-request-target-branch, when present, is activeBranch, so they were not copied from another
+//     environment's promotion;
+//   - a Pull-request-id or Sha-hydrated-active, and neither matches the same trailer on an earlier
+//     commit in the walk with the same content. A rewound DRY branch promoted again goes through a new
+//     pull request from a newer active commit; a copied message repeats the original's values.
+//
+// A commit message copied from outside the walk (more than maxRollbackDetectionWalk commits back) is
+// not caught by the last check.
+func (g *EnvironmentOperations) isPromoterPromotion(ctx context.Context, commits, contents []string, i int, activeBranch, activePath string) (bool, error) {
+	if i < 0 || i >= len(commits) || len(contents) != len(commits) {
+		return false, fmt.Errorf("commit index %d is outside a walk of %d commits with %d content IDs; this should not happen, please report a bug", i, len(commits), len(contents))
+	}
+	trailers, err := g.promotionTrailers(ctx, commits[i])
+	if err != nil {
+		return false, err
+	}
+	if len(trailers[constants.TrailerRestoredFrom]) > 0 {
+		return false, nil
+	}
+	drySha := firstTrailer(trailers, constants.TrailerShaDryProposed)
+	id := firstTrailer(trailers, constants.TrailerPullRequestID)
+	activeHydrated := firstTrailer(trailers, constants.TrailerShaHydratedActive)
+	if drySha == "" || (id == "" && activeHydrated == "") {
+		return false, nil
+	}
+	if target := firstTrailer(trailers, constants.TrailerPullRequestTargetBranch); target != "" && target != activeBranch {
+		return false, nil
+	}
+	meta, err := g.GetShaMetadataFromFile(ctx, commits[i], activePath)
+	if _, malformed := errors.AsType[*MalformedHydratorMetadataError](err); malformed {
+		// Without readable metadata the trailers can't be tied to this commit's content. Not trusting
+		// them keeps a possible rollback held, which a release clears.
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read hydrator metadata for %q: %w", commits[i], err)
+	}
+	if !strings.EqualFold(meta.Sha, drySha) {
+		return false, nil
+	}
+	for j := i + 1; j < len(commits) && contents[j] != ""; j++ {
+		if contents[j] != contents[i] {
+			continue
+		}
+		earlier, err := g.promotionTrailers(ctx, commits[j])
+		if err != nil {
+			return false, err
+		}
+		if id != "" && firstTrailer(earlier, constants.TrailerPullRequestID) == id {
+			return false, nil
+		}
+		if activeHydrated != "" && strings.EqualFold(firstTrailer(earlier, constants.TrailerShaHydratedActive), activeHydrated) {
+			return false, nil
 		}
 	}
-	return false
+	return true, nil
+}
+
+// firstTrailer returns the first value of key in trailers, or "".
+func firstTrailer(trailers map[string][]string, key string) string {
+	if values := trailers[key]; len(values) > 0 {
+		return strings.TrimSpace(values[0])
+	}
+	return ""
 }
 
 // SameContent reports whether commits a and b have the same activePath subtree (the same whole tree
