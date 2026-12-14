@@ -44,36 +44,31 @@ PullRequest object for any promotion whose PullRequest has a new-style name, and
 adopts the same SCM pull request into that object. The ChangeTransferPolicy then has two PullRequests and
 stops promoting, with a Ready condition like `found more than one open PullRequest: <name-a>, <name-b>`.
 
-To recover, close the SCM pull request and remove the object the newer release created. For each affected
-ChangeTransferPolicy:
+To recover, for each affected ChangeTransferPolicy:
 
 1. Confirm both PullRequests track the same SCM pull request:
 
     ```shell
     kubectl get pullrequest -n <namespace> <name-a> <name-b> \
-      -o custom-columns=NAME:.metadata.name,CREATED:.metadata.creationTimestamp,ID:.status.id
+      -o custom-columns=NAME:.metadata.name,ID:.status.id
     ```
 
     If the IDs differ, this is a different problem; don't continue.
 
-2. Close the pull request in the SCM.
+2. Close the pull request in the SCM. The PullRequest controller notices, on the SCM's webhook or its next
+   poll, and starts deleting both PullRequests. Each then waits on the ChangeTransferPolicy's finalizer,
+   which the policy releases only when it has exactly one PullRequest.
 
-3. Delete the older of the two objects (the one the newer release created), then clear its remaining
-   finalizers:
+3. Once both show a deletion timestamp, clear the finalizers of either one:
 
     ```shell
-    kubectl delete pullrequest -n <namespace> <older-name> --wait=false
-    kubectl patch pullrequest -n <namespace> <older-name> --type=merge -p '{"metadata":{"finalizers":null}}'
+    kubectl get pullrequest -n <namespace> <name-a> <name-b> \
+      -o custom-columns=NAME:.metadata.name,DELETING:.metadata.deletionTimestamp,FINALIZERS:.metadata.finalizers
+    kubectl patch pullrequest -n <namespace> <name-a> --type=merge -p '{"metadata":{"finalizers":null}}'
     ```
 
-The order matters. Once the object is being deleted, no controller can add a finalizer back. Because the
-pull request is already closed, the PullRequest controller releases its own finalizer without changing
-anything in the SCM. The ChangeTransferPolicy's finalizer has to be cleared by hand: the policy releases it
-only when it has exactly one PullRequest, and the earlier release never manages this object again.
-
-The ChangeTransferPolicy then has one PullRequest and resumes promoting. Reopen the pull request in the SCM
-to keep it, or let the policy open a new one. Upgrading again later needs no action: the newer release
-keeps using the remaining PullRequest under its old name.
+The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
+pending promotion. Upgrading again later needs no action.
 
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 

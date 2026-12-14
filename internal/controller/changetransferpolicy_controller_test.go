@@ -1698,6 +1698,102 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				}, 3*time.Second, 200*time.Millisecond).Should(Succeed())
 			})
 
+			// docs/upgrading.md (0.52, "Rolling back") documents this recovery; keep the two in step.
+			DescribeTable("recovers from a rollback that left two PullRequests tracking one SCM pull request",
+				Label(fakeSCMOnlyLabel), func(clearLegacy bool) {
+					By("Waiting for the PullRequest the current release names")
+					_, _ = makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+					newKey := types.NamespacedName{Name: prName, Namespace: "default"}
+					var newPR promoterv1alpha1.PullRequest
+					Eventually(func(g Gomega) {
+						g.Expect(k8sClient.Get(ctx, newKey, &newPR)).To(Succeed())
+						g.Expect(newPR.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+						g.Expect(newPR.Status.ID).NotTo(BeEmpty())
+					}, constants.EventuallyTimeout).Should(Succeed())
+					scmID := newPR.Status.ID
+
+					By("Applying the PullRequest an earlier release creates under the legacy name")
+					legacyName, err := utils.LegacyPullRequestName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(legacyName).NotTo(Equal(prName))
+					legacyKey := types.NamespacedName{Name: legacyName, Namespace: "default"}
+					// Apply it as the policy's field manager, as the earlier release does, so the policy can later
+					// withdraw its finalizer the same way.
+					legacyDraft := &promoterv1alpha1.PullRequest{
+						Name:            legacyName,
+						Namespace:       "default",
+						Labels:          newPR.Labels,
+						OwnerReferences: newPR.OwnerReferences,
+						Spec:            newPR.Spec,
+					}
+					Expect(k8sClient.Patch(ctx, &promoterv1alpha1.PullRequest{Name: legacyName, Namespace: "default"},
+						utils.ApplyPatch{ApplyConfig: pullRequestApplyOwnedByChangeTransferPolicy(legacyDraft, nil, true)},
+						ctrlclient.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), ctrlclient.ForceOwnership)).To(Succeed())
+
+					By("Checking both PullRequests adopt the same SCM pull request and the policy is stuck")
+					Eventually(func(g Gomega) {
+						var legacyPR promoterv1alpha1.PullRequest
+						g.Expect(k8sClient.Get(ctx, legacyKey, &legacyPR)).To(Succeed())
+						g.Expect(legacyPR.Status.ID).To(Equal(scmID))
+						g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+						ready := meta.FindStatusCondition(changeTransferPolicy.Status.Conditions, string(promoterConditions.Ready))
+						g.Expect(ready).NotTo(BeNil())
+						g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+						g.Expect(ready.Message).To(ContainSubstring("found more than one open PullRequest"))
+					}, constants.EventuallyTimeout).Should(Succeed())
+
+					By("Closing the pull request in the SCM")
+					Expect(k8sClient.Get(ctx, newKey, &newPR)).To(Succeed())
+					Expect(fake.NewFakePullRequestProvider(k8sClient).Close(ctx, newPR)).To(Succeed())
+					// The fake SCM sends no webhook for a close; nudge both objects as a webhook or requeue would.
+					triggerPRReconcile(ctx, newKey, &promoterv1alpha1.PullRequest{})
+					triggerPRReconcile(ctx, legacyKey, &promoterv1alpha1.PullRequest{})
+
+					By("Waiting for both PullRequests to be deleting and held only by the policy's finalizer")
+					for _, key := range []types.NamespacedName{newKey, legacyKey} {
+						Eventually(func(g Gomega) {
+							var pr promoterv1alpha1.PullRequest
+							g.Expect(k8sClient.Get(ctx, key, &pr)).To(Succeed())
+							g.Expect(pr.DeletionTimestamp.IsZero()).To(BeFalse())
+							g.Expect(pr.Finalizers).To(Equal([]string{promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer}))
+						}, constants.EventuallyTimeout).Should(Succeed())
+					}
+
+					oldUIDs := map[types.UID]bool{}
+					for _, key := range []types.NamespacedName{newKey, legacyKey} {
+						var pr promoterv1alpha1.PullRequest
+						Expect(k8sClient.Get(ctx, key, &pr)).To(Succeed())
+						oldUIDs[pr.UID] = true
+					}
+
+					By("Clearing the finalizers of one of them")
+					cleared := newKey
+					if clearLegacy {
+						cleared = legacyKey
+					}
+					Expect(k8sClient.Patch(ctx, &promoterv1alpha1.PullRequest{Name: cleared.Name, Namespace: cleared.Namespace},
+						ctrlclient.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+
+					By("Checking the policy releases the other and opens a new pull request")
+					Eventually(func(g Gomega) {
+						// Both old objects are gone; the policy may reuse either name for the new PullRequest.
+						var prs promoterv1alpha1.PullRequestList
+						g.Expect(k8sClient.List(ctx, &prs, ctpPullRequestListOptions(changeTransferPolicy))).To(Succeed())
+						g.Expect(prs.Items).To(HaveLen(1))
+						g.Expect(oldUIDs).NotTo(HaveKey(prs.Items[0].UID))
+						g.Expect(prs.Items[0].DeletionTimestamp.IsZero()).To(BeTrue())
+						g.Expect(prs.Items[0].Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+						g.Expect(prs.Items[0].Status.ID).NotTo(Equal(scmID))
+						g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+						ready := meta.FindStatusCondition(changeTransferPolicy.Status.Conditions, string(promoterConditions.Ready))
+						g.Expect(ready).NotTo(BeNil())
+						g.Expect(ready.Status).To(Equal(metav1.ConditionTrue), "reason=%q message=%q", ready.Reason, ready.Message)
+					}, constants.EventuallyTimeout).Should(Succeed())
+				},
+				Entry("clearing the PullRequest under the new name", false),
+				Entry("clearing the PullRequest under the legacy name", true),
+			)
+
 			It("should delete PR quickly when externally merged on SCM and CTP reconciles", Label(fakeSCMOnlyLabel), func() {
 				setPullRequestRequeueDuration(ctx, time.Hour)
 
