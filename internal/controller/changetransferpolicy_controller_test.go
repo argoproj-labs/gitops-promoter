@@ -133,14 +133,14 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					typeNamespacedNamePR := types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}
 					err := k8sClient.Get(ctx, typeNamespacedNamePR, &pr)
 					g.Expect(err).To(Succeed())
 					g.Expect(pr.Spec.Title).To(Equal(fmt.Sprintf("Promote (%s) to `%s`", shortSha, testBranchDevelopment)))
 					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
-					g.Expect(pr.Name).To(Equal(utils.KubeSafeUniqueName(prName)))
+					g.Expect(pr.Name).To(Equal(prName))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Adding another pending commit")
@@ -148,13 +148,13 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}, &pr)
 					g.Expect(err).To(Succeed())
 					g.Expect(pr.Spec.Title).To(Equal(fmt.Sprintf("Promote (%s) to `%s`", shortSha, testBranchDevelopment)))
 					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
-					g.Expect(pr.Name).To(Equal(utils.KubeSafeUniqueName(prName)))
+					g.Expect(pr.Name).To(Equal(prName))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				Eventually(func(g Gomega) {
@@ -175,7 +175,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					typeNamespacedNamePR := types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}
 					err := k8sClient.Get(ctx, typeNamespacedNamePR, &pr)
@@ -194,7 +194,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				restoreTo = strings.TrimSpace(restoreTo)
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 				Eventually(func(g Gomega) {
@@ -321,7 +321,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				restoreTo = strings.TrimSpace(restoreTo)
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 				Eventually(func(g Gomega) {
@@ -427,7 +427,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				restoreTo = strings.TrimSpace(restoreTo)
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 				Eventually(func(g Gomega) {
@@ -525,7 +525,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				restoreTo = strings.TrimSpace(restoreTo)
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 				Eventually(func(g Gomega) {
@@ -632,7 +632,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				initialActive = strings.TrimSpace(initialActive)
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 				Eventually(func(g Gomega) {
@@ -837,7 +837,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					typeNamespacedNamePR := types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}
 					err := k8sClient.Get(ctx, typeNamespacedNamePR, &pr)
@@ -872,7 +872,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Expect(k8sClient.Create(ctx, changeTransferPolicy)).To(Succeed())
 
 				prName := scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)
-				prNamespacedName = types.NamespacedName{Name: utils.KubeSafeUniqueName(prName), Namespace: "default"}
+				prNamespacedName = types.NamespacedName{Name: prName, Namespace: "default"}
 			})
 
 			AfterEach(func() {
@@ -1091,14 +1091,14 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					typeNamespacedNamePR := types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}
 					err := k8sClient.Get(ctx, typeNamespacedNamePR, &pr)
 					g.Expect(err).To(Succeed())
 					g.Expect(pr.Spec.Title).To(Equal(fmt.Sprintf("Promote (%s) to `%s`", shortSha, testBranchDevelopment)))
 					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
-					g.Expect(pr.Name).To(Equal(utils.KubeSafeUniqueName(prName)))
+					g.Expect(pr.Name).To(Equal(prName))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Adding another pending commit")
@@ -1106,13 +1106,13 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}, &pr)
 					g.Expect(err).To(Succeed())
 					g.Expect(pr.Spec.Title).To(Equal(fmt.Sprintf("Promote (%s) to `%s`", shortSha, testBranchDevelopment)))
 					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
-					g.Expect(pr.Name).To(Equal(utils.KubeSafeUniqueName(prName)))
+					g.Expect(pr.Name).To(Equal(prName))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				Eventually(func(g Gomega) {
@@ -1126,7 +1126,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					typeNamespacedNamePR := types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}
 					err := k8sClient.Get(ctx, typeNamespacedNamePR, &pr)
@@ -1180,7 +1180,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				// Verify mergeSha is set and matches the current proposed hydrated SHA
 				Eventually(func(g Gomega) {
 					typeNamespacedNamePR := types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}
 					err := k8sClient.Get(ctx, typeNamespacedNamePR, &pr)
@@ -1431,7 +1431,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				var createdPR promoterv1alpha1.PullRequest
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}, &createdPR)
 					g.Expect(err).To(Succeed())
@@ -1469,7 +1469,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				var createdPR promoterv1alpha1.PullRequest
 				Eventually(func(g Gomega) {
 					typeNamespacedNamePR := types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}
 					err := k8sClient.Get(ctx, typeNamespacedNamePR, &createdPR)
@@ -1528,7 +1528,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				_, _ = makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 
@@ -1600,7 +1600,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				var createdPR promoterv1alpha1.PullRequest
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 				Eventually(func(g Gomega) {
@@ -1705,7 +1705,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				_, _ = makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 
@@ -1793,7 +1793,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				prName = scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)
 				prKey = types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(prName),
+					Name:      prName,
 					Namespace: "default",
 				}
 
@@ -2048,7 +2048,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Expect(k8sClient.Create(ctx, changeTransferPolicy)).To(Succeed())
 
 				prName = scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)
-				prKey = types.NamespacedName{Name: utils.KubeSafeUniqueName(prName), Namespace: "default"}
+				prKey = types.NamespacedName{Name: prName, Namespace: "default"}
 
 				gitPath, err = os.MkdirTemp("", "*")
 				Expect(err).NotTo(HaveOccurred())
@@ -2459,9 +2459,9 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Expect(pushGitNote(ctx, gitPath, strings.TrimSpace(hydratedSha), proposedDrySha)).To(Succeed())
 
 				prKey := types.NamespacedName{
-					Name: utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch,
+					Name: scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch,
 						changeTransferPolicy.Spec.ActiveBranch,
-					)),
+					),
 					Namespace: "default",
 				}
 
@@ -2698,7 +2698,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				_, _ = makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
 
 				prKey := types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, testBranchDevelopmentNext, testBranchDevelopment)),
+					Name:      scmTarget.prName(gitRepo, testBranchDevelopmentNext, testBranchDevelopment),
 					Namespace: "default",
 				}
 				By("waiting for the promoter to open a pull request on the fork")
@@ -3461,6 +3461,81 @@ var _ = Describe("setCommitStatusState", func() {
 	})
 })
 
+var _ = Describe("ChangeTransferPolicy pullRequestName", func() {
+	const namespace = "default"
+
+	var (
+		gitRepo    *promoterv1alpha1.GitRepository
+		ctp        *promoterv1alpha1.ChangeTransferPolicy
+		newName    string
+		legacyName string
+	)
+
+	BeforeEach(func() {
+		gitRepo = &promoterv1alpha1.GitRepository{
+			Name:      "repo",
+			Namespace: namespace,
+			Spec:      promoterv1alpha1.GitRepositorySpec{GitHub: &promoterv1alpha1.GitHubRepo{Owner: "org", Name: "app"}},
+		}
+		ctp = &promoterv1alpha1.ChangeTransferPolicy{
+			Name:      "ctp",
+			Namespace: namespace,
+			UID:       "ctp-uid",
+			Spec: promoterv1alpha1.ChangeTransferPolicySpec{
+				ProposedBranch: "environment/dev-next",
+				ActiveBranch:   "environment/dev",
+			},
+		}
+		var err error
+		newName, err = utils.PullRequestName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+		Expect(err).NotTo(HaveOccurred())
+		legacyName, err = utils.LegacyPullRequestName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(newName).NotTo(Equal(legacyName))
+	})
+
+	pullRequest := func(name string, controller *promoterv1alpha1.ChangeTransferPolicy) *promoterv1alpha1.PullRequest {
+		return &promoterv1alpha1.PullRequest{
+			Name:      name,
+			Namespace: namespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: promoterv1alpha1.GroupVersion.String(),
+				Kind:       "ChangeTransferPolicy",
+				Name:       controller.Name,
+				UID:        controller.UID,
+				Controller: new(true),
+			}},
+		}
+	}
+
+	resolve := func(objs ...ctrlclient.Object) string {
+		GinkgoHelper()
+		scheme := runtime.NewScheme()
+		Expect(promoterv1alpha1.AddToScheme(scheme)).To(Succeed())
+		r := &ChangeTransferPolicyReconciler{Client: ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()}
+		got, err := r.pullRequestName(context.Background(), ctp, gitRepo)
+		Expect(err).NotTo(HaveOccurred())
+		return got
+	}
+
+	It("uses the new name when no PullRequest exists", func() {
+		Expect(resolve()).To(Equal(newName))
+	})
+
+	It("keeps using a PullRequest this policy controls under its legacy name", func() {
+		Expect(resolve(pullRequest(legacyName, ctp))).To(Equal(legacyName))
+	})
+
+	It("does not adopt a legacy-named PullRequest that another policy controls", func() {
+		other := &promoterv1alpha1.ChangeTransferPolicy{Name: "other", Namespace: namespace, UID: "other-uid"}
+		Expect(resolve(pullRequest(legacyName, other))).To(Equal(newName))
+	})
+
+	It("prefers the new name once a PullRequest exists under it", func() {
+		Expect(resolve(pullRequest(newName, ctp), pullRequest(legacyName, ctp))).To(Equal(newName))
+	})
+})
+
 var _ = Describe("tooManyPRsError", func() {
 	Context("When formatting tooManyPRsError", func() {
 		It("returns an error listing all PR names if 3 or fewer", func() {
@@ -3646,7 +3721,7 @@ var _ = Describe("emitPromotionLifecycleEvents", func() {
 				Expect(pushGitNote(ctx, gitPath, hydratedSha, drySha)).To(Succeed())
 				sendWebhookForPush(ctx, beforeSha, proposedBranch)
 
-				prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch))
+				prName := scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)
 
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, ctpNamespacedName, &changeTransferPolicy)).To(Succeed())
@@ -3679,7 +3754,7 @@ var _ = Describe("emitPromotionLifecycleEvents", func() {
 				Expect(err).NotTo(HaveOccurred())
 				sendWebhookForPush(ctx, strings.TrimSpace(beforeSha), proposedBranch)
 
-				prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch))
+				prName := scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)
 
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, ctpNamespacedName, &changeTransferPolicy)).To(Succeed())
@@ -4806,7 +4881,7 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 		ctp.Status.Proposed.Dry.Sha = strings.Repeat("d", 40)
 		ctp.Status.Proposed.Hydrated.Sha = strings.Repeat("b", 40)
 
-		prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch))
+		prName := scmTarget.prName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 		prKey = types.NamespacedName{Name: prName, Namespace: "default"}
 		pr = &promoterv1alpha1.PullRequest{
 			Name:       prName,

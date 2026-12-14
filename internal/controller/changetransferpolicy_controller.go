@@ -1184,6 +1184,48 @@ func mergeCommitSecondParent(ctx context.Context, gitOperations *git.Environment
 	return parents[1]
 }
 
+// pullRequestName returns the name of ctp's PullRequest: utils.PullRequestName, unless a PullRequest that ctp
+// controls still exists under its legacy name. That PullRequest keeps its name until it is gone, so an open
+// promotion is not given a second PullRequest object. The PR controller would adopt the same SCM pull request
+// into the new object, and the ChangeTransferPolicy would then find two PullRequests.
+//
+// TODO(1.0): remove the legacy name fallback and use utils.PullRequestName directly.
+func (r *ChangeTransferPolicyReconciler) pullRequestName(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitRepo *promoterv1alpha1.GitRepository) (string, error) {
+	name, err := utils.PullRequestName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get PullRequest name: %w", err)
+	}
+	legacyName, err := utils.LegacyPullRequestName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get legacy PullRequest name: %w", err)
+	}
+	if legacyName == name {
+		return name, nil
+	}
+
+	existing := &promoterv1alpha1.PullRequest{}
+	err = r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: name}, existing)
+	if err == nil {
+		return name, nil
+	}
+	if !k8s_errors.IsNotFound(err) {
+		return "", fmt.Errorf("failed to get PullRequest %q: %w", name, err)
+	}
+
+	err = r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: legacyName}, existing)
+	if k8s_errors.IsNotFound(err) {
+		return name, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to get PullRequest %q: %w", legacyName, err)
+	}
+	// Another ChangeTransferPolicy's PullRequest can hold the legacy name, since legacy names could collide.
+	if !metav1.IsControlledBy(existing, ctp) {
+		return name, nil
+	}
+	return legacyName, nil
+}
+
 // ctpPullRequestListOptions returns list options for PullRequests owned by this ChangeTransferPolicy.
 func ctpPullRequestListOptions(ctp *promoterv1alpha1.ChangeTransferPolicy) *client.ListOptions {
 	return &client.ListOptions{
@@ -1425,29 +1467,10 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		return nil, fmt.Errorf("failed to get GitRepository %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
 
-	var prName string
-	switch {
-	case gitRepo.Spec.GitHub != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.GitLab != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.GitLab.Namespace, gitRepo.Spec.GitLab.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Forgejo != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Forgejo.Owner, gitRepo.Spec.Forgejo.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Gitea != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Gitea.Owner, gitRepo.Spec.Gitea.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Fake != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.BitbucketCloud != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.BitbucketCloud.Owner, gitRepo.Spec.BitbucketCloud.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.BitbucketDataCenter != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.BitbucketDataCenter.Project, gitRepo.Spec.BitbucketDataCenter.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.AzureDevOps != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.AzureDevOps.Project, gitRepo.Spec.AzureDevOps.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	default:
-		return nil, errors.New("unsupported git repository type")
+	prName, err := r.pullRequestName(ctx, ctp, gitRepo)
+	if err != nil {
+		return nil, err
 	}
-
-	prName = utils.KubeSafeUniqueName(prName)
 
 	ps, err := r.getPromotionStrategy(ctx, ctp)
 	if err != nil {

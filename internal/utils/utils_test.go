@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -865,6 +866,90 @@ var _ = Describe("GetChangeTransferPolicyHistoryName", func() {
 		Expect(len(name)).To(BeNumerically("<=", 253))
 		Expect(name).To(HaveSuffix("-history"))
 		Expect(name).To(ContainSubstring(ctpName[len(ctpName)-8:]))
+	})
+})
+
+var _ = Describe("PullRequestName", func() {
+	//nolint:unparam // false positive: DescribeTable entries pass other object names
+	gitHubRepo := func(objectName, owner, repo string) *promoterv1alpha1.GitRepository {
+		return &promoterv1alpha1.GitRepository{
+			Name: objectName,
+			Spec: promoterv1alpha1.GitRepositorySpec{GitHub: &promoterv1alpha1.GitHubRepo{Owner: owner, Name: repo}},
+		}
+	}
+	name := func(gitRepo *promoterv1alpha1.GitRepository, proposed, active string) string {
+		GinkgoHelper()
+		got, err := utils.PullRequestName(gitRepo, proposed, active)
+		Expect(err).NotTo(HaveOccurred())
+		return got
+	}
+	legacyName := func(gitRepo *promoterv1alpha1.GitRepository, proposed, active string) string {
+		GinkgoHelper()
+		got, err := utils.LegacyPullRequestName(gitRepo, proposed, active)
+		Expect(err).NotTo(HaveOccurred())
+		return got
+	}
+	stem := func(n string) string {
+		return n[:strings.LastIndex(n, "-")]
+	}
+
+	type promotion struct {
+		gitRepo          *promoterv1alpha1.GitRepository
+		proposed, active string
+	}
+
+	DescribeTable("gives promotions that legacy names conflated different names",
+		func(a, b promotion) {
+			Expect(legacyName(a.gitRepo, a.proposed, a.active)).To(Equal(legacyName(b.gitRepo, b.proposed, b.active)),
+				"the pair should collide under legacy names")
+			Expect(name(a.gitRepo, a.proposed, a.active)).NotTo(Equal(name(b.gitRepo, b.proposed, b.active)))
+		},
+		Entry("branches that differ only by '/' and '-'",
+			promotion{gitHubRepo("repo", "org", "app"), "env/dev-next", "env/dev"},
+			promotion{gitHubRepo("repo", "org", "app"), "env-dev-next", "env-dev"}),
+		Entry("branches that differ only by case",
+			promotion{gitHubRepo("repo", "org", "app"), "env/dev-next", "env/dev"},
+			promotion{gitHubRepo("repo", "org", "app"), "Env/Dev-next", "Env/Dev"}),
+		Entry("the same owner and repository on different SCMs",
+			promotion{gitHubRepo("github-app", "org", "app"), "env/dev-next", "env/dev"},
+			promotion{&promoterv1alpha1.GitRepository{
+				Name: "gitlab-app",
+				Spec: promoterv1alpha1.GitRepositorySpec{GitLab: &promoterv1alpha1.GitLabRepo{Namespace: "org", Name: "app"}},
+			}, "env/dev-next", "env/dev"}),
+		Entry("owner and repository names whose boundary shifts",
+			promotion{gitHubRepo("ab-c", "a-b", "c"), "env/dev-next", "env/dev"},
+			promotion{gitHubRepo("a-bc", "a", "b-c"), "env/dev-next", "env/dev"}),
+		Entry("branch boundary shifts between the proposed and active branch",
+			promotion{gitHubRepo("repo", "org", "app"), "a-next", "b-c"},
+			promotion{gitHubRepo("repo", "org", "app"), "a-next-b", "c"}),
+	)
+
+	It("keeps the legacy readable stem and changes only the hash", func() {
+		repo := gitHubRepo("repo", "argoproj", "gitops-promoter")
+		got := name(repo, "environment/dev-next", "environment/dev")
+		legacy := legacyName(repo, "environment/dev-next", "environment/dev")
+		Expect(stem(got)).To(Equal("argoproj-gitops-promoter-environment-dev-next-environment-dev"))
+		Expect(stem(got)).To(Equal(stem(legacy)))
+		Expect(got).NotTo(Equal(legacy))
+	})
+
+	It("matches the name PullRequests were given before this change", func() {
+		repo := gitHubRepo("repo", "argoproj", "gitops-promoter")
+		Expect(legacyName(repo, "environment/dev-next", "environment/dev")).To(Equal(
+			utils.KubeSafeUniqueName(utils.GetPullRequestName("argoproj", "gitops-promoter", "environment/dev-next", "environment/dev"))))
+	})
+
+	It("returns a DNS-1123 subdomain that keeps its hash for long inputs", func() {
+		long := strings.Repeat("environment/", 30) + "dev"
+		got := name(gitHubRepo("repo", "argoproj", "gitops-promoter"), long+"-next", long)
+		Expect(validation.IsDNS1123Subdomain(got)).To(BeEmpty())
+		Expect(got).To(MatchRegexp(`-[0-9a-f]+$`))
+		Expect(got).NotTo(Equal(name(gitHubRepo("repo", "argoproj", "gitops-promoter"), long+"-next", long+"x")))
+	})
+
+	It("rejects a GitRepository with no SCM set", func() {
+		_, err := utils.PullRequestName(&promoterv1alpha1.GitRepository{Name: "repo"}, "a-next", "a")
+		Expect(err).To(MatchError(ContainSubstring("unsupported git repository type")))
 	})
 })
 

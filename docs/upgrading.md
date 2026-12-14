@@ -26,6 +26,23 @@ Who is affected:
 
 Keys made only of letters, digits and single hyphens behave as before.
 
+## 0.52 — PullRequest object names use a new hash
+
+PullRequest object names keep the same readable prefix (`<owner>-<repo>-<proposed>-<active>`, sanitized), but
+the hash suffix now covers the GitRepository object name and the exact proposed and active branches. Before,
+it covered only the sanitized prefix, so different promotions could get the same PullRequest name: branches
+that differ only in punctuation or case (`env/dev` and `env-dev`), owner and repository names whose `-`
+boundary shifts, or the same owner and repository on two SCMs.
+
+No action is needed on upgrade. A ChangeTransferPolicy keeps using a PullRequest it already controls under
+the old name until that PullRequest is merged or closed and removed; its next PullRequest gets a new name.
+
+> [!WARNING]
+> Do not roll back to an earlier release while a PullRequest with a new-style name is open. The earlier
+> release looks only for the old name, creates a second PullRequest object, and the PullRequest controller
+> adopts the same SCM pull request into it. The ChangeTransferPolicy then reports more than one PullRequest
+> and stops promoting. Deleting either PullRequest object closes the SCM pull request.
+
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from
