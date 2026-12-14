@@ -4035,6 +4035,53 @@ func argocdApplications(namespace, appLabel, repoOwner, repoName string) (argocd
 	return apps[0], apps[1], apps[2]
 }
 
+var _ = Describe("PromotionStrategy commit status key validation", func() {
+	// Keys must be valid label values as a whole, because ChangeTransferPolicies select
+	// CommitStatuses by the promoter.argoproj.io/commit-status label using the key as is.
+	promotionStrategyWithKey := func(key string) *promoterv1alpha1.PromotionStrategy {
+		return &promoterv1alpha1.PromotionStrategy{
+			Name:      "key-validation",
+			Namespace: "default",
+			Spec: promoterv1alpha1.PromotionStrategySpec{
+				RepositoryReference: promoterv1alpha1.ObjectReference{Name: "key-validation"},
+				OrderCommitStatusRef: promoterv1alpha1.OrderCommitStatusRef{
+					Group: promoterv1alpha1.SchemeGroupVersion.Group,
+					Kind:  "DependentsSuccessfulCommitStatus",
+					Name:  "key-validation",
+				},
+				ActiveCommitStatuses: []promoterv1alpha1.CommitStatusSelector{{Key: key}},
+				Environments:         []promoterv1alpha1.Environment{{Branch: testBranchDevelopment}},
+			},
+		}
+	}
+
+	DescribeTable("accepts keys that are valid label values",
+		func(key string) {
+			Expect(k8sClient.Create(ctx, promotionStrategyWithKey(key), client.DryRunAll)).To(Succeed())
+		},
+		Entry("hyphenated", "argocd-health"),
+		Entry("with a dot", "soak.time"),
+		Entry("with an underscore", "my_check"),
+		Entry("with consecutive hyphens", "a--b"),
+		Entry("mixed case", "Deploy.Freeze"),
+		Entry("single character", "x"),
+	)
+
+	DescribeTable("rejects keys that are not valid label values",
+		func(key string) {
+			err := k8sClient.Create(ctx, promotionStrategyWithKey(key), client.DryRunAll)
+			Expect(errors.IsInvalid(err)).To(BeTrue(), "expected an Invalid error, got %v", err)
+			Expect(err).To(MatchError(ContainSubstring("spec.activeCommitStatuses[0].key")))
+		},
+		Entry("trailing underscore", "env_"),
+		Entry("trailing hyphen", "env-"),
+		Entry("leading hyphen", "-env"),
+		Entry("leading dot", ".env"),
+		Entry("space", "my key"),
+		Entry("slash", "team/check"),
+	)
+})
+
 var _ = Describe("PromotionStrategy orderCommitStatusRef resolution", func() {
 	var (
 		ctx                              context.Context

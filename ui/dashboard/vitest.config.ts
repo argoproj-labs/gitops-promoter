@@ -14,6 +14,9 @@ export default mergeConfig(
   defineConfig({
     test: {
       environment: 'jsdom',
+      // Node 25+ ships a global localStorage that shadows jsdom's and is unusable without
+      // --localstorage-file; disable it so jsdom's Web Storage is used.
+      execArgv: ['--no-experimental-webstorage'],
       // JUnit output is uploaded to Codecov Test Analytics by CI (gitignored). Setting reporters
       // turns off Vitest's implicit github-actions reporter, so add it back for failure annotations.
       reporters: [

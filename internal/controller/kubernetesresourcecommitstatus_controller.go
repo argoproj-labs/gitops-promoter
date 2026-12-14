@@ -59,7 +59,6 @@ type KubernetesResourceCommitStatusReconciler struct {
 	Recorder    events.EventRecorder
 	Scheme      *runtime.Scheme
 	SettingsMgr *settings.Manager
-	EnqueueCTP  CTPEnqueueFunc
 	// TemplateValidator checks spec.template against the created kind's published schema before anything is
 	// rendered. The admission webhook shares it. When nil, SetupWithManager builds one from the manager's config.
 	TemplateValidator *resourcetemplate.Validator
@@ -78,8 +77,8 @@ type KubernetesResourceCommitStatusReconciler struct {
 
 // Reconcile fetches the KubernetesResourceCommitStatus and its PromotionStrategy, parses the template, processes each
 // applicable environment (create or apply the real resource, evaluate the phase expression, upsert the
-// CommitStatus), prunes resources beyond the history limit, cleans up orphaned CommitStatuses, and enqueues
-// ChangeTransferPolicies when an environment transitions to success.
+// CommitStatus), prunes resources beyond the history limit, and cleans up orphaned CommitStatuses. ChangeTransferPolicies
+// watch CommitStatuses themselves, so writing the CommitStatus is all the gate does to reach them.
 func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling KubernetesResourceCommitStatus")
@@ -120,7 +119,7 @@ func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context
 		return ctrl.Result{}, err
 	}
 
-	commitStatuses, transitioned, err := r.processEnvironments(ctx, &krcs, &ps, template, sourceGVK)
+	commitStatuses, err := r.processEnvironments(ctx, &krcs, &ps, template, sourceGVK)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -134,8 +133,6 @@ func (r *KubernetesResourceCommitStatusReconciler) Reconcile(ctx context.Context
 	}
 
 	utils.InheritNotReadyConditionFromObjects(&krcs, promoterConditions.CommitStatusesNotReady, commitStatuses...)
-
-	utils.EnqueueChangeTransferPolicies(ctx, r.EnqueueCTP, &ps, transitioned, "resource phase transition")
 
 	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.KubernetesResourceCommitStatusConfiguration](ctx, r.SettingsMgr)
 	if err != nil {
@@ -180,7 +177,7 @@ func (r *KubernetesResourceCommitStatusReconciler) processEnvironments(
 	ps *promoterv1alpha1.PromotionStrategy,
 	template map[string]any,
 	sourceGVK schema.GroupVersionKind,
-) ([]*promoterv1alpha1.CommitStatus, []string, error) {
+) ([]*promoterv1alpha1.CommitStatus, error) {
 	snapshot := krcs.DeepCopy()
 	previous := make(map[string]promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus, len(krcs.Status.Environments))
 	for _, e := range krcs.Status.Environments {
@@ -194,7 +191,6 @@ func (r *KubernetesResourceCommitStatusReconciler) processEnvironments(
 	applicable := utils.GetApplicableEnvironments(ps, krcs.Spec.Key, krcs.Spec.ReportOn)
 	newStatus := make([]promoterv1alpha1.KubernetesResourceCommitStatusEnvironmentStatus, 0, len(applicable))
 	commitStatuses := make([]*promoterv1alpha1.CommitStatus, 0, len(applicable))
-	var transitioned []string
 
 	for i, env := range applicable {
 		envStatus := statusByBranch[env.Branch]
@@ -227,18 +223,15 @@ func (r *KubernetesResourceCommitStatusReconciler) processEnvironments(
 				}
 			}
 			krcs.Status.Environments = newStatus
-			return nil, nil, fmt.Errorf("environment %s: %w", env.Branch, err)
+			return nil, fmt.Errorf("environment %s: %w", env.Branch, err)
 		}
 		newStatus = append(newStatus, entry)
 		commitStatuses = append(commitStatuses, cs)
 
 		emitCommitStatusPhaseChangedEvent(r.Recorder, krcs, krcs.Spec.Key, env.Branch, string(prev.Phase), string(entry.Phase))
-		if prev.Phase != promoterv1alpha1.CommitPhaseSuccess && entry.Phase == promoterv1alpha1.CommitPhaseSuccess {
-			transitioned = append(transitioned, env.Branch)
-		}
 	}
 	krcs.Status.Environments = newStatus
-	return commitStatuses, transitioned, nil
+	return commitStatuses, nil
 }
 
 func reportedSha(envStatus *promoterv1alpha1.EnvironmentStatus, reportOn string) string {
