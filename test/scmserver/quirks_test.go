@@ -189,9 +189,10 @@ var _ = Describe("provider quirks", func() {
 			preview := f.serverPR(ctx, prObj.Status.ID).PreviewMergeSHA
 			Expect(preview).NotTo(BeEmpty())
 
-			result, err := f.prs.Merge(ctx, prObj)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.CommitSHA).To(BeEmpty(), "Azure DevOps does not report the merge commit when completion is requested")
+			status, body := f.azure(ctx, http.MethodPatch, "/pullRequests/"+prObj.Status.ID,
+				`{"status":"completed","lastMergeSourceCommit":{"commitId":"`+f.headSHA+`"}}`)
+			Expect(status).To(Equal(http.StatusOK), body)
+			Expect(gjson.Get(body, "status").String()).To(Equal("active"))
 
 			By("reporting the pull request as open, and as the open pull request, while completion is queued")
 			Consistently(func(g Gomega) {
@@ -213,6 +214,22 @@ var _ = Describe("provider quirks", func() {
 				g.Expect(got.MergedTargetSHA).To(Equal(f.branchSHA(ctx, targetBranch)))
 			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
 			Expect(f.branchSHA(ctx, targetBranch)).NotTo(Equal(preview))
+		})
+
+		It("waits in Merge for a queued completion to land and reports the merge commit", func(ctx SpecContext) {
+			withBehavior(scmserver.AzureDevOps, func(b *scmserver.Behavior) { b.CompletionDelay = scmserver.D(1500 * time.Millisecond) })
+			f := newFixture(ctx, scmserver.AzureDevOps)
+			prObj := f.createPR(ctx, "await-complete")
+			Eventually(func(g Gomega) {
+				g.Expect(f.serverPR(ctx, prObj.Status.ID).MergeabilityKnown).To(BeTrue())
+			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
+			preview := f.serverPR(ctx, prObj.Status.ID).PreviewMergeSHA
+
+			result, err := f.prs.Merge(ctx, prObj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("merged"))
+			Expect(result.CommitSHA).To(Equal(f.branchSHA(ctx, targetBranch)))
+			Expect(result.CommitSHA).NotTo(Equal(preview))
 		})
 
 		It("refuses to complete a conflicting pull request", func(ctx SpecContext) {
@@ -257,7 +274,7 @@ var _ = Describe("provider quirks", func() {
 			}))
 			_, err = f.prs.Merge(ctx, prObj)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(f.serverPR(ctx, prObj.Status.ID).CompletionQueued).To(BeTrue())
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("merged"))
 		})
 
 		It("adds an iteration for every source branch update, and a status for an older iteration no longer meets the policy", func(ctx SpecContext) {
@@ -287,10 +304,10 @@ var _ = Describe("provider quirks", func() {
 			Expect(err).NotTo(HaveOccurred())
 			_, err = f.prs.Merge(ctx, prObj)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(f.serverPR(ctx, prObj.Status.ID).CompletionQueued).To(BeTrue())
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("merged"))
 		})
 
-		It("can accept a completion that fails later, when asked to model it that way", func(ctx SpecContext) {
+		It("fails Merge when an accepted completion fails later, when asked to model it that way", func(ctx SpecContext) {
 			withBehavior(scmserver.AzureDevOps, func(b *scmserver.Behavior) {
 				b.CompletionDelay = scmserver.D(0)
 				b.MergeabilityDelay = scmserver.D(0)
@@ -304,12 +321,13 @@ var _ = Describe("provider quirks", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			_, err = f.prs.Merge(ctx, prObj)
-			Expect(err).NotTo(HaveOccurred(), "the completion request is accepted; the conflict surfaces asynchronously")
-			Eventually(func(g Gomega) {
-				info := f.serverPR(ctx, prObj.Status.ID)
-				g.Expect(info.CompletionQueued).To(BeFalse())
-				g.Expect(info.CompletionFailure).To(ContainSubstring("merge conflicts"))
-			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollInterval).Should(Succeed())
+			Expect(err).To(MatchError(And(
+				ContainSubstring("could not be completed"),
+				ContainSubstring("merge conflicts"),
+			)), "the completion request is accepted; the conflict surfaces asynchronously")
+			info := f.serverPR(ctx, prObj.Status.ID)
+			Expect(info.CompletionQueued).To(BeFalse())
+			Expect(info.CompletionFailure).To(ContainSubstring("merge conflicts"))
 			got, err := f.prs.Get(ctx, prObj)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got.State).To(Equal(v1alpha1.PullRequestOpen))

@@ -2,6 +2,30 @@
 
 This page documents breaking changes and migration steps between releases.
 
+## 0.52 — Commit status keys must be valid label values and are matched exactly
+
+`activeCommitStatuses[].key` and `proposedCommitStatuses[].key` in a `PromotionStrategy` must now be a valid
+Kubernetes label value: 1 to 63 characters, starting and ending with a letter or digit, with only letters,
+digits, `-`, `_` and `.` in between. The pattern was meant to enforce this before, but it was not anchored, so
+any key containing a letter or digit was accepted (for example `env_`, `-env` or `my key`).
+
+A ChangeTransferPolicy now selects CommitStatuses whose `promoter.argoproj.io/commit-status` label equals the
+key exactly. It used to sanitize the key first, replacing each run of characters other than letters and digits
+with `-`.
+
+Who is affected:
+
+- **Keys that are not valid label values.** New PromotionStrategies with such keys, and edits that set one, are
+  rejected. Kubernetes 1.30+ lets existing objects keep an unchanged invalid key on update (validation
+  ratcheting), but those keys still have to be renamed for the promotion to work. Rename the key in the
+  PromotionStrategy and in the label your CommitStatus controller sets.
+- **Keys that contain `_`, `.` or consecutive `-`, served by a controller that labeled its CommitStatuses with
+  the sanitized form** (for example key `my_check` with label `my-check`). Set the label to the key itself.
+  Built-in gates already set the label to their `spec.key`, so they need no change. A built-in gate with
+  consecutive hyphens in its key (for example `a--b`) did not match before and now does.
+
+Keys made only of letters, digits and single hyphens behave as before.
+
 ## 0.51 — KubernetesResourceCommitStatus configuration section
 
 `ControllerConfiguration.spec.kubernetesResourceCommitStatus` is a new required section (like every other controller

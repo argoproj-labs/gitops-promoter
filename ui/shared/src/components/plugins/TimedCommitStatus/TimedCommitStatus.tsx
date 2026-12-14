@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { components } from '../../../types/generated/view.gen';
 import { formatDuration, parseGoDuration } from '../../../utils/util';
-import type { CommitStatusContext } from '../types';
-import type { RowPlugin } from '../types';
+import type { CommitStatusContext, CommitStatusPlugin } from '../types';
 import './TimedCommitStatus.scss';
 
 function remainingFromCommitTime(
@@ -36,10 +35,8 @@ function findEnvironment(
   return timedManager.status?.environments?.find((env) => env.branch === check.branch);
 }
 
-function useTimedCommitStatusProgress(
-  check: CommitStatusContext['check'],
-  environment: ReturnType<typeof findEnvironment>,
-) {
+function useTimedCommitStatusProgress({ check, manager }: CommitStatusContext) {
+  const environment = findEnvironment(check, manager);
   const initialRemaining = environment ? (remainingFromCommitTime(environment) ?? 0) : 0;
   const [remaining, setRemaining] = useState<number>(initialRemaining);
 
@@ -58,41 +55,65 @@ function useTimedCommitStatusProgress(
   }, [environment, check.status]);
 
   const requiredDurationMs = environment ? parseGoDuration(environment.requiredDuration) : 0;
-  const clampedRemaining = Math.max(remaining, 0);
-  const elapsedMs = (requiredDurationMs ?? 0) - clampedRemaining;
-  const ratio =
-    requiredDurationMs !== null && requiredDurationMs > 0
-      ? Math.min(Math.max(elapsedMs / requiredDurationMs, 0), 1)
-      : 0;
+  if (!environment || check.status !== 'pending' || requiredDurationMs === null) {
+    return null;
+  }
 
-  return { clampedRemaining, ratio, durationParsed: requiredDurationMs !== null };
+  const clampedRemaining = Math.max(remaining, 0);
+  const elapsedMs = requiredDurationMs - clampedRemaining;
+  const ratio =
+    requiredDurationMs > 0 ? Math.min(Math.max(elapsedMs / requiredDurationMs, 0), 1) : 0;
+
+  return { clampedRemaining, ratio };
 }
 
-const TimedCommitStatusHeader: React.FC<CommitStatusContext> = ({ check, manager }) => {
-  const environment = findEnvironment(check, manager);
-  const { clampedRemaining, ratio, durationParsed } = useTimedCommitStatusProgress(
-    check,
-    environment,
-  );
+const TimedCommitStatusDrawerHeader: React.FC<CommitStatusContext> = (context) => {
+  const { check } = context;
+  const progress = useTimedCommitStatusProgress(context);
 
-  if (!environment || check.status !== 'pending' || !durationParsed) {
+  if (!progress) {
     return renderFallback(check.name, check.url);
   }
 
+  const remaining = formatDuration(progress.clampedRemaining);
   return (
     <div className="timed-commit-status">
       <span className="timed-commit-status-label">
-        {renderFallback(check.name, check.url)} ({formatDuration(clampedRemaining)} remaining)
+        {renderFallback(check.name, check.url)} ({remaining} remaining)
       </span>
       <div className="timed-commit-status-track">
-        <div className="timed-commit-status-fill" style={{ width: `${ratio * 100}%` }} />
+        <div className="timed-commit-status-fill" style={{ width: `${progress.ratio * 100}%` }} />
       </div>
     </div>
   );
 };
 
-const TimedCommitStatus: RowPlugin = {
-  rowHeader: TimedCommitStatusHeader,
+const TimedCommitStatusCellHeader: React.FC<CommitStatusContext> = (context) => {
+  const { check } = context;
+  const progress = useTimedCommitStatusProgress(context);
+
+  if (!progress) {
+    return <>{check.name}</>;
+  }
+
+  return (
+    <span className="timed-commit-status-cell">
+      <span className="timed-commit-status-cell-label">
+        {check.name}{' '}
+        <span className="timed-commit-status-cell-remaining">
+          {formatDuration(progress.clampedRemaining)} left
+        </span>
+      </span>
+      <span className="timed-commit-status-track timed-commit-status-track--compact">
+        <span className="timed-commit-status-fill" style={{ width: `${progress.ratio * 100}%` }} />
+      </span>
+    </span>
+  );
+};
+
+const TimedCommitStatus: CommitStatusPlugin = {
+  cell: { header: TimedCommitStatusCellHeader },
+  drawer: { header: TimedCommitStatusDrawerHeader },
 };
 
 export default TimedCommitStatus;
