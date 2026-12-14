@@ -489,6 +489,12 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Leaving the environment unheld, with no RestoreActiveCommit")
+				// The history entry comes from git, so it can appear before the ChangeTransferPolicy has
+				// recorded the new tip. Wait for that first; then check it stays unheld.
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Active.Hydrated.Sha).To(Equal(reapply))
+				}, constants.EventuallyTimeout).Should(Succeed())
 				Consistently(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
 					g.Expect(changeTransferPolicy.Status.Active.Hydrated.Sha).To(Equal(reapply))
