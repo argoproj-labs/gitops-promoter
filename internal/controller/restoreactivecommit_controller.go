@@ -52,7 +52,7 @@ import (
 //
 // A RestoreActiveCommit is a one-shot git operation. It writes the restore commit and its
 // promotion-history note, records the result in status, and deletes itself on the next pass. The hold
-// the restore puts on the environment lives in git and is lifted by pushing Promoter-restore-unblocked-at onto that note.
+// the restore puts on the environment lives in git and is lifted with a ReleaseRestoredCommit.
 //
 // Two finalizers sit on every RestoreActiveCommit, and each controller removes only its own. This
 // controller adds both before any git work, so the ChangeTransferPolicy sees every restore whatever
@@ -260,8 +260,8 @@ func ownedBy(rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.Cha
 }
 
 // changeTransferPolicyForEnvironment loads the PromotionStrategy named psName and the
-// ChangeTransferPolicy the strategy controller created for branch, which is how a
-// RestoreActiveCommit names its environment.
+// ChangeTransferPolicy the strategy controller created for branch. RestoreActiveCommit and
+// ReleaseRestoredCommit both name an environment this way.
 func changeTransferPolicyForEnvironment(ctx context.Context, c client.Client, namespace, psName, branch string) (*promoterv1alpha1.ChangeTransferPolicy, error) {
 	ps := &promoterv1alpha1.PromotionStrategy{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: psName}, ps); err != nil {

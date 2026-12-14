@@ -1717,8 +1717,8 @@ type RestoreResult struct {
 // Promoter-restore-unblocked-at. The marker is looked for on the active tip, or with activePath on
 // the most recent commit that changed activePath, so commits that other PromotionStrategies put on
 // a shared active branch do not hide it. That is the same restore retrying after the commit was
-// already pushed. When that note does carry the trailer, the restore was already released (the
-// unblock stamp was pushed by hand): the call returns RestoreAlreadyReleasedError and the note is left
+// already pushed. When that note does carry the trailer, the restore was already released (by a
+// ReleaseRestoredCommit or by hand): the call returns RestoreAlreadyReleasedError and the note is left
 // as it is, so the unblock stays in history. The branch has not moved, so there is no new commit to
 // gate on. The RestoreActiveCommit controller finishes without writing on that error.
 // When the active tip already has the matching tree without the restore marker, the branch is

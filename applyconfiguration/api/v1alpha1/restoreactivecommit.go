@@ -31,7 +31,7 @@ import (
 //
 // RestoreActiveCommit restores one environment's active branch to a previously hydrated commit, then
 // deletes itself. It is a one-shot git operation: the hold it puts on the environment lives in git (the
-// restore commit's promotion-history note) and is lifted by pushing Promoter-restore-unblocked-at onto that note.
+// restore commit's promotion-history note) and is lifted with a ReleaseRestoredCommit.
 // Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the
 // strategy's namespace can restore that environment, and the controller's git credentials perform the push.
 type RestoreActiveCommitApplyConfiguration struct {

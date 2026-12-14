@@ -38,7 +38,7 @@ type RestoreActiveCommitSpecApplyConfiguration struct {
 	// branch already has that content, nothing is written. The proposed branch is left as the hydrator
 	// wrote it.
 	//
-	// The restore holds the environment until it is released by pushing Promoter-restore-unblocked-at onto its note: nothing is
+	// The restore holds the environment until it is released with a ReleaseRestoredCommit: nothing is
 	// auto-merged, and the dry SHAs the restore moved off of get no pull request. The hold is read from
 	// git, not from this object, which deletes itself once the restore is written.
 	Sha *string `json:"sha,omitempty"`
