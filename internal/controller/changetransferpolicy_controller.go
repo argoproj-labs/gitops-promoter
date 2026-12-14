@@ -721,10 +721,11 @@ func (r *ChangeTransferPolicyReconciler) setCommitStatusState(ctx context.Contex
 	var tooManyMatchingShaError error
 	for _, status := range commitStatuses {
 		var csList promoterv1alpha1.CommitStatusList
-		// Find all the replicasets that match the commit status configured name and the sha of the hydrated commit
+		// Find the CommitStatuses for this key on the hydrated SHA. The key is matched as is: the CRD
+		// restricts keys to valid label values, and gate controllers stamp the raw key on the label.
 		err := r.List(ctx, &csList, &client.ListOptions{
 			LabelSelector: labels.SelectorFromSet(map[string]string{
-				promoterv1alpha1.CommitStatusLabel: utils.KubeSafeLabel(status.Key),
+				promoterv1alpha1.CommitStatusLabel: status.Key,
 			}),
 			FieldSelector: fields.SelectorFromSet(map[string]string{
 				".spec.sha": targetCommitBranchState.Hydrated.Sha,
