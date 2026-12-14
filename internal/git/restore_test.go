@@ -425,7 +425,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
 		Expect(err).NotTo(HaveOccurred())
 
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "", "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 
@@ -433,11 +433,11 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
 
-		gate, err = g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "", "")
+		gate, err = g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, Unblocked: true, UnblockedAt: time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC), BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 
-		ordinary, err := g.RestoreBlockState(GinkgoT().Context(), v1, "", "")
+		ordinary, err := g.RestoreBlockState(GinkgoT().Context(), v1, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ordinary).To(Equal(git.RestoreBlock{}))
 	})
@@ -467,7 +467,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(again.BlockedDrySha).To(Equal(dryA))
 
-			gate, err := g.RestoreBlockState(GinkgoT().Context(), again.ActiveSha, "", "")
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), again.ActiveSha, "environment/development", "", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: b, RestoreSha: again.ActiveSha, BlockedDrySha: dryA, BlockedDryShas: []string{dryA}}))
 		})
@@ -488,7 +488,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(partial.BlockedDrySha).To(Equal(dryC))
 
-			gate, err := g.RestoreBlockState(GinkgoT().Context(), partial.ActiveSha, "", "")
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), partial.ActiveSha, "environment/development", "", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: b, RestoreSha: partial.ActiveSha, BlockedDrySha: dryC, BlockedDryShas: []string{dryC}}))
 		})
@@ -513,7 +513,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 			tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
 
 			g := newOps()
-			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "")
+			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "environment/development", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(marked).To(Equal(1))
 
@@ -524,14 +524,14 @@ var _ = Describe("RestoreActiveBranch", func() {
 			Expect(note).To(HaveKeyWithValue(constants.TrailerPullRequestID, []string{"1"}))
 			Expect(note).NotTo(HaveKey(constants.TrailerRestoreUnblockedAt))
 
-			gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "", "")
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "environment/development", "", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gate).To(Equal(git.RestoreBlock{}))
 
 			// A second call (for example from another policy sharing this tip) writes nothing, but still
 			// reports the notes for this tip, so that policy can wake its own history.
 			before := mustGit(workDir, "ls-remote", "origin", git.PromoterHistoryNotesRef)
-			again, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "")
+			again, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "environment/development", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(again).To(Equal(marked))
 			Expect(mustGit(workDir, "ls-remote", "origin", git.PromoterHistoryNotesRef)).To(Equal(before), "nothing pushed again")
@@ -566,7 +566,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 			mustGit(workDir, "checkout", "-b", "environment/development")
 			writeDry(dryA, "promote a")
 			writeDry(dryB, "promote b")
-			promoted := writeDry(dryA, "promote a again\n\nPull-request-id: 7\n")
+			promoted := writeDry(dryA, "promote a again\n\nPull-request-id: 7\nPull-request-target-branch: environment/development\nSha-dry-proposed: "+dryA+"\n")
 			writeDry(dryB, "promote b again")
 			noted := writeDry(dryA, "promote a a third time")
 			writeDry(dryC, "promote c")
@@ -577,7 +577,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 			existing := map[string][]string{"Some-key": {"kept"}}
 			Expect(g.SetHistoryNote(GinkgoT().Context(), noted, existing)).To(Succeed())
 
-			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "")
+			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "environment/development", "")
 			Expect(err).NotTo(HaveOccurred())
 			// "promote b again" puts B back after A, B, A: a forward move, which is marked too.
 			Expect(marked).To(Equal(1))
@@ -589,6 +589,26 @@ var _ = Describe("RestoreActiveBranch", func() {
 			note, err = g.GetHistoryNote(GinkgoT().Context(), noted)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(note).To(Equal(existing))
+		})
+
+		It("marks a rollback whose commit message copies an earlier promotion's trailers (D3, B1′)", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			promotion := "\n\nPull-request-id: 1\nPull-request-target-branch: environment/development\nSha-dry-proposed: " + dryA + "\n"
+			writeDry(dryA, "promote a"+promotion)
+			writeDry(dryB, "promote b\n\nPull-request-id: 2\n")
+			copied := writeDry(dryA, "promote a"+promotion)
+			writeDry(dryC, "promote c\n\nPull-request-id: 3\n")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+			tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+
+			g := newOps()
+			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "environment/development", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(marked).To(Equal(1))
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+			note, err := g.GetHistoryNote(GinkgoT().Context(), copied)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(note).To(HaveKey(constants.TrailerRestoredFrom))
 		})
 
 		It("does not carry a released restore's Promoter-restore-unblocked-at to the restore that copies it", func() {
@@ -631,29 +651,56 @@ var _ = Describe("RestoreActiveBranch", func() {
 		g := newOps()
 		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), revertSha, "", "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), revertSha, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, RestoredFrom: v1, RestoreSha: revertSha, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}))
 	})
 
-	It("RestoreBlockState does not treat a Promoter promotion that moves back to older content as a rollback", func() {
-		mustGit(workDir, "checkout", "-b", "environment/development")
-		commitFile("version.txt", "v1\n", "version v1")
-		commitFile("version.txt", "v2\n", "version v2")
-		message := "Promote v1 again\n\n" + constants.TrailerPullRequestID + ": 7\n"
-		Expect(os.WriteFile(filepath.Join(workDir, "version.txt"), []byte("v1\n"), 0o644)).To(Succeed())
-		mustGit(workDir, "add", "version.txt")
-		mustGit(workDir, "commit", "-m", message)
-		promotionSha := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
-		mustGit(workDir, "push", "-u", "origin", "environment/development")
+	DescribeTable("RestoreBlockState decides from verified trailers whether older content is a promotion or a rollback (D3)",
+		func(trailers func(original string) string, rollback bool) {
+			dryA, dryB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			original := commitFile("hydrator.metadata", `{"drySha":"`+dryA+`"}`,
+				"promote a\n\nPull-request-id: 1\nPull-request-target-branch: environment/development\nSha-dry-proposed: "+dryA+"\nSha-hydrated-active: "+strings.Repeat("1", 40)+"\n")
+			commitFile("hydrator.metadata", `{"drySha":"`+dryB+`"}`,
+				"promote b\n\nPull-request-id: 2\nPull-request-target-branch: environment/development\nSha-dry-proposed: "+dryB+"\nSha-hydrated-active: "+original+"\n")
+			sha := commitFile("hydrator.metadata", `{"drySha":"`+dryA+`"}`, "promote a again\n\n"+trailers(original))
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
 
-		g := newOps()
-		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
-		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), promotionSha, "", "")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(gate).To(Equal(git.RestoreBlock{}))
-	})
+			g := newOps()
+			Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), sha, "environment/development", "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gate.IsRestore).To(Equal(rollback))
+		},
+		Entry("a new pull request promoting the rewound DRY SHA is a promotion",
+			func(string) string {
+				return "Pull-request-id: 9\nPull-request-target-branch: environment/development\nSha-dry-proposed: " + strings.Repeat("a", 40) + "\nSha-hydrated-active: " + strings.Repeat("2", 40) + "\n"
+			}, false),
+		Entry("Sha-hydrated-active without a pull request ID is enough to identify a promotion",
+			func(string) string {
+				return "Sha-dry-proposed: " + strings.Repeat("a", 40) + "\nSha-hydrated-active: " + strings.Repeat("2", 40) + "\n"
+			}, false),
+		Entry("a pull request ID alone is not a promotion",
+			func(string) string { return "Pull-request-id: 9\n" }, true),
+		Entry("a commit message copied from the original promotion (git cherry-pick) is a rollback",
+			func(string) string {
+				return "Pull-request-id: 1\nPull-request-target-branch: environment/development\nSha-dry-proposed: " + strings.Repeat("a", 40) + "\nSha-hydrated-active: " + strings.Repeat("1", 40) + "\n"
+			}, true),
+		Entry("trailers copied from another environment's promotion are a rollback",
+			func(string) string {
+				return "Pull-request-id: 9\nPull-request-target-branch: environment/production\nSha-dry-proposed: " + strings.Repeat("a", 40) + "\nSha-hydrated-active: " + strings.Repeat("2", 40) + "\n"
+			}, true),
+		Entry("trailers that describe other content are a rollback",
+			func(string) string {
+				return "Pull-request-id: 9\nPull-request-target-branch: environment/development\nSha-dry-proposed: " + strings.Repeat("b", 40) + "\nSha-hydrated-active: " + strings.Repeat("2", 40) + "\n"
+			}, true),
+		Entry("a pull request that carries Promoter-restored-from is a restore, however it landed",
+			func(original string) string {
+				return "Pull-request-id: 9\nPull-request-target-branch: environment/development\nSha-dry-proposed: " + strings.Repeat("a", 40) + "\nSha-hydrated-active: " + strings.Repeat("2", 40) + "\nPromoter-restored-from: " + original + "\n"
+			}, true),
+	)
 
 	It("DetectRollback compares only the activePath subtree", func() {
 		mustGit(workDir, "checkout", "-b", "environment/development")
@@ -710,7 +757,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
 
 		held := git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}
-		gate, err := g.RestoreBlockState(ctx, tip, "app", "")
+		gate, err := g.RestoreBlockState(ctx, tip, "environment/development", "app", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(held), "the restore still holds")
 
@@ -724,7 +771,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		released := held
 		released.Unblocked = true
 		released.UnblockedAt = time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC)
-		gate, err = g.RestoreBlockState(ctx, tip, "app", "")
+		gate, err = g.RestoreBlockState(ctx, tip, "environment/development", "app", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(released), "the release is not lost under the later commit")
 	})
@@ -753,7 +800,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		mustGit(workDir, "push", "origin", "environment/development")
 		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
 
-		gate, err := g.RestoreBlockState(ctx, tip, "app", "")
+		gate, err := g.RestoreBlockState(ctx, tip, "environment/development", "app", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restored.ActiveSha, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}))
 	})
@@ -785,7 +832,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
 		Expect(g.FetchNotes(ctx)).To(Succeed())
 
-		gate, err := g.RestoreBlockState(ctx, tip, "app", "")
+		gate, err := g.RestoreBlockState(ctx, tip, "environment/development", "app", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: newer, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}))
 	})
@@ -841,7 +888,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		g := newOps()
 		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "", "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate.IsRestore).To(BeTrue())
 		Expect(gate.BlockedDryShas).To(Equal([]string{bDry}))
@@ -878,7 +925,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(got[constants.TrailerRestoreUnblockedAt]).To(Equal([]string{"2024-09-01T00:00:00Z"}))
 		Expect(got[constants.TrailerRestoredFrom]).To(Equal([]string{v1}))
 
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "", "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), restored.ActiveSha, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate.IsRestore).To(BeTrue())
 		Expect(gate.Unblocked).To(BeTrue())
@@ -909,7 +956,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 
 		g := newOps()
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		gate, err := g.RestoreBlockState(GinkgoT().Context(), restoreSha, "", "")
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), restoreSha, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restoreSha, BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 
@@ -923,7 +970,7 @@ var _ = Describe("RestoreActiveBranch", func() {
 		mustGit(workDir, "push", "origin", git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		gate, err = g.RestoreBlockState(GinkgoT().Context(), restoreSha, "", "")
+		gate, err = g.RestoreBlockState(GinkgoT().Context(), restoreSha, "environment/development", "", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: restoreSha, Unblocked: true, UnblockedAt: time.Date(2024, 10, 2, 18, 0, 0, 0, time.UTC), BlockedDrySha: activeDry, BlockedDryShas: []string{activeDry}}))
 	})
@@ -986,7 +1033,7 @@ var _ = Describe("Restore state on a shared active branch", func() {
 
 	state := func(sha, activePath string) git.RestoreBlock {
 		GinkgoHelper()
-		block, err := g.RestoreBlockState(GinkgoT().Context(), sha, activePath, "")
+		block, err := g.RestoreBlockState(GinkgoT().Context(), sha, "environment/development", activePath, "")
 		Expect(err).NotTo(HaveOccurred())
 		return block
 	}

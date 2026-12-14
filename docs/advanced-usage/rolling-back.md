@@ -174,7 +174,7 @@ Rollbacks further down the active branch are recorded too. When the ChangeTransf
 put back content the environment had before, and nothing has marked it yet, it writes that commit's promotion-history
 note with `Promoter-restored-from` the same way. The environment's promotion history then shows every rollback as a
 restore, whoever wrote it. Those commits are no longer live, so they never hold the environment. A commit that already
-has a promotion-history note, or that carries Promoter's commit-message trailers, is left alone.
+has a promotion-history note, or that Promoter promoted (see below), is left alone.
 
 Limitations:
 
@@ -184,7 +184,11 @@ Limitations:
   `activePath` at the same time, is an ordinary change.
 - A pull request that Promoter merged is never treated as a rollback, even when it moves the environment to older
   content (for example after the DRY branch was reset). Those promotions went through the environment's gates.
-  The exception is such a promotion whose promotion-history note was never written and whose commit message lost
+  Promoter recognizes them from the trailers it writes on the merge commit (or its promotion-history note): they must
+  name this environment's branch and the dry SHA the commit actually deploys, and must come from a different pull
+  request than the one that first promoted that version. A commit whose message was copied from an earlier promotion
+  (for example with `git cherry-pick` or `git commit -C`) is therefore still recognized as a rollback.
+  The exception is a promotion whose promotion-history note was never written and whose commit message lost
   Promoter's trailers (for example a squash merge that rewrites the message). Nothing in git tells it apart from a
   hand-written rollback, so it is held like one. Release it with the [Lift the block](#lift-the-block) script.
 - A rollback whose content matches the version waiting on the proposed branch is treated as that promotion, not as a
