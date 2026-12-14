@@ -98,8 +98,8 @@ function restoreForEnvironment(
 
 /**
  * What holds this environment, for the UI to name: a RestoreActiveCommit that is still restoring
- * it, or else the rollback in force (status.restore) until it is released.
- * Undefined when nothing holds auto-merge.
+ * it, or else the rollback in force (status.restore) until it is released with a
+ * ReleaseRestoredCommit. Undefined when nothing holds auto-merge.
  */
 export function restoreHoldLabel(
   env: Pick<Environment, 'restoreActiveCommit' | 'restore'>,
@@ -120,7 +120,7 @@ export function restoreHoldLabel(
 export function restoreBlockTooltip(hold: string, blocked: boolean): string {
   return blocked
     ? `${hold} moved this commit off the active branch, so it will not be promoted while that rollback is in force, even after it is released. Push a newer commit, or restore this version to put it back.`
-    : `${hold} is holding this environment, so this pull request will not auto-merge. Release it (see Rolling back in the docs) to resume promotion.`;
+    : `${hold} is holding this environment, so this pull request will not auto-merge. Release it with a ReleaseRestoredCommit (see the live commit's details) to resume promotion.`;
 }
 
 /**
