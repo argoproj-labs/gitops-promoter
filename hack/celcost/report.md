@@ -10,7 +10,7 @@ Estimated static CEL costs versus kube-apiserver limits, computed from `k8s.io/a
 | Resource | Version | Total cost | % of schema limit |
 |---|---|---:|---:|
 | ArgoCDCommitStatus | v1alpha1 | 0 | 0.00% |
-| ChangeTransferPolicy | v1alpha1 | 2,589 | 0.00% |
+| ChangeTransferPolicy | v1alpha1 | 2,592 | 0.00% |
 | ChangeTransferPolicyHistory | v1alpha1 | 36,327 | 0.04% |
 | ClusterScmProvider | v1alpha1 | 5,829 | 0.01% |
 | CommitStatus | v1alpha1 | 3 | 0.00% |
@@ -18,9 +18,9 @@ Estimated static CEL costs versus kube-apiserver limits, computed from `k8s.io/a
 | DependentsSuccessfulCommitStatus | v1alpha1 | 151,500 | 0.15% |
 | GitCommitStatus | v1alpha1 | 0 | 0.00% |
 | GitRepository | v1alpha1 | 16 | 0.00% |
-| PromotionStrategy | v1alpha1 | 7,903,503 | 7.90% |
+| PromotionStrategy | v1alpha1 | 7,905,003 | 7.91% |
 | PullRequest | v1alpha1 | 394 | 0.00% |
-| RestoreActiveCommit | v1alpha1 | 165 | 0.00% |
+| RestoreActiveCommit | v1alpha1 | 89 | 0.00% |
 | ScheduledCommitStatus | v1alpha1 | 106,003 | 0.11% |
 | ScmProvider | v1alpha1 | 5,818 | 0.01% |
 | TimedCommitStatus | v1alpha1 | 0 | 0.00% |
@@ -63,7 +63,8 @@ Source: `promoter.argoproj.io_changetransferpolicies.yaml`
 | `.status.proposed.dry.repoURL` | 3 | 0.00% | `self == '' \|\| isURL(self)` |
 | `.status.proposed.hydrated.repoURL` | 3 | 0.00% | `self == '' \|\| isURL(self)` |
 | `.status.pullRequest.url` | 3 | 0.00% | `self == '' \|\| isURL(self)` |
-| **Total** | **2,589** | **0.00%** | |
+| `.status.restore` | 3 | 0.00% | `!has(self.releasedAt) \|\| has(self.restoreSha)` |
+| **Total** | **2,592** | **0.00%** | |
 
 #### ChangeTransferPolicyHistory
 
@@ -249,8 +250,9 @@ Source: `promoter.argoproj.io_promotionstrategies.yaml`
 | `.status.environments[].proposed.dry.repoURL` | 1,500 | 0.01% | `self == '' \|\| isURL(self)` |
 | `.status.environments[].proposed.hydrated.repoURL` | 1,500 | 0.01% | `self == '' \|\| isURL(self)` |
 | `.status.environments[].pullRequest.url` | 1,500 | 0.01% | `self == '' \|\| isURL(self)` |
+| `.status.environments[].restore` | 1,500 | 0.01% | `!has(self.releasedAt) \|\| has(self.restoreSha)` |
 | `.spec.orderCommitStatusRef.kind` | 3 | 0.00% | `self.endsWith('CommitStatus')` |
-| **Total** | **7,903,503** | **7.90%** | |
+| **Total** | **7,905,003** | **7.91%** | |
 
 #### PullRequest
 
@@ -285,11 +287,11 @@ Source: `promoter.argoproj.io_restoreactivecommits.yaml`
 
 | Path | Cost | % of rule limit | Expression |
 |---|---:|---:|---|
-| `.spec` | 78 | 0.00% | `self.promotionStrategyRef == oldSelf.promotionStrategyRef && self.branch == oldSelf.branch && self.sha == oldSelf.sha` |
 | `.spec.branch` | 42 | 0.00% | `!self.contains(':')` |
 | `.spec.branch` | 42 | 0.00% | `!self.contains('..')` |
 | `.spec.branch` | 3 | 0.00% | `!self.startsWith('-')` |
-| **Total** | **165** | **0.00%** | |
+| `.spec` | 2 | 0.00% | `self == oldSelf` |
+| **Total** | **89** | **0.00%** | |
 
 #### ScheduledCommitStatus
 

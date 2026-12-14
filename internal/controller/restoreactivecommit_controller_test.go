@@ -23,22 +23,25 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
 
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
-	"github.com/argoproj-labs/gitops-promoter/internal/settings"
 	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
@@ -142,17 +145,17 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			err := updateSpec(func(spec *promoterv1alpha1.RestoreActiveCommitSpec) {
 				spec.Sha = "1234567890abcdef1234567890abcdef12345678"
 			})
-			Expect(err).To(MatchError(ContainSubstring("promotionStrategyRef, branch, and sha are immutable")))
+			Expect(err).To(MatchError(ContainSubstring("spec is immutable")))
 
 			err = updateSpec(func(spec *promoterv1alpha1.RestoreActiveCommitSpec) {
 				spec.PromotionStrategyRef.Name = "another-strategy"
 			})
-			Expect(err).To(MatchError(ContainSubstring("promotionStrategyRef, branch, and sha are immutable")))
+			Expect(err).To(MatchError(ContainSubstring("spec is immutable")))
 
 			err = updateSpec(func(spec *promoterv1alpha1.RestoreActiveCommitSpec) {
 				spec.Branch = testBranchStaging
 			})
-			Expect(err).To(MatchError(ContainSubstring("promotionStrategyRef, branch, and sha are immutable")))
+			Expect(err).To(MatchError(ContainSubstring("spec is immutable")))
 
 			By("still allowing metadata changes")
 			Eventually(func(g Gomega) {
@@ -168,7 +171,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 	})
 
 	Context("When restoring an active branch", func() {
-		It("pushes a restore commit and leaves the proposed branch in place", func() {
+		It("pushes a restore commit, leaves the proposed branch in place, and deletes itself once the ChangeTransferPolicy records it (R8, R9, F2b)", func() {
 			ctx := context.Background()
 			name, scmSecret, scmProvider, gitRepo, _, ctp := changeTransferPolicyResources(ctx, "restore-active", "default")
 			strategyName := name + "-ps"
@@ -248,26 +251,24 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
 
+			By("Seeing both finalizers and the owner reference before the restore is pushed or recorded")
 			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rcName, Namespace: "default"}, rc)).To(Succeed())
-				cond := meta.FindStatusCondition(rc.Status.Conditions, string(promoterConditions.Ready))
-				g.Expect(cond).NotTo(BeNil())
-				g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-				g.Expect(rc.Status.RestoredFrom).To(Equal(v1Sha))
-				g.Expect(rc.Status.ActiveSha).NotTo(BeEmpty())
-				g.Expect(rc.Status.BlockedDrySha).To(Equal(activeDry))
-				g.Expect(rc.Finalizers).To(ContainElement(promoterv1alpha1.RestoreActiveCommitFinalizer))
-				g.Expect(rc.OwnerReferences).To(HaveLen(1))
-				g.Expect(rc.OwnerReferences[0].Name).To(Equal(ctp.Name))
-				g.Expect(rc.OwnerReferences[0].UID).To(Equal(ctp.UID))
-				g.Expect(rc.OwnerReferences[0].Controller).To(HaveValue(BeTrue()))
+				var live promoterv1alpha1.RestoreActiveCommit
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rcName, Namespace: "default"}, &live)).To(Succeed())
+				g.Expect(live.Finalizers).To(ContainElements(
+					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
+				g.Expect(live.OwnerReferences).To(HaveLen(1))
+				g.Expect(live.OwnerReferences[0].Name).To(Equal(ctp.Name))
+				g.Expect(live.OwnerReferences[0].UID).To(Equal(ctp.UID))
+				g.Expect(live.OwnerReferences[0].Controller).To(HaveValue(BeTrue()))
 			}, constants.EventuallyTimeout).Should(Succeed())
+
+			waitRestoreActiveCommitGone(ctx, types.NamespacedName{Name: rcName, Namespace: "default"})
 
 			mustRun("fetch", "origin", testBranchDevelopment, testBranchDevelopmentNext)
 			mustRun("fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 
 			activeSha := mustRun("rev-parse", "origin/"+testBranchDevelopment)
-			Expect(activeSha).To(Equal(rc.Status.ActiveSha))
 			Expect(activeSha).NotTo(Equal(v1Sha))
 			Expect(mustRun("rev-parse", activeSha+"^")).To(Equal(v2Sha))
 			Expect(mustRun("rev-parse", activeSha+"^{tree}")).To(Equal(mustRun("rev-parse", v1Sha+"^{tree}")))
@@ -284,22 +285,41 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(got[constants.TrailerPullRequestID]).To(Equal([]string{"9"}))
 			Expect(got[constants.TrailerPullRequestMergeTime]).To(Equal([]string{"2020-01-01T00:00:00Z"}))
 
-			By("Setting spec.blockEnvironment to false stamps Promoter-restore-unblocked-at and deletes the RestoreActiveCommit")
-			clearRevertBlockEnvironment(ctx, types.NamespacedName{Name: rcName, Namespace: "default"})
+			ctpKey := types.NamespacedName{Name: ctp.Name, Namespace: "default"}
+			By("Recording the held restore on the ChangeTransferPolicy")
 			Eventually(func(g Gomega) {
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: rcName, Namespace: "default"}, &promoterv1alpha1.RestoreActiveCommit{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
+				var live promoterv1alpha1.ChangeTransferPolicy
+				g.Expect(k8sClient.Get(ctx, ctpKey, &live)).To(Succeed())
+				g.Expect(live.Status.Restore).NotTo(BeNil())
+				g.Expect(live.Status.Restore.RestoreSha).To(Equal(activeSha))
+				g.Expect(live.Status.Restore.RestoredFrom).To(Equal(v1Sha))
+				g.Expect(live.Status.Restore.BlockedDryShas).To(ContainElement(activeDry))
+				g.Expect(live.Status.Restore.Held).To(BeTrue())
+				g.Expect(live.Status.Restore.ReleasedAt).To(BeNil())
 			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Releasing it by pushing Promoter-restore-unblocked-at to its promotion-history note (R4′)")
+			releaseRestore(ctx, strategyName)
 
 			mustRun("fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 			rawNote = mustRun("notes", "--ref="+git.PromoterHistoryNotesRef, "show", activeSha)
 			Expect(json.Unmarshal([]byte(rawNote), &got)).To(Succeed())
+			Expect(got[constants.TrailerRestoredFrom]).To(Equal([]string{v1Sha}))
 			Expect(got[constants.TrailerRestoreUnblockedAt]).To(HaveLen(1))
 			_, err = time.Parse(time.RFC3339, got[constants.TrailerRestoreUnblockedAt][0])
 			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func(g Gomega) {
+				var live promoterv1alpha1.ChangeTransferPolicy
+				g.Expect(k8sClient.Get(ctx, ctpKey, &live)).To(Succeed())
+				g.Expect(live.Status.Restore).NotTo(BeNil())
+				g.Expect(live.Status.Restore.Held).To(BeFalse())
+				g.Expect(live.Status.Restore.ReleasedAt).NotTo(BeNil())
+				g.Expect(live.Status.Restore.BlockedDryShas).To(ContainElement(activeDry), "a release does not unblock the rolled-back dry SHA (G2)")
+			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 
-		It("deletes itself when the active tip already carries Promoter-restore-unblocked-at", func() {
+		It("writes nothing and deletes itself when its target is already the released restore in force (R6′)", func() {
 			ctx := context.Background()
 			name, scmSecret, scmProvider, gitRepo, _, ctp := changeTransferPolicyResources(ctx, "restore-released", "default")
 			strategyName := name + "-ps"
@@ -350,7 +370,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 
 			// The tip is already this restore and already unblocked, the state a ChangeTransferPolicy
 			// adopt can observe after a RestoreActiveCommit stamped the note and deleted itself.
-			restoreSha := restoreActiveBranchViaGit(ctx, gitPath, testBranchDevelopment, v1Sha)
+			restoreSha := restoreActiveBranchViaGit(ctx, gitPath, testBranchDevelopment, v1Sha, true)
 			unblockAt := time.Date(2026, 10, 2, 18, 0, 0, 0, time.UTC)
 			unblockRestoreViaGit(ctx, gitPath, restoreSha, unblockAt)
 
@@ -387,159 +407,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(got[constants.TrailerRestoreUnblockedAt]).To(Equal([]string{unblockAt.Format(time.RFC3339)}))
 		})
 
-		It("records the restore before unblocking when blockEnvironment is false before activeSha is set", func() {
-			ctx := context.Background()
-			// The first reconcile sees blockEnvironment false with no activeSha yet, so it only
-			// records the restore. Nothing else changes spec.generation, so the unblock pass is the
-			// periodic requeue (shipped default 5m). Shorten it before the RestoreActiveCommit
-			// exists so that pass runs inside the test.
-			By("Shortening the RestoreActiveCommit requeue duration")
-			setRestoreActiveCommitRequeueDuration(ctx, 200*time.Millisecond)
-
-			_, scmSecret, scmProvider, gitRepo, _, _, ps := promotionStrategyResource(ctx, "restore-quick-unblock", "default")
-			setupInitialTestGitRepoOnServer(ctx, gitRepo)
-			autoMerge := false
-			ps.Spec.Environments = []promoterv1alpha1.Environment{{
-				Branch:    testBranchDevelopment,
-				AutoMerge: &autoMerge,
-			}}
-			ctpName := utils.ChangeTransferPolicyNameForEnvironment(ps.Name, testBranchDevelopment)
-
-			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
-			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
-			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
-			DeferCleanup(func() {
-				deleteRestoreActiveCommitsForPolicy(ctx, ctpName, ps.Namespace)
-				_ = k8sClient.Delete(ctx, ps)
-				_ = k8sClient.Delete(ctx, &promoterv1alpha1.DependentsSuccessfulCommitStatus{
-					Name: ps.Name, Namespace: ps.Namespace,
-				})
-				_ = k8sClient.Delete(ctx, gitRepo)
-				_ = k8sClient.Delete(ctx, scmProvider)
-				_ = k8sClient.Delete(ctx, scmSecret)
-			})
-
-			gitPath, err := os.MkdirTemp("", "restore-quick-unblock-*")
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
-
-			mustRun := func(args ...string) string {
-				GinkgoHelper()
-				out, err := runGitCmd(ctx, gitPath, args...)
-				Expect(err).NotTo(HaveOccurred())
-				return strings.TrimSpace(out)
-			}
-
-			mustRun("clone", testGitRepoCloneURL(gitRepo), ".")
-			mustRun("config", "user.name", "testuser")
-			mustRun("config", "user.email", "testemail@test.com")
-			mustRun("config", "commit.gpgsign", "false")
-			mustRun("checkout", testBranchDevelopment)
-
-			Expect(os.WriteFile(path.Join(gitPath, "version.txt"), []byte("v1\n"), 0o644)).To(Succeed())
-			mustRun("add", "version.txt")
-			mustRun("commit", "-m", "version v1")
-			v1Sha := mustRun("rev-parse", "HEAD")
-			mustRun("push", "origin", "HEAD:refs/heads/"+testBranchDevelopment)
-
-			activeDry := "5555555555555555555555555555555555555555"
-			Expect(os.WriteFile(path.Join(gitPath, "version.txt"), []byte("v2\n"), 0o644)).To(Succeed())
-			Expect(os.WriteFile(path.Join(gitPath, "hydrator.metadata"), []byte(`{"drySha":"`+activeDry+`"}`), 0o644)).To(Succeed())
-			mustRun("add", "version.txt", "hydrator.metadata")
-			mustRun("commit", "-m", "version v2")
-			v2Sha := mustRun("rev-parse", "HEAD")
-			mustRun("push", "origin", "HEAD:refs/heads/"+testBranchDevelopment)
-
-			// promotionStrategyResource already sets orderCommitStatusRef. Create that gate
-			// before the PromotionStrategy so the first reconcile can upsert the ChangeTransferPolicy.
-			createDependentsSuccessfulCommitStatus(ctx, ps)
-			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
-
-			By("Waiting for the PromotionStrategy to create the ChangeTransferPolicy")
-			var ctp promoterv1alpha1.ChangeTransferPolicy
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ctpName, Namespace: "default"}, &ctp)).To(Succeed())
-				g.Expect(ctp.Spec.ActiveBranch).To(Equal(testBranchDevelopment))
-				g.Expect(ctp.Spec.ProposedBranch).To(Equal(testBranchDevelopmentNext))
-				g.Expect(ctp.Spec.AutoMerge).To(HaveValue(BeFalse()))
-				g.Expect(ctp.OwnerReferences).To(HaveLen(1))
-				g.Expect(ctp.OwnerReferences[0].Name).To(Equal(ps.Name))
-				g.Expect(ctp.OwnerReferences[0].Kind).To(Equal("PromotionStrategy"))
-				g.Expect(ctp.OwnerReferences[0].UID).To(Equal(ps.UID))
-			}, constants.EventuallyTimeout).Should(Succeed())
-
-			blockEnvironment := false
-			rcName := ps.Name + "-rc"
-			rcKey := types.NamespacedName{Name: rcName, Namespace: ps.Namespace}
-			rc := &promoterv1alpha1.RestoreActiveCommit{
-				Name: rcName, Namespace: ps.Namespace,
-				Spec: promoterv1alpha1.RestoreActiveCommitSpec{
-					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: ps.Name},
-					Branch:               testBranchDevelopment,
-					Sha:                  v1Sha,
-					BlockEnvironment:     &blockEnvironment,
-				},
-			}
-			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
-
-			By("Recording activeSha while the object still exists, before the unblock pass deletes it")
-			var activeSha string
-			Eventually(func(g Gomega) {
-				var live promoterv1alpha1.RestoreActiveCommit
-				err := k8sClient.Get(ctx, rcKey, &live)
-				if errors.IsNotFound(err) {
-					g.Expect(activeSha).NotTo(BeEmpty(), "RestoreActiveCommit was deleted before status.activeSha was set")
-					return
-				}
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(live.Spec.BlocksEnvironment()).To(BeFalse())
-				g.Expect(live.Status.ActiveSha).NotTo(BeEmpty())
-				cond := meta.FindStatusCondition(live.Status.Conditions, string(promoterConditions.Ready))
-				g.Expect(cond).NotTo(BeNil())
-				g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-				g.Expect(live.Status.RestoredFrom).To(Equal(v1Sha))
-				g.Expect(live.Status.BlockedDrySha).To(Equal(activeDry))
-				activeSha = live.Status.ActiveSha
-			}, constants.EventuallyTimeout).Should(Succeed())
-
-			By("Stamping Promoter-restore-unblocked-at on that commit and deleting the RestoreActiveCommit")
-			Eventually(func(g Gomega) {
-				err := k8sClient.Get(ctx, rcKey, &promoterv1alpha1.RestoreActiveCommit{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
-			}, constants.EventuallyTimeout).Should(Succeed())
-
-			mustRun("fetch", "origin", testBranchDevelopment)
-			mustRun("fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
-
-			Expect(mustRun("rev-parse", "origin/"+testBranchDevelopment)).To(Equal(activeSha))
-			Expect(mustRun("rev-parse", activeSha+"^")).To(Equal(v2Sha))
-			Expect(mustRun("rev-parse", activeSha+"^{tree}")).To(Equal(mustRun("rev-parse", v1Sha+"^{tree}")))
-
-			rawNote := mustRun("notes", "--ref="+git.PromoterHistoryNotesRef, "show", activeSha)
-			var got map[string][]string
-			Expect(json.Unmarshal([]byte(rawNote), &got)).To(Succeed())
-			Expect(got[constants.TrailerRestoredFrom]).To(Equal([]string{v1Sha}))
-			Expect(got[constants.TrailerRestoreUnblockedAt]).To(HaveLen(1))
-			_, err = time.Parse(time.RFC3339, got[constants.TrailerRestoreUnblockedAt][0])
-			Expect(err).NotTo(HaveOccurred())
-
-			// A ChangeTransferPolicy reconcile that snapshotted notes before the unblock stamp
-			// can adopt a RestoreActiveCommit once the original is deleting. That object
-			// deletes itself when the tip is already unblocked, and it stays in the list
-			// until its finalizer finishes. The policy must end with none, and stay that way.
-			By("Leaving no RestoreActiveCommit for the policy once the tip is unblocked")
-			Eventually(func(g Gomega) {
-				g.Consistently(func(g Gomega) {
-					var list promoterv1alpha1.RestoreActiveCommitList
-					g.Expect(k8sClient.List(ctx, &list, ctrlclient.InNamespace("default"))).To(Succeed())
-					for i := range list.Items {
-						g.Expect(changeTransferPolicyNameForRevert(&list.Items[i])).NotTo(Equal(ctp.Name))
-					}
-				}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
-			}, constants.EventuallyTimeout).Should(Succeed())
-		})
-
-		It("releases the finalizer when the ChangeTransferPolicy is already gone", func() {
+		It("drops both finalizers when it is deleted and its ChangeTransferPolicy is gone (F3)", func() {
 			ctx := context.Background()
 			name, scmSecret, scmProvider, gitRepo, _, ctp := changeTransferPolicyResources(ctx, "restore-gone-ctp", "default")
 			strategyName := name + "-ps"
@@ -552,7 +420,8 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
-			Expect(k8sClient.Create(ctx, ctp)).To(Succeed())
+			// The ChangeTransferPolicy is never created, so the RestoreActiveCommit cannot restore
+			// anything: it adds both finalizers, then fails to resolve the policy.
 			DeferCleanup(func() {
 				_ = k8sClient.Delete(ctx, gitRepo)
 				_ = k8sClient.Delete(ctx, scmProvider)
@@ -583,6 +452,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(os.WriteFile(path.Join(gitPath, "version.txt"), []byte("v2\n"), 0o644)).To(Succeed())
 			mustRun("add", "version.txt")
 			mustRun("commit", "-m", "version v2")
+			v2Sha := mustRun("rev-parse", "HEAD")
 			mustRun("push", "origin", "HEAD:refs/heads/"+testBranchDevelopment)
 
 			ps := promotionStrategyForRestore(strategyName, gitRepo.Name, testBranchDevelopment)
@@ -599,30 +469,18 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
 
+			By("Seeing both finalizers")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rc.Name, Namespace: "default"}, rc)).To(Succeed())
-				g.Expect(rc.Status.RestoredFrom).To(Equal(v1Sha))
-				g.Expect(rc.Finalizers).To(ContainElement(promoterv1alpha1.RestoreActiveCommitFinalizer))
+				g.Expect(rc.Finalizers).To(ContainElements(
+					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
 			}, constants.EventuallyTimeout).Should(Succeed())
 
-			By("Removing the owner reference and deleting the ChangeTransferPolicy so unblock cannot resolve it")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rc.Name, Namespace: "default"}, rc)).To(Succeed())
-				rc.OwnerReferences = nil
-				g.Expect(k8sClient.Update(ctx, rc)).To(Succeed())
-			}, constants.EventuallyTimeout).Should(Succeed())
-			Expect(k8sClient.Delete(ctx, ctp)).To(Succeed())
-			Eventually(func(g Gomega) {
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: ctp.Name, Namespace: "default"}, &promoterv1alpha1.ChangeTransferPolicy{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
-			}, constants.EventuallyTimeout).Should(Succeed())
-
-			By("Deleting the RestoreActiveCommit still releases the finalizer without stamping the note")
+			By("Deleting the RestoreActiveCommit, which drops the finalizer the missing policy would release and writes nothing (R5′)")
 			Expect(k8sClient.Delete(ctx, rc)).To(Succeed())
-			Eventually(func(g Gomega) {
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: rc.Name, Namespace: "default"}, &promoterv1alpha1.RestoreActiveCommit{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
-			}, constants.EventuallyTimeout).Should(Succeed())
+			waitRestoreActiveCommitGone(ctx, types.NamespacedName{Name: rc.Name, Namespace: "default"})
+			mustRun("fetch", "origin", testBranchDevelopment)
+			Expect(mustRun("rev-parse", "origin/"+testBranchDevelopment)).To(Equal(v2Sha))
 		})
 	})
 
@@ -634,7 +492,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			s.mustRun("fetch", "origin", testBranchDevelopment, testBranchDevelopmentNext)
 			s.mustRun("fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 			activeSha := s.mustRun("rev-parse", "origin/"+testBranchDevelopment)
-			Expect(activeSha).To(Equal(s.rc.Status.ActiveSha))
+			Expect(activeSha).To(Equal(s.restoreSha))
 			Expect(s.mustRun("rev-parse", activeSha+"^")).To(Equal(s.rolledOff))
 			Expect(s.mustRun("rev-parse", activeSha+"^{tree}")).To(Equal(s.mustRun("rev-parse", s.restoreTo+"^{tree}")))
 			Expect(s.mustRun("rev-parse", "origin/"+testBranchDevelopmentNext)).To(Equal(s.proposedTip))
@@ -670,12 +528,8 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 				expectPromotionStrategyActiveDry(g, s.promotionStrategy, s.drySha1, s.drySha2)
 			}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
 
-			By("Setting spec.blockEnvironment to false so the later dry SHA can promote through every environment")
-			clearRevertBlockEnvironment(ctx, types.NamespacedName{Name: s.rc.Name, Namespace: s.rc.Namespace})
-			Eventually(func(g Gomega) {
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: s.rc.Name, Namespace: s.rc.Namespace}, &promoterv1alpha1.RestoreActiveCommit{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
-			}, constants.EventuallyTimeout).Should(Succeed())
+			By("Releasing the restore so the later dry SHA can promote through every environment")
+			releaseRestore(ctx, s.promotionStrategy.Name)
 
 			s.mustRun("fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 			rawNote = s.mustRun("notes", "--ref="+git.PromoterHistoryNotesRef, "show", activeSha)
@@ -690,7 +544,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 				}
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
-		It("does not promote the blocked dry SHA after the RestoreActiveCommit is deleted", func() {
+		It("does not promote the blocked dry SHA after the restore is released (G2, G4)", func() {
 			ctx := context.Background()
 			s := setupRestoredPromotionStrategy()
 
@@ -699,12 +553,8 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(s.ctpDev.Status.Proposed.Dry.Sha).To(Equal(s.drySha2))
 			Expect(s.ctpDev.Status.Active.Dry.Sha).To(Equal(s.drySha1))
 
-			By("Deleting the RestoreActiveCommit without hydrating a new proposed commit")
-			Expect(k8sClient.Delete(ctx, s.rc)).To(Succeed())
-			Eventually(func(g Gomega) {
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: s.rc.Name, Namespace: s.rc.Namespace}, &promoterv1alpha1.RestoreActiveCommit{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
-			}, constants.EventuallyTimeout).Should(Succeed())
+			By("Releasing the restore without hydrating a new proposed commit")
+			releaseRestore(ctx, s.promotionStrategy.Name)
 
 			By("Leaving that dry SHA unpromoted, because the proposed commit is already contained in the restore")
 			prKey := s.developmentPRKey()
@@ -719,14 +569,82 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
 
 			s.mustRun("fetch", "origin", testBranchDevelopment, testBranchDevelopmentNext)
-			Expect(s.mustRun("rev-parse", "origin/"+testBranchDevelopment)).To(Equal(s.rc.Status.ActiveSha))
+			Expect(s.mustRun("rev-parse", "origin/"+testBranchDevelopment)).To(Equal(s.restoreSha))
 			Expect(s.mustRun("rev-parse", "origin/"+testBranchDevelopmentNext)).To(Equal(s.proposedTip))
+		})
+
+		It("holds the environment when it restores the version the earlier restore rolled back, until it is released (D7)", func() {
+			ctx := context.Background()
+			s := setupRestoredPromotionStrategy()
+
+			By("Restoring development to the second promotion, which the first restore moved off of")
+			again := &promoterv1alpha1.RestoreActiveCommit{
+				Name: s.promotionStrategy.Name + "-again", Namespace: "default",
+				Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: s.promotionStrategy.Name},
+					Branch:               testBranchDevelopment,
+					Sha:                  s.rolledOff,
+				},
+			}
+			Expect(k8sClient.Create(ctx, again)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, again) })
+
+			By("Recording the restore, blocking the first promotion's dry SHA, and holding development")
+			againKey := types.NamespacedName{Name: again.Name, Namespace: "default"}
+			waitRestoreActiveCommitGone(ctx, againKey)
+			var againSha string
+			Eventually(func(g Gomega) {
+				_, err := runGitCmd(ctx, s.gitPath, "fetch", "origin", testBranchDevelopment)
+				g.Expect(err).NotTo(HaveOccurred())
+				tip, err := runGitCmd(ctx, s.gitPath, "rev-parse", "origin/"+testBranchDevelopment)
+				g.Expect(err).NotTo(HaveOccurred())
+				againSha = strings.TrimSpace(tip)
+				parent, err := runGitCmd(ctx, s.gitPath, "rev-parse", againSha+"^")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(parent)).To(Equal(s.restoreSha))
+
+				g.Expect(k8sClient.Get(ctx, s.devKey, &s.ctpDev)).To(Succeed())
+				g.Expect(s.ctpDev.Status.Active.Hydrated.Sha).To(Equal(againSha))
+				g.Expect(s.ctpDev.Status.Active.Dry.Sha).To(Equal(s.drySha2))
+				g.Expect(s.ctpDev.Status.Restore).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
+					RestoreSha:     againSha,
+					RestoredFrom:   s.rolledOff,
+					BlockedDryShas: []string{s.drySha1},
+					Held:           true,
+				}))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Opening but not auto-merging a later dry SHA while the restore holds development")
+			laterDrySha := s.hydrate("a later dry commit")
+			prKey := s.developmentPRKey()
+			var pr promoterv1alpha1.PullRequest
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, s.devKey, &s.ctpDev)).To(Succeed())
+				g.Expect(s.ctpDev.Status.Proposed.Dry.Sha).To(Equal(laterDrySha))
+				g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+				g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+			}, constants.EventuallyTimeout).Should(Succeed())
+			Consistently(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+				g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+			}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
+
+			By("Promoting the later dry SHA everywhere once the restore is released")
+			releaseRestore(ctx, s.promotionStrategy.Name)
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: s.promotionStrategy.Name, Namespace: "default"}, s.promotionStrategy)).To(Succeed())
+				g.Expect(s.promotionStrategy.Status.Environments).To(HaveLen(3))
+				for _, env := range s.promotionStrategy.Status.Environments {
+					g.Expect(env.Active.Dry.Sha).To(Equal(laterDrySha))
+				}
+			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 	})
 })
 
 // restoredPromotionStrategy is a PromotionStrategy whose development environment has been promoted
-// twice and then restored to the first promotion. drySha2 is the dry SHA the restore moved off
+// twice and then restored to the first promotion by a RestoreActiveCommit, which has since deleted
+// itself. restoreSha is the restore commit. drySha2 is the dry SHA the restore moved off
 // development; staging and production are still running it. The proposed branch was left in place,
 // so it still carries drySha2 and that commit is an ancestor of the restore commit.
 type restoredPromotionStrategy struct {
@@ -735,8 +653,9 @@ type restoredPromotionStrategy struct {
 	promotionStrategy *promoterv1alpha1.PromotionStrategy
 	mustRun           func(args ...string) string
 	gitRepo           *promoterv1alpha1.GitRepository
+	gitPath           string
 	firstNote         map[string][]string
-	rc                *promoterv1alpha1.RestoreActiveCommit
+	restoreSha        string
 	devKey            types.NamespacedName
 	drySha1           string
 	drySha2           string
@@ -890,34 +809,34 @@ func setupRestoredPromotionStrategy() restoredPromotionStrategy {
 	}
 	Expect(k8sClient.Create(ctx, rc)).To(Succeed())
 	DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
-	// Deleting the test's RestoreActiveCommit while the tip is still a blocked restore makes the
-	// ChangeTransferPolicy controller adopt a replacement. That object is a different name, so the
-	// cleanup above does not remove it, and it blocks deletion of the policy that owns it.
-	DeferCleanup(func() {
-		for _, key := range []types.NamespacedName{devKey, stagingKey, prodKey} {
-			deleteRestoreActiveCommitsForPolicy(ctx, key.Name, key.Namespace)
-		}
-	})
 
+	waitRestoreActiveCommitGone(ctx, types.NamespacedName{Name: rc.Name, Namespace: "default"})
+
+	var restoreSha string
 	Eventually(func(g Gomega) {
-		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rc.Name, Namespace: "default"}, rc)).To(Succeed())
-		cond := meta.FindStatusCondition(rc.Status.Conditions, string(promoterConditions.Ready))
-		g.Expect(cond).NotTo(BeNil())
-		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-		g.Expect(rc.Status.RestoredFrom).To(Equal(restoreTo))
-		g.Expect(rc.Status.ActiveSha).NotTo(BeEmpty())
-		g.Expect(rc.Status.BlockedDrySha).To(Equal(drySha2))
-		g.Expect(rc.OwnerReferences).To(HaveLen(1))
-		g.Expect(rc.OwnerReferences[0].Name).To(Equal(ctpDev.Name))
-		g.Expect(rc.OwnerReferences[0].UID).To(Equal(ctpDev.UID))
-		g.Expect(rc.OwnerReferences[0].Controller).To(HaveValue(BeTrue()))
+		g.Expect(k8sClient.Get(ctx, devKey, &ctpDev)).To(Succeed())
+		g.Expect(ctpDev.Status.Restore).NotTo(BeNil())
+		g.Expect(ctpDev.Status.Restore.RestoredFrom).To(Equal(restoreTo))
+		g.Expect(ctpDev.Status.Restore.BlockedDryShas).To(Equal([]string{drySha2}))
+		g.Expect(ctpDev.Status.Restore.Held).To(BeTrue())
+		restoreSha = ctpDev.Status.Restore.RestoreSha
+		g.Expect(ctpDev.Status.Active.Hydrated.Sha).To(Equal(restoreSha))
 
 		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: promotionStrategy.Name, Namespace: "default"}, promotionStrategy)).To(Succeed())
 		expectPromotionStrategyActiveDry(g, promotionStrategy, drySha1, drySha2)
+		var devEnv *promoterv1alpha1.EnvironmentStatus
+		for i := range promotionStrategy.Status.Environments {
+			if promotionStrategy.Status.Environments[i].Branch == testBranchDevelopment {
+				devEnv = &promotionStrategy.Status.Environments[i]
+			}
+		}
+		g.Expect(devEnv).NotTo(BeNil())
+		g.Expect(devEnv.Restore).To(Equal(ctpDev.Status.Restore), "the PromotionStrategy mirrors status.restore per environment")
 	}, constants.EventuallyTimeout).Should(Succeed())
 
 	return restoredPromotionStrategy{
 		gitRepo:           gitRepo,
+		gitPath:           gitPath,
 		promotionStrategy: promotionStrategy,
 		ctpDev:            ctpDev,
 		devKey:            devKey,
@@ -929,58 +848,67 @@ func setupRestoredPromotionStrategy() restoredPromotionStrategy {
 		firstNote:         firstNote,
 		rolledOff:         rolledOff,
 		proposedTip:       proposedTip,
-		rc:                rc,
+		restoreSha:        restoreSha,
 	}
 }
 
-// setRestoreActiveCommitRequeueDuration patches the singleton ControllerConfiguration's
-// restoreActiveCommit.workQueue.requeueDuration for the current test and restores the previous
-// value afterward. Set it before creating the RestoreActiveCommit: the controller applies
-// RequeueAfter from the value it reads at the end of that reconcile.
-func setRestoreActiveCommitRequeueDuration(ctx context.Context, d time.Duration) {
+// waitRestoreActiveCommitGone waits until the RestoreActiveCommit has finished: it deleted itself
+// after recording its restore, and the ChangeTransferPolicy released its finalizer.
+func waitRestoreActiveCommitGone(ctx context.Context, key types.NamespacedName) {
 	GinkgoHelper()
-	key := types.NamespacedName{Namespace: "default", Name: settings.ControllerConfigurationName}
-	var current promoterv1alpha1.ControllerConfiguration
-	Expect(k8sClient.Get(ctx, key, &current)).To(Succeed())
-	original := current.Spec.RestoreActiveCommit.WorkQueue.RequeueDuration
-
-	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var live promoterv1alpha1.ControllerConfiguration
-		if err := k8sClient.Get(ctx, key, &live); err != nil {
-			return fmt.Errorf("get ControllerConfiguration: %w", err)
-		}
-		live.Spec.RestoreActiveCommit.WorkQueue.RequeueDuration = metav1.Duration{Duration: d}
-		if err := k8sClient.Update(ctx, &live); err != nil {
-			return fmt.Errorf("update ControllerConfiguration: %w", err)
-		}
-		return nil
-	})).To(Succeed())
-
-	DeferCleanup(func() {
-		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			var live promoterv1alpha1.ControllerConfiguration
-			if err := k8sClient.Get(ctx, key, &live); err != nil {
-				return fmt.Errorf("get ControllerConfiguration: %w", err)
-			}
-			live.Spec.RestoreActiveCommit.WorkQueue.RequeueDuration = original
-			if err := k8sClient.Update(ctx, &live); err != nil {
-				return fmt.Errorf("restore ControllerConfiguration: %w", err)
-			}
-			return nil
-		})).To(Succeed())
-	})
+	Eventually(func(g Gomega) {
+		var live promoterv1alpha1.RestoreActiveCommit
+		err := k8sClient.Get(ctx, key, &live)
+		g.Expect(errors.IsNotFound(err)).To(BeTrue(), "RestoreActiveCommit %s still exists: finalizers %v, activeSha %q, conditions %v",
+			key, live.Finalizers, live.Status.ActiveSha, live.Status.Conditions)
+	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
-// clearRevertBlockEnvironment sets spec.blockEnvironment to false so the controller stamps
-// Promoter-restore-unblocked-at and deletes the RestoreActiveCommit.
-func clearRevertBlockEnvironment(ctx context.Context, key types.NamespacedName) {
+// releaseRestore releases the rollback in force on strategy's development environment by hand: it
+// pushes Promoter-restore-unblocked-at onto the restore commit's promotion-history note, then waits
+// until the ChangeTransferPolicy reports the rollback released.
+func releaseRestore(ctx context.Context, strategy string) {
 	GinkgoHelper()
-	block := false
+	ctpKey := types.NamespacedName{Name: utils.ChangeTransferPolicyNameForEnvironment(strategy, testBranchDevelopment), Namespace: "default"}
+	var ctp promoterv1alpha1.ChangeTransferPolicy
+	var restoreSha string
 	Eventually(func(g Gomega) {
-		rc := &promoterv1alpha1.RestoreActiveCommit{}
-		g.Expect(k8sClient.Get(ctx, key, rc)).To(Succeed())
-		rc.Spec.BlockEnvironment = &block
-		g.Expect(k8sClient.Update(ctx, rc)).To(Succeed())
+		g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
+		g.Expect(ctp.Status.Restore).NotTo(BeNil())
+		restoreSha = ctp.Status.Restore.RestoreSha
+		g.Expect(restoreSha).NotTo(BeEmpty())
+	}, constants.EventuallyTimeout).Should(Succeed())
+
+	var gitRepo promoterv1alpha1.GitRepository
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ctp.Spec.RepositoryReference.Name, Namespace: ctp.Namespace}, &gitRepo)).To(Succeed())
+	gitPath, err := cloneTestRepo(ctx, &gitRepo)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
+
+	at := time.Now().UTC().Format(time.RFC3339)
+	notesRef := git.PromoterHistoryNotesRef
+	// The controller can push other notes at the same time (backfill, marking a rollback), so a
+	// rejected push is retried on top of the remote's notes.
+	Eventually(func(g Gomega) {
+		_, _ = runGitCmd(ctx, gitPath, "fetch", "origin", "+"+notesRef+":"+notesRef)
+		trailers := map[string][]string{}
+		raw, showErr := runGitCmd(ctx, gitPath, "notes", "--ref="+notesRef, "show", restoreSha)
+		if showErr == nil && strings.TrimSpace(raw) != "" {
+			g.Expect(json.Unmarshal([]byte(raw), &trailers)).To(Succeed())
+		}
+		trailers[constants.TrailerRestoreUnblockedAt] = []string{at}
+		payload, err := json.Marshal(trailers)
+		g.Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, gitPath, "notes", "--ref="+notesRef, "add", "-f", "-m", string(payload), restoreSha)
+		g.Expect(err).NotTo(HaveOccurred())
+		_, err = runGitCmd(ctx, gitPath, "push", "origin", notesRef+":"+notesRef)
+		g.Expect(err).NotTo(HaveOccurred())
+	}, constants.EventuallyTimeout).Should(Succeed())
+
+	Eventually(func(g Gomega) {
+		enqueueCTP(ctpKey.Namespace, ctpKey.Name)
+		g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
+		g.Expect(ctp.Status.Restore == nil || !ctp.Status.Restore.Held).To(BeTrue(), "status.restore: %+v", ctp.Status.Restore)
 	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
@@ -1001,3 +929,402 @@ func promotionStrategyForRestore(name, repoName, branch string) *promoterv1alpha
 		},
 	}
 }
+
+// Two PromotionStrategies, one per application directory, share one active branch through
+// spec.activePath. A restore of one of them must not restore or hold the other, and commits the
+// other one puts on the branch must not end it.
+var _ = Describe("Restore on a shared active branch", func() {
+	const (
+		activePathOne = "apps/app-one"
+		activePathTwo = "apps/app-two"
+		activeRef     = "origin/" + testBranchDevelopment
+	)
+
+	var (
+		gitRepo              *promoterv1alpha1.GitRepository
+		scmSecret            *v1.Secret
+		scmProvider          *promoterv1alpha1.ScmProvider
+		promotionStrategyOne promoterv1alpha1.PromotionStrategy
+		promotionStrategyTwo promoterv1alpha1.PromotionStrategy
+	)
+
+	ctpName := func(ps *promoterv1alpha1.PromotionStrategy) string {
+		return utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(ps.Name, testBranchDevelopment))
+	}
+
+	getCTP := func(g Gomega, ps *promoterv1alpha1.PromotionStrategy) promoterv1alpha1.ChangeTransferPolicy {
+		var ctp promoterv1alpha1.ChangeTransferPolicy
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ctpName(ps), Namespace: ps.Namespace}, &ctp)).To(Succeed())
+		return ctp
+	}
+
+	nudge := func() {
+		enqueueCTP(promotionStrategyOne.Namespace, ctpName(&promotionStrategyOne))
+		enqueueCTP(promotionStrategyTwo.Namespace, ctpName(&promotionStrategyTwo))
+	}
+
+	// activeTip fetches the active branch into gitPath and returns its tip.
+	activeTip := func(g Gomega, gitPath string) string {
+		GinkgoHelper()
+		_, err := runGitCmd(ctx, gitPath, "fetch", "origin", testBranchDevelopment)
+		g.Expect(err).NotTo(HaveOccurred())
+		tip, err := runGitCmd(ctx, gitPath, "rev-parse", activeRef)
+		g.Expect(err).NotTo(HaveOccurred())
+		return strings.TrimSpace(tip)
+	}
+
+	// manifestAt returns an application's manifest at revision.
+	manifestAt := func(g Gomega, gitPath, revision, activePath string) string {
+		GinkgoHelper()
+		manifest, err := gitShowPathAtRef(ctx, gitPath, revision, path.Join(activePath, "manifests-fake.yaml"))
+		g.Expect(err).NotTo(HaveOccurred())
+		return manifest
+	}
+
+	// hydrate makes a new dry commit for each application and hydrates it onto that application's
+	// proposed branch. It returns the dry SHAs in the order given.
+	hydrate := func(gitPath, version string, strategies ...*promoterv1alpha1.PromotionStrategy) []string {
+		GinkgoHelper()
+		drySHAs := make([]string, 0, len(strategies))
+		targets := make([]BatchedHydrationTarget, 0, len(strategies))
+		for _, ps := range strategies {
+			drySha, err := makeDryCommit(ctx, gitPath, "dry "+ps.Spec.ActivePath+" "+version)
+			Expect(err).NotTo(HaveOccurred())
+			drySHAs = append(drySHAs, drySha)
+			targets = append(targets, BatchedHydrationTarget{
+				Branch:          path.Join(testBranchDevelopmentNext, ps.Spec.ActivePath),
+				ActivePath:      ps.Spec.ActivePath,
+				BootstrapBranch: testBranchDevelopment,
+				DrySha:          drySha,
+			})
+		}
+		Expect(hydrateEnvironmentsBatchedTargets(ctx, gitRepo, targets, "hydrate "+version, 0)).To(Succeed())
+		return drySHAs
+	}
+
+	// promote hydrates a new version of the given applications and waits until each is on the
+	// active branch. It returns the dry SHAs in the order given, and the active tip.
+	promote := func(gitPath, version string, strategies ...*promoterv1alpha1.PromotionStrategy) (drySHAs []string, tip string) {
+		GinkgoHelper()
+		drySHAs = hydrate(gitPath, version, strategies...)
+		Eventually(func(g Gomega) {
+			nudge()
+			tip = activeTip(g, gitPath)
+			for i, ps := range strategies {
+				g.Expect(getCTP(g, ps).Status.Active.Dry.Sha).To(Equal(drySHAs[i]))
+				g.Expect(manifestAt(g, gitPath, tip, ps.Spec.ActivePath)).To(ContainSubstring(drySHAs[i]))
+			}
+		}, constants.EventuallyTimeout).Should(Succeed())
+		return drySHAs, tip
+	}
+
+	BeforeEach(func() {
+		var baseStrategy *promoterv1alpha1.PromotionStrategy
+		_, scmSecret, scmProvider, gitRepo, _, _, baseStrategy = promotionStrategyResource(ctx, "shared-branch-restore", "default")
+		setupInitialTestGitRepoForActivePath(ctx, gitRepo)
+
+		Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+		Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+		Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+
+		newStrategy := func(suffix, activePath string) promoterv1alpha1.PromotionStrategy {
+			ps := baseStrategy.DeepCopy()
+			ps.Name = baseStrategy.Name + suffix
+			ps.Spec.ActivePath = activePath
+			ps.Spec.Environments = []promoterv1alpha1.Environment{
+				{Branch: testBranchDevelopment, AutoMerge: new(true)},
+			}
+			declareDependentsSuccessfulGate(ps)
+			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(ctx, ps)
+			return *ps
+		}
+		promotionStrategyOne = newStrategy("-app-one", activePathOne)
+		promotionStrategyTwo = newStrategy("-app-two", activePathTwo)
+
+		Eventually(func(g Gomega) {
+			g.Expect(getCTP(g, &promotionStrategyOne).Spec.ProposedBranch).To(Equal(path.Join(testBranchDevelopmentNext, activePathOne)))
+			g.Expect(getCTP(g, &promotionStrategyTwo).Spec.ProposedBranch).To(Equal(path.Join(testBranchDevelopmentNext, activePathTwo)))
+		}, constants.EventuallyTimeout).Should(Succeed())
+	})
+
+	AfterEach(func() {
+		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, &promotionStrategyOne))).To(Succeed())
+		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, &promotionStrategyTwo))).To(Succeed())
+		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, gitRepo))).To(Succeed())
+		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, scmProvider))).To(Succeed())
+		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, scmSecret))).To(Succeed())
+	})
+
+	It("restores and holds only its own PromotionStrategy, until it is released under the other's commits (D1, D2, R4′)", func() {
+		gitPath, err := cloneTestRepo(ctx, gitRepo)
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = os.RemoveAll(gitPath) }()
+
+		By("Promoting a first and then a second version of both applications")
+		first, firstActive := promote(gitPath, "v1", &promotionStrategyOne, &promotionStrategyTwo)
+		second, _ := promote(gitPath, "v2", &promotionStrategyOne, &promotionStrategyTwo)
+		dryOneV1, dryTwoV2 := first[0], second[1]
+
+		By("Restoring application one, and only application one, to the first version")
+		restore := &promoterv1alpha1.RestoreActiveCommit{
+			Name: utils.KubeSafeUniqueName(promotionStrategyOne.Name + "-restore"), Namespace: promotionStrategyOne.Namespace,
+			Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: promotionStrategyOne.Name},
+				Branch:               testBranchDevelopment,
+				Sha:                  firstActive,
+			},
+		}
+		Expect(k8sClient.Create(ctx, restore)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, restore) })
+		restoreKey := ctrlclient.ObjectKeyFromObject(restore)
+
+		waitRestoreActiveCommitGone(ctx, restoreKey)
+		var restoreSha string
+		Eventually(func(g Gomega) {
+			nudge()
+			restore := getCTP(g, &promotionStrategyOne).Status.Restore
+			g.Expect(restore).NotTo(BeNil())
+			g.Expect(restore.RestoredFrom).To(Equal(firstActive))
+			g.Expect(restore.Held).To(BeTrue())
+			restoreSha = restore.RestoreSha
+			g.Expect(restoreSha).NotTo(BeEmpty())
+		}, constants.EventuallyTimeout).Should(Succeed())
+		Expect(manifestAt(Default, gitPath, restoreSha, activePathOne)).To(ContainSubstring(dryOneV1))
+		Expect(manifestAt(Default, gitPath, restoreSha, activePathTwo)).To(ContainSubstring(dryTwoV2))
+
+		By("Reconciling both: application two is not restored or held")
+		Consistently(func(g Gomega) {
+			nudge()
+			tip := activeTip(g, gitPath)
+			g.Expect(manifestAt(g, gitPath, tip, activePathTwo)).To(ContainSubstring(dryTwoV2),
+				"application two was rolled back on the active branch by commit %s", tip)
+			g.Expect(getCTP(g, &promotionStrategyTwo).Status.Restore).To(BeNil())
+			g.Expect(getCTP(g, &promotionStrategyOne).Status.Restore.Held).To(BeTrue())
+		}, 5*time.Second, 500*time.Millisecond).Should(Succeed())
+
+		By("Promoting application two: application one's restore does not hold it")
+		promote(gitPath, "v3", &promotionStrategyTwo)
+
+		By("Hydrating application one: its new version is proposed but not auto-merged while the restore holds it")
+		dryOneV3 := hydrate(gitPath, "v3", &promotionStrategyOne)[0]
+		Eventually(func(g Gomega) {
+			nudge()
+			g.Expect(getCTP(g, &promotionStrategyOne).Status.Proposed.Dry.Sha).To(Equal(dryOneV3))
+		}, constants.EventuallyTimeout).Should(Succeed())
+		Consistently(func(g Gomega) {
+			nudge()
+			g.Expect(getCTP(g, &promotionStrategyOne).Status.Active.Dry.Sha).To(Equal(dryOneV1),
+				"application two's promotion ended application one's restore")
+			g.Expect(getCTP(g, &promotionStrategyOne).Status.Restore.RestoreSha).To(Equal(restoreSha))
+		}, 5*time.Second, 500*time.Millisecond).Should(Succeed())
+
+		By("Releasing application one, which stamps its restore commit rather than the tip, and then promotes its new version")
+		releaseRestore(ctx, promotionStrategyOne.Name)
+		note, err := fetchPromotionHistoryNote(ctx, gitPath, restoreSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note[constants.TrailerRestoreUnblockedAt]).To(HaveLen(1))
+		Eventually(func(g Gomega) {
+			nudge()
+			g.Expect(getCTP(g, &promotionStrategyOne).Status.Active.Dry.Sha).To(Equal(dryOneV3))
+		}, constants.EventuallyTimeout).Should(Succeed())
+	})
+})
+
+// The same, against a local repository and the controller functions directly. Two applications share
+// environment/development: firstSha holds the first version of both, the tip the second. Application
+// one is then restored to firstSha.
+var _ = Describe("Restore state on a shared active branch", func() {
+	const (
+		branch        = "environment/development"
+		activePathOne = "apps/app-one"
+		activePathTwo = "apps/app-two"
+		dryOneV1      = "1111111111111111111111111111111111111111"
+		dryOneV2      = "2222222222222222222222222222222222222222"
+		dryOneV3      = "3333333333333333333333333333333333333333"
+		dryTwoV1      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		dryTwoV2      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		dryTwoV3      = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+
+	var (
+		localCtx   context.Context
+		bareDir    string
+		workDir    string
+		firstSha   string
+		restoreSha string
+		gitOps     *git.EnvironmentOperations
+	)
+
+	mustRunGit := func(dir string, args ...string) string {
+		GinkgoHelper()
+		out, err := runGitCmd(localCtx, dir, args...)
+		Expect(err).NotTo(HaveOccurred())
+		return strings.TrimSpace(out)
+	}
+
+	// commitApp writes one application's manifest and hydrator.metadata and commits them.
+	commitApp := func(activePath, drySha string) string {
+		GinkgoHelper()
+		dir := filepath.Join(workDir, filepath.FromSlash(activePath))
+		Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "manifest.yaml"), []byte("drySha: "+drySha+"\n"), 0o644)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "hydrator.metadata"), fmt.Appendf(nil, `{"drySha":%q}`, drySha), 0o644)).To(Succeed())
+		mustRunGit(workDir, "add", "-A")
+		mustRunGit(workDir, "commit", "-m", "promote "+activePath+" "+drySha[:7])
+		return mustRunGit(workDir, "rev-parse", "HEAD")
+	}
+
+	// pushOnTip makes commits on top of the active branch as it is on the remote (the restore commit
+	// or later), pushes them, and returns the new tip.
+	pushOnTip := func(commits func() string) string {
+		GinkgoHelper()
+		mustRunGit(workDir, "fetch", "origin", branch)
+		mustRunGit(workDir, "reset", "-q", "--hard", "origin/"+branch)
+		tip := commits()
+		mustRunGit(workDir, "push", "origin", branch)
+		Expect(gitOps.FetchBranch(localCtx, branch)).To(Succeed())
+		return tip
+	}
+
+	policy := func(strategy, activePath, activeSha string) *promoterv1alpha1.ChangeTransferPolicy {
+		ctp := &promoterv1alpha1.ChangeTransferPolicy{
+			Name:      utils.ChangeTransferPolicyNameForEnvironment(strategy, branch),
+			Namespace: "default",
+			Spec:      promoterv1alpha1.ChangeTransferPolicySpec{ActiveBranch: branch, ActivePath: activePath},
+		}
+		ctp.Status.Active.Hydrated.Sha = activeSha
+		return ctp
+	}
+
+	reconcilerWith := func(objs ...ctrlclient.Object) *ChangeTransferPolicyReconciler {
+		return &ChangeTransferPolicyReconciler{
+			Client:   ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(objs...).Build(),
+			Recorder: events.NewFakeRecorder(100),
+		}
+	}
+
+	// restoreGate is the restore hold the ChangeTransferPolicy controller computes for ctp once no
+	// RestoreActiveCommit holds it, so the answer comes from git.
+	restoreGate := func(ctp *promoterv1alpha1.ChangeTransferPolicy) revertGate {
+		GinkgoHelper()
+		gate, err := evaluateRevertGate(localCtx, ctp, nil, nil, gitOps)
+		Expect(err).NotTo(HaveOccurred())
+		return gate
+	}
+
+	BeforeEach(func() {
+		localCtx = context.Background()
+		var err error
+		bareDir, err = os.MkdirTemp("", "shared-branch-bare-*")
+		Expect(err).NotTo(HaveOccurred())
+		mustRunGit(bareDir, "init", "--bare")
+
+		workDir, err = os.MkdirTemp("", "shared-branch-work-*")
+		Expect(err).NotTo(HaveOccurred())
+		mustRunGit(workDir, "clone", bareDir, ".")
+		mustRunGit(workDir, "config", "user.name", "Test User")
+		mustRunGit(workDir, "config", "user.email", "test@example.com")
+		mustRunGit(workDir, "config", "commit.gpgsign", "false")
+		mustRunGit(workDir, "checkout", "-b", branch)
+
+		commitApp(activePathOne, dryOneV1)
+		firstSha = commitApp(activePathTwo, dryTwoV1)
+		commitApp(activePathOne, dryOneV2)
+		commitApp(activePathTwo, dryTwoV2)
+		mustRunGit(workDir, "push", "-u", "origin", branch)
+
+		gitRepo := &promoterv1alpha1.GitRepository{
+			Name: "shared-branch-repo", Namespace: "default",
+			Spec: promoterv1alpha1.GitRepositorySpec{
+				Fake: &promoterv1alpha1.FakeRepo{Owner: "test-owner", Name: "shared-branch-repo"},
+			},
+		}
+		gitOps = git.NewEnvironmentOperations(gitRepo, &localGitProvider{repoPath: bareDir}, "default/shared-branch-"+firstSha)
+		Expect(gitOps.CloneRepo(localCtx)).To(Succeed())
+
+		restored, err := gitOps.RestoreActiveBranch(localCtx, branch, activePathOne, firstSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(restored.BlockedDrySha).To(Equal(dryOneV2))
+		restoreSha = restored.ActiveSha
+	})
+
+	AfterEach(func() {
+		if gitOps != nil {
+			_ = gitOps.RemoveClone()
+		}
+		_ = os.RemoveAll(bareDir)
+		_ = os.RemoveAll(workDir)
+	})
+
+	It("holds application one and not application two", func() {
+		gate := restoreGate(policy("app-one", activePathOne, restoreSha))
+		Expect(gate.isRestore).To(BeTrue())
+		Expect(gate.unblocked).To(BeFalse())
+		Expect(gate.blockedDryShas).To(ConsistOf(dryOneV2))
+
+		Expect(restoreGate(policy("app-two", activePathTwo, restoreSha)).isRestore).To(BeFalse())
+		Expect(restoreGate(policy("app-two", activePathTwo, restoreSha)).restoreStatus()).To(BeNil())
+	})
+
+	It("still holds application one after application two is promoted", func() {
+		tip := pushOnTip(func() string { return commitApp(activePathTwo, dryTwoV3) })
+
+		gate := restoreGate(policy("app-one", activePathOne, tip))
+		Expect(gate.isRestore).To(BeTrue())
+		Expect(gate.unblocked).To(BeFalse())
+		Expect(gate.blockedDryShas).To(ConsistOf(dryOneV2))
+	})
+
+	// releaseWith runs the ChangeTransferPolicy's finalizer release for one terminating
+	// RestoreActiveCommit with recorded as the persisted active tip, and reports whether it released it.
+	releaseWith := func(activeSha, recorded string, finalizers ...string) bool {
+		GinkgoHelper()
+		now := metav1.Now()
+		restore := &promoterv1alpha1.RestoreActiveCommit{
+			Name: "app-one-restore", Namespace: "default",
+			DeletionTimestamp: &now,
+			Finalizers:        finalizers,
+			Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "app-one"},
+				Branch:               branch,
+				Sha:                  firstSha,
+			},
+			Status: promoterv1alpha1.RestoreActiveCommitStatus{ActiveSha: activeSha},
+		}
+		reconciler := reconcilerWith(restore)
+		ctp := policy("app-one", activePathOne, recorded)
+		holding, err := reconciler.releaseRestoreActiveCommits(localCtx, ctp, &ctp.Status, gitOps)
+		Expect(err).NotTo(HaveOccurred())
+		return len(holding) == 0
+	}
+
+	It("releases a RestoreActiveCommit once the recorded tip is its restore or a descendant (F2b)", func() {
+		Expect(releaseWith(restoreSha, restoreSha, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer)).To(BeTrue())
+
+		other := pushOnTip(func() string { return commitApp(activePathTwo, dryTwoV3) })
+		Expect(releaseWith(restoreSha, other, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer)).To(BeTrue(),
+			"a commit for another path on top still records the restore")
+	})
+
+	It("keeps a RestoreActiveCommit whose restore the recorded tip does not contain yet (F2b)", func() {
+		Expect(releaseWith(restoreSha, firstSha, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer)).To(BeFalse())
+	})
+
+	It("keeps a RestoreActiveCommit that still holds its own finalizer (F2)", func() {
+		Expect(releaseWith(restoreSha, restoreSha,
+			promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer)).To(BeFalse())
+	})
+
+	It("releases a RestoreActiveCommit deleted before it recorded anything (F2a)", func() {
+		Expect(releaseWith("", firstSha, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer)).To(BeTrue())
+	})
+
+	It("holds every proposed SHA while a RestoreActiveCommit holds the policy, without reading git (G1′)", func() {
+		pending := promoterv1alpha1.RestoreActiveCommit{Name: "app-one-pending", Namespace: "default"}
+		gate, err := evaluateRevertGate(localCtx, policy("app-one", activePathOne, restoreSha), []promoterv1alpha1.RestoreActiveCommit{pending}, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate.pendingRevert).To(Equal("app-one-pending"))
+		Expect(gate.restoreStatus()).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{Held: true}))
+	})
+})

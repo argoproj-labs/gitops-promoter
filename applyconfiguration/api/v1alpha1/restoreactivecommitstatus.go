@@ -31,25 +31,16 @@ type RestoreActiveCommitStatusApplyConfiguration struct {
 	// optimistic-concurrency check), this field is the canonical way to detect stale
 	// status writes: compare status.observedGeneration with metadata.generation.
 	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
-	// ActiveSha is the commit on the active branch after a successful restore.
+	// ActiveSha is the active-branch commit this RestoreActiveCommit finished on: the restore commit it
+	// wrote, the restore commit already in place, or the untouched active tip when the branch already
+	// had spec.sha's content. Once it is set the restore is done, and the object deletes itself on the
+	// next reconcile. The ChangeTransferPolicy keeps its finalizer on this object until its own status
+	// has caught up with this commit.
 	ActiveSha *string `json:"activeSha,omitempty"`
-	// BlockedDrySha is the dry SHA read from hydrator.metadata on the active tip that this restore
-	// moved off of. The ChangeTransferPolicy does not open a promotion pull request while its
-	// proposed dry SHA still equals this value, so the blocked dry SHA is not put back. A different
-	// proposed dry SHA may open a pull request, but nothing is auto-merged until spec.blockEnvironment
-	// is set to false. That stamps Promoter-restore-unblocked-at and deletes this object. Deleting it
-	// while the field is still true does not stamp the trailer, so the block stays. Empty when that
-	// active tip had no hydrator.metadata, or when the active branch already had spec.sha's content
-	// so nothing was moved off it. A
-	// promotion pull request only opens when the proposed branch has a commit the
-	// active branch does not already contain. The restore commit is parented on the tip it moved
-	// off of, so when that tip already contains the proposed commit (a merge-commit promotion),
-	// this dry SHA is not proposed again until the hydrator writes a new commit to the proposed branch.
+	// BlockedDrySha is the dry SHA read from hydrator.metadata on the commit this restore moved off of.
+	// Empty when that commit had no hydrator.metadata, or when nothing was written. The
+	// ChangeTransferPolicy reads the blocked dry SHAs from git, not from this field.
 	BlockedDrySha *string `json:"blockedDrySha,omitempty"`
-	// RestoredFrom is the spec.sha this status applied. It is written in the same status update as
-	// activeSha and blockedDrySha, so it alone marks the restore as done. While it matches spec.sha
-	// the controller does not restore again, so a later promotion is not overwritten on resync.
-	RestoredFrom *string `json:"restoredFrom,omitempty"`
 	// Conditions represent the latest available observations of an object's state.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 	// InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each
@@ -85,14 +76,6 @@ func (b *RestoreActiveCommitStatusApplyConfiguration) WithActiveSha(value string
 // If called multiple times, the BlockedDrySha field is set to the value of the last call.
 func (b *RestoreActiveCommitStatusApplyConfiguration) WithBlockedDrySha(value string) *RestoreActiveCommitStatusApplyConfiguration {
 	b.BlockedDrySha = &value
-	return b
-}
-
-// WithRestoredFrom sets the RestoredFrom field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the RestoredFrom field is set to the value of the last call.
-func (b *RestoreActiveCommitStatusApplyConfiguration) WithRestoredFrom(value string) *RestoreActiveCommitStatusApplyConfiguration {
-	b.RestoredFrom = &value
 	return b
 }
 

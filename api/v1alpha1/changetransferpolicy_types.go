@@ -184,6 +184,12 @@ type ChangeTransferPolicyStatus struct {
 	// PullRequest is the state of the pull request that was created for this ChangeTransferPolicy.
 	PullRequest *PullRequestCommonStatus `json:"pullRequest,omitempty"`
 
+	// Restore is the rollback state of this environment's activePath, read from git on every reconcile.
+	// Nil when no rollback is in force and no RestoreActiveCommit is pending. While a
+	// RestoreActiveCommit is pending, only held is set (true).
+	// +optional
+	Restore *ChangeTransferPolicyRestoreStatus `json:"restore,omitempty"`
+
 	// Conditions Represents the observations of the current state.
 	// +patchMergeKey=type
 	// +patchStrategy=merge
@@ -199,6 +205,46 @@ type ChangeTransferPolicyStatus struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$`
 	InstanceID *string `json:"instanceID,omitempty"`
+}
+
+// ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git
+// (promotion-history notes and hydrator.metadata), never this struct, so it can be stale after a failed
+// reconcile and is rebuilt on the next one.
+// +kubebuilder:validation:XValidation:rule="!has(self.releasedAt) || has(self.restoreSha)",message="releasedAt needs restoreSha"
+type ChangeTransferPolicyRestoreStatus struct {
+	// RestoreSha is the commit on the active branch that rolled activePath back: the latest first-parent
+	// commit that changed activePath (the tip when activePath is empty). It is either a Promoter restore
+	// commit or a rollback pushed outside Promoter (for example git revert) that was detected by content.
+	// Empty while a RestoreActiveCommit is pending.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	RestoreSha string `json:"restoreSha,omitempty"`
+
+	// RestoredFrom is the earlier hydrated commit whose activePath content RestoreSha put back. It is
+	// read from Promoter-restored-from when the commit is marked, otherwise from content detection.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	RestoredFrom string `json:"restoredFrom,omitempty"`
+
+	// BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was
+	// rolled back more than once in a row, every version rolled back over is listed. While the rollback
+	// is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has
+	// been released. Dry SHAs whose hydrator.metadata could not be read are left out.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=100
+	// +kubebuilder:validation:items:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
+
+	// Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is
+	// pending, and while the rollback is in force and not released.
+	// +required
+	Held bool `json:"held"`
+
+	// ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by
+	// hand. Nil while the rollback is not released.
+	// +optional
+	ReleasedAt *metav1.Time `json:"releasedAt,omitempty"`
 }
 
 const (

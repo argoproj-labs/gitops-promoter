@@ -1045,6 +1045,54 @@ spec:
                           - message: must be a valid URL
                             rule: self == '' || isURL(self)
                       type: object
+                    restore:
+                      description: |-
+                        Restore is the rollback state of this environment, copied from its ChangeTransferPolicy's
+                        status.restore. Nil when no rollback is in force and no RestoreActiveCommit is pending.
+                      properties:
+                        blockedDryShas:
+                          description: |-
+                            BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was
+                            rolled back more than once in a row, every version rolled back over is listed. While the rollback
+                            is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has
+                            been released. Dry SHAs whose hydrator.metadata could not be read are left out.
+                          items:
+                            pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
+                            type: string
+                          maxItems: 100
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        held:
+                          description: |-
+                            Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is
+                            pending, and while the rollback is in force and not released.
+                          type: boolean
+                        releasedAt:
+                          description: |-
+                            ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by
+                            hand. Nil while the rollback is not released.
+                          format: date-time
+                          type: string
+                        restoreSha:
+                          description: |-
+                            RestoreSha is the commit on the active branch that rolled activePath back: the latest first-parent
+                            commit that changed activePath (the tip when activePath is empty). It is either a Promoter restore
+                            commit or a rollback pushed outside Promoter (for example git revert) that was detected by content.
+                            Empty while a RestoreActiveCommit is pending.
+                          pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
+                          type: string
+                        restoredFrom:
+                          description: |-
+                            RestoredFrom is the earlier hydrated commit whose activePath content RestoreSha put back. It is
+                            read from Promoter-restored-from when the commit is marked, otherwise from content detection.
+                          pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
+                          type: string
+                      required:
+                      - held
+                      type: object
+                      x-kubernetes-validations:
+                      - message: releasedAt needs restoreSha
+                        rule: '!has(self.releasedAt) || has(self.restoreSha)'
                   required:
                   - active
                   - branch

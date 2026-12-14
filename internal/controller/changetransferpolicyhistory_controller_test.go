@@ -27,7 +27,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
@@ -233,6 +232,22 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 			promoterv1alpha1.ChangeTransferPolicyStatus{},
 			true,
 		),
+		Entry("fires when status.restore changes, such as a release",
+			promoterv1alpha1.ChangeTransferPolicyStatus{
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", Held: true},
+			},
+			promoterv1alpha1.ChangeTransferPolicyStatus{
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", Held: false},
+			},
+			true,
+		),
+		Entry("fires when a rollback is first recorded in status.restore",
+			promoterv1alpha1.ChangeTransferPolicyStatus{},
+			promoterv1alpha1.ChangeTransferPolicyStatus{
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", Held: true},
+			},
+			true,
+		),
 		Entry("filters out proposed-side churn",
 			promoterv1alpha1.ChangeTransferPolicyStatus{
 				Proposed: promoterv1alpha1.CommitBranchState{Hydrated: promoterv1alpha1.CommitShaState{Sha: "abc"}},
@@ -243,70 +258,6 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 			false,
 		),
 	)
-
-	Describe("restoreActiveCommitEnqueuesChangeTransferPolicyHistoryPredicate", func() {
-		p := restoreActiveCommitEnqueuesChangeTransferPolicyHistoryPredicate()
-
-		It("ignores creates", func() {
-			Expect(p.Create(event.CreateEvent{Object: &promoterv1alpha1.RestoreActiveCommit{}})).To(BeFalse())
-		})
-
-		It("wakes on delete", func() {
-			Expect(p.Delete(event.DeleteEvent{Object: &promoterv1alpha1.RestoreActiveCommit{}})).To(BeTrue())
-		})
-
-		It("ignores generic events", func() {
-			Expect(p.Generic(event.GenericEvent{Object: &promoterv1alpha1.RestoreActiveCommit{}})).To(BeFalse())
-		})
-
-		DescribeTable("updates",
-			func(oldRestoredFrom, newRestoredFrom string, expected bool) {
-				e := event.UpdateEvent{
-					ObjectOld: &promoterv1alpha1.RestoreActiveCommit{Status: promoterv1alpha1.RestoreActiveCommitStatus{RestoredFrom: oldRestoredFrom}},
-					ObjectNew: &promoterv1alpha1.RestoreActiveCommit{Status: promoterv1alpha1.RestoreActiveCommitStatus{RestoredFrom: newRestoredFrom}},
-				}
-				Expect(p.Update(e)).To(Equal(expected))
-			},
-			Entry("fires when the restore is recorded", "", "abc", true),
-			Entry("filters out a status rewrite that leaves restoredFrom unchanged", "abc", "abc", false),
-			Entry("filters out an update before any restore", "", "", false),
-		)
-
-		It("filters out an update of a different type", func() {
-			e := event.UpdateEvent{
-				ObjectOld: &promoterv1alpha1.ChangeTransferPolicy{},
-				ObjectNew: &promoterv1alpha1.ChangeTransferPolicy{},
-			}
-			Expect(p.Update(e)).To(BeFalse())
-		})
-	})
-
-	Describe("mapRestoreActiveCommitToChangeTransferPolicyHistories", func() {
-		r := &ChangeTransferPolicyHistoryReconciler{}
-
-		It("maps a revert to the history object for its strategy and branch", func() {
-			rc := &promoterv1alpha1.RestoreActiveCommit{}
-			rc.Namespace = "dev"
-			rc.Spec.PromotionStrategyRef.Name = "my-strategy"
-			rc.Spec.Branch = "environment/prod"
-			ctpName := utils.ChangeTransferPolicyNameForEnvironment("my-strategy", "environment/prod")
-			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, rc)).To(Equal([]reconcile.Request{{
-				Namespace: "dev",
-				Name:      utils.GetChangeTransferPolicyHistoryName(ctpName),
-			}}))
-		})
-
-		It("maps nothing when the strategy or branch is empty", func() {
-			rc := &promoterv1alpha1.RestoreActiveCommit{}
-			rc.Namespace = "dev"
-			rc.Spec.Branch = "environment/prod"
-			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, rc)).To(BeNil())
-		})
-
-		It("maps nothing for a different type", func() {
-			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, &promoterv1alpha1.ChangeTransferPolicy{})).To(BeNil())
-		})
-	})
 
 	DescribeTable("shouldSkipHistoryRecalculation",
 		func(history []promoterv1alpha1.History, activeSha string, expected bool) {
