@@ -44,7 +44,7 @@ PullRequest object for any promotion whose PullRequest has a new-style name, and
 adopts the same SCM pull request into that object. The ChangeTransferPolicy then has two PullRequests and
 stops promoting, with a Ready condition like `found more than one open PullRequest: <name-a>, <name-b>`.
 
-To recover, remove the extra object without touching the SCM pull request. For each affected
+To recover, close the SCM pull request and remove the object the newer release created. For each affected
 ChangeTransferPolicy:
 
 1. Confirm both PullRequests track the same SCM pull request:
@@ -56,20 +56,24 @@ ChangeTransferPolicy:
 
     If the IDs differ, this is a different problem; don't continue.
 
-2. The older of the two is the one the newer release created. Clear its finalizers and delete it:
+2. Close the pull request in the SCM.
+
+3. Delete the older of the two objects (the one the newer release created), then clear its remaining
+   finalizers:
 
     ```shell
+    kubectl delete pullrequest -n <namespace> <older-name> --wait=false
     kubectl patch pullrequest -n <namespace> <older-name> --type=merge -p '{"metadata":{"finalizers":null}}'
-    kubectl delete pullrequest -n <namespace> <older-name>
     ```
 
-Clearing the finalizers first matters. Deleting the object normally would close the SCM pull request, and
-the deletion could not finish anyway: the ChangeTransferPolicy releases its PullRequest finalizer only when
-it has exactly one PullRequest. Closing and reopening the pull request in the SCM doesn't help for the same
-reason.
+The order matters. Once the object is being deleted, no controller can add a finalizer back. Because the
+pull request is already closed, the PullRequest controller releases its own finalizer without changing
+anything in the SCM. The ChangeTransferPolicy's finalizer has to be cleared by hand: the policy releases it
+only when it has exactly one PullRequest, and the earlier release never manages this object again.
 
-The remaining PullRequest keeps the SCM pull request open and promotion resumes. Upgrading again later needs
-no action: the newer release keeps using that PullRequest under its old name.
+The ChangeTransferPolicy then has one PullRequest and resumes promoting. Reopen the pull request in the SCM
+to keep it, or let the policy open a new one. Upgrading again later needs no action: the newer release
+keeps using the remaining PullRequest under its old name.
 
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
