@@ -4,8 +4,11 @@ import { createRoot } from 'react-dom/client';
 import DetailDrawer from '@lib/components/PromotionExplorer/DetailDrawer/DetailDrawer';
 import type { CellState, CommitRow, EnvColumn } from '@lib/components/PromotionExplorer/types';
 import {
+  buildReleaseRestoredCommitApplyCommand,
   buildRestoreActiveCommitApplyCommand,
+  canShowReleaseCommand,
   canShowRestoreCommand,
+  releaseRestoredCommitResourceName,
   restoreActiveCommitResourceName,
 } from '@lib/components/PromotionExplorer/restoreCommand';
 import { cellKindLabel } from '@lib/components/PromotionExplorer/presentation';
@@ -170,6 +173,53 @@ describe('restoreCommand helpers', () => {
     const hydrated = { sha: HYDRATED_SHA };
     expect(canShowRestoreCommand({ kind: 'failed', hydrated, isLive: true })).toBe(false);
     expect(canShowRestoreCommand({ kind: 'failed', hydrated, isProposed: true })).toBe(false);
+  });
+
+  it('builds a kubectl apply of a ReleaseRestoredCommit naming the strategy and branch', () => {
+    const cmd = buildReleaseRestoredCommitApplyCommand({
+      namespace: 'promoter-system',
+      promotionStrategyName: 'argocon-demo',
+      instanceId: 'team-a',
+      branch: 'environment/staging',
+      restoreSha: HYDRATED_SHA,
+    });
+    expect(cmd).toBe(
+      [
+        "sh -c 'kubectl apply -f - <<EOF",
+        'apiVersion: promoter.argoproj.io/v1alpha1',
+        'kind: ReleaseRestoredCommit',
+        'metadata:',
+        '  name: release-environment-staging-abcdef0',
+        '  namespace: promoter-system',
+        '  labels:',
+        '    promoter.argoproj.io/instance-id: "team-a"',
+        'spec:',
+        '  promotionStrategyRef:',
+        '    name: argocon-demo',
+        '  branch: environment/staging',
+        "EOF'",
+      ].join('\n'),
+    );
+  });
+
+  it('keeps the release resource name inside the DNS-1123 subdomain limit', () => {
+    const name = releaseRestoredCommitResourceName(
+      'environment/'.repeat(40) + 'staging',
+      HYDRATED_SHA,
+    );
+    expect(name.length).toBeLessThanOrEqual(253);
+    expect(name).toMatch(/^release-[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
+    expect(name.endsWith('-abcdef0')).toBe(true);
+  });
+
+  it('offers the release command only on the live cell of a restored rollback', () => {
+    const restored = { state: 'restored', restoreSha: HYDRATED_SHA };
+    expect(canShowReleaseCommand({ isLive: true }, restored)).toBe(true);
+    expect(canShowReleaseCommand({ isLive: false }, restored)).toBe(false);
+    expect(canShowReleaseCommand({ isLive: true }, { ...restored, state: 'released' })).toBe(false);
+    // A RestoreActiveCommit still restoring: nothing recorded to release yet.
+    expect(canShowReleaseCommand({ isLive: true }, { state: 'restoring' })).toBe(false);
+    expect(canShowReleaseCommand({ isLive: true }, undefined)).toBe(false);
   });
 });
 
@@ -341,7 +391,7 @@ describe('DetailDrawer restore command', () => {
     container.remove();
   });
 
-  const render = (cell: CellState) => {
+  const render = (cell: CellState, renderEnvs: EnvColumn[] = envs) => {
     row.cells = { production: cell };
     root = createRoot(container);
     act(() => {
@@ -352,7 +402,7 @@ describe('DetailDrawer restore command', () => {
           branch: 'production',
           namespace: 'promoter-system',
           promotionStrategyName: 'my-strategy',
-          envs,
+          envs: renderEnvs,
           rowsById: new Map([[row.id, row]]),
           width: 420,
           isResizing: false,
@@ -399,6 +449,36 @@ describe('DetailDrawer restore command', () => {
 
     expect(container.querySelector('.hp-drawer__command')).toBeNull();
     expect(container.textContent).not.toContain('Restore this version');
+  });
+
+  it('shows a kubectl apply of a ReleaseRestoredCommit on the live cell while a rollback holds', () => {
+    render(
+      makeCell([], {
+        kind: 'live',
+        health: 'success',
+        isLive: true,
+        hydrated: { sha: HYDRATED_SHA },
+      }),
+      [{ ...envs[0]!, restore: { state: 'restored', restoreSha: HYDRATED_SHA, blockedDryShas: [] } }],
+    );
+    expect(container.textContent).toContain('Release the rollback on production');
+    const command = container.querySelector('.hp-drawer__command')?.textContent ?? '';
+    expect(command).toContain('kind: ReleaseRestoredCommit');
+    expect(command).toContain('  name: release-production-abcdef0');
+    expect(command).toContain('  branch: production');
+  });
+
+  it('hides the release command once the rollback is released', () => {
+    render(
+      makeCell([], {
+        kind: 'live',
+        health: 'success',
+        isLive: true,
+        hydrated: { sha: HYDRATED_SHA },
+      }),
+      [{ ...envs[0]!, restore: { state: 'released', restoreSha: HYDRATED_SHA } }],
+    );
+    expect(container.textContent).not.toContain('Release the rollback');
   });
 
   it('says the proposed commit is held by the RestoreActiveCommit', () => {

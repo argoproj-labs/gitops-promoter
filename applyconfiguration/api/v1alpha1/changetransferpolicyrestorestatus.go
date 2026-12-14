@@ -49,8 +49,8 @@ type ChangeTransferPolicyRestoreStatusApplyConfiguration struct {
 	// the rollback is in force and not released, released once it is. Nothing auto-merges in this
 	// environment unless it is released; pull requests still open, except for BlockedDryShas.
 	State *apiv1alpha1.RestoreState `json:"state,omitempty"`
-	// ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by
-	// hand. Nil while the rollback is not released.
+	// ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, written by a
+	// ReleaseRestoredCommit or by hand. Nil while the rollback is not released.
 	ReleasedAt *v1.Time `json:"releasedAt,omitempty"`
 }
 

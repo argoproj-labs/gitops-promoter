@@ -914,8 +914,8 @@ spec:
                     x-kubernetes-list-type: atomic
                   releasedAt:
                     description: |-
-                      ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by
-                      hand. Nil while the rollback is not released.
+                      ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, written by a
+                      ReleaseRestoredCommit or by hand. Nil while the rollback is not released.
                     format: date-time
                     type: string
                   restoreSha:

@@ -576,6 +576,31 @@ func (in RateLimiterTypes) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReleaseRestoredCommit) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ReleaseRestoredCommit"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReleaseRestoredCommitConfiguration) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ReleaseRestoredCommitConfiguration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReleaseRestoredCommitList) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ReleaseRestoredCommitList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReleaseRestoredCommitSpec) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ReleaseRestoredCommitSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReleaseRestoredCommitStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ReleaseRestoredCommitStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ResponseOutputSpec) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ResponseOutputSpec"
 }
