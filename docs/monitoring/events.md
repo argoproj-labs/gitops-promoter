@@ -32,7 +32,7 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 | Normal     | PromotionStarted    | A new dry sha was detected on the proposed branch and its promotion to the environment started.                  |
 | Normal/Warning | PromotionBlocked | A pending promotion is blocked by a proposed commit status that is not in the `success` phase. Warning when the gate phase is `failure`. |
 | Normal     | PromotionCompleted  | The environment's active branch advanced to a new dry sha.                                                       |
-| Normal     | RestoreSuperseded    | A RestoreActiveCommit whose recorded restore is behind the active tip was deleted. The delete does not unblock that older restore commit. |
+| Normal     | RollbackMarked       | A rollback in force that was written outside Promoter (for example `git revert`) was recorded as a restore: its promotion-history note now carries `Promoter-restored-from`. |
 | Normal     | ResolvedConflict    | A git merge conflict was resolved for a ChangeTransferPolicy.                                                    |
 | Normal     | PullRequestCreated  | A pull request was created for a ChangeTransferPolicy.                                                           |
 | Normal     | PullRequestMerged   | A pull request was merged for a ChangeTransferPolicy.                                                            |
@@ -62,8 +62,7 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 |------------|--------------|-------------|
 | Normal     | Restored     | The active branch was restored to `spec.sha`. The message names the branch and the new restore commit. |
 | Normal     | AlreadyRestored | The active branch already had `spec.sha`'s content, so no commit was written and no dry SHA is blocked. |
-| Normal     | RestoreUnblocked | `spec.blockEnvironment` was set to false and `Promoter-restore-unblocked-at` was stamped on the restore commit's promotion-history note. The RestoreActiveCommit is then deleted. |
-| Normal     | RestoreAlreadyReleased | The RestoreActiveCommit was deleted because the active tip already restores `spec.sha` and its promotion-history note already carries `Promoter-restore-unblocked-at`. The delete does not write that trailer again. |
+| Normal     | RestoreAlreadyReleased | The rollback in force (the active tip, or with an `activePath` the latest commit that changed it) already restores `spec.sha` and its promotion-history note already carries `Promoter-restore-unblocked-at`. Nothing was written, so the release is kept. |
 
 ## TimedCommitStatus
 

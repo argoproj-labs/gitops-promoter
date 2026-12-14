@@ -1,40 +1,75 @@
 # Rolling Back an Environment
 
-A [RestoreActiveCommit](../crd-specs.md#restoreactivecommit) puts one environment's active branch back to a version that was
-promoted earlier, and stops the bad change from being promoted again until you say so. Use it when a change is already
-live and you need the previous version back now, before a fix can go through the normal promotion flow.
+A [RestoreActiveCommit](../crd-specs.md#restoreactivecommit) puts one environment's active branch back to a version that
+was promoted earlier. Use it when a change is already live and you need the previous version back now, before a fix can
+go through the normal promotion flow. Promotion resumes once you release the rollback by stamping its promotion-history
+note yourself (see [Lift the block](#lift-the-block)).
+
+A RestoreActiveCommit runs once and then deletes itself. The rollback and its release are recorded in git, so the
+environment stays held after the RestoreActiveCommit is gone, and a rollback written without Promoter (for example a
+`git revert`) is held the same way.
 
 ## How it works
 
-1. **Restore.** The controller writes a new commit on top of the active branch whose content is the chosen hydrated
-   commit: the whole tree, or only `activePath` when the ChangeTransferPolicy sets one. It is an ordinary commit, not a
-   force-push, so the branch history stays intact. The proposed branch is not touched. The restore commit copies the
-   chosen version's [git trailers](../debugging/git-trailers.md) into its own commit message and its
+1. **Restore.** A RestoreActiveCommit writes a new commit on top of the active branch whose content is the chosen
+   hydrated commit: the whole tree, or only `activePath` when the ChangeTransferPolicy sets one. It is an ordinary
+   commit, not a force-push, so the branch history stays intact. The proposed branch is not touched. The restore commit
+   copies the chosen version's [git trailers](../debugging/git-trailers.md) into its own commit message and its
    promotion-history note into its own note, each with `Promoter-restored-from` added. When the chosen version has no
    note, the note is built from its commit-message trailers instead. The copied pull request details, including
-   `Pull-request-merge-time`, still describe that version's original promotion.
-2. **Block.** Until the restore lands, the RestoreActiveCommit itself blocks every promotion pull request and auto-merge
-   for that environment (there is no marker in git yet). Once `status.restoredFrom` is set, the block moves to the
-   restore commit's promotion-history note: the dry SHA that was live before the restore (also recorded in
-   `status.blockedDrySha`) cannot open a pull request, and nothing is auto-merged, while that note carries
-   `Promoter-restored-from` and lacks `Promoter-restore-unblocked-at`.
-3. **Wait.** A pull request for a newer dry SHA can still open and run its checks, but auto-merge waits until the
-   environment is unblocked.
+   `Pull-request-merge-time`, still describe that version's original promotion. The RestoreActiveCommit records the
+   commit in `status.activeSha`, then deletes itself.
+2. **Hold.** From the moment the RestoreActiveCommit is created until the environment's status shows the restore, no
+   pull request opens and nothing is auto-merged in that environment. After that the rollback itself holds the
+   environment, for as long as it is in force:
+    - Nothing is auto-merged until the rollback is [released](#resuming-promotion).
+    - The dry SHAs the rollback moved off of never open a pull request, and a pull request already open for one of them
+      is never auto-merged, even after the release.
+    - A pull request for a newer dry SHA can still open and run its checks, and you can merge it by hand.
+3. **Release.** You stamp `Promoter-restore-unblocked-at` on the rollback's promotion-history note by hand, with the
+   script under [Lift the block](#lift-the-block). Auto-merge resumes for new dry SHAs.
 
-The restore runs once. `promotionStrategyRef`, `branch`, and `sha` are immutable; to restore a different version,
-create another RestoreActiveCommit. `spec.blockEnvironment` defaults to true and may be changed. Once
-that new restore is the active tip, the ChangeTransferPolicy deletes the previous one. Deletion does not stamp
-`Promoter-restore-unblocked-at`; the new tip stays blocked until its own `spec.blockEnvironment` is set to false. An object that has not recorded `status.activeSha` is left in place, as is one
-whose restore commit is still the tip or is no longer in the repository. If the active branch already has the chosen version's content, nothing is
-written, `status.blockedDrySha` stays empty, and the RestoreActiveCommit emits an `AlreadyRestored` event; the
-auto-merge block still applies while the restore note is blocked (or while the restore is still pending).
+The environment's ChangeTransferPolicy reports the rollback in `status.restore`, and its PromotionStrategy copies it
+to `status.environments[].restore`:
+
+```yaml
+status:
+  restore:
+    restoreSha: 3f1c...       # the rollback commit on the active branch
+    restoredFrom: 9ab2...     # the earlier version it put back
+    blockedDryShas:           # dry SHAs that stay blocked while the rollback is in force, newest first
+      - c0ffee...
+    held: false               # true while nothing auto-merges
+    releasedAt: "2026-12-14T18:03:00Z"
+```
+
+`status.restore` is only `held: true` while a RestoreActiveCommit is still being processed, and is absent when no
+rollback is in force. It is rebuilt from git on every reconcile, so it can lag behind git briefly after a failed
+reconcile.
 
 > [!IMPORTANT]
-> The restore commit is pushed directly to the active branch with the controller's git credentials; it does not go
-> through a pull request. If the active branch is protected against direct pushes, the push is rejected and the
-> RestoreActiveCommit stays `Ready=False`. Allow the controller's identity (for example the GitHub App or deploy key) to
-> bypass that protection. When `activePath` is empty, you can make the same git writes yourself; see
-> [Restoring by hand (no activePath)](#restoring-by-hand-no-activepath).
+> The restore commit, and the note a detected rollback writes, are pushed directly with the controller's git
+> credentials; they do not go through a pull request. If the active branch is protected against direct pushes, the
+> push is rejected and the RestoreActiveCommit stays `Ready=False`. Allow the controller's identity (for example the
+> GitHub App or deploy key) to bypass that protection. You can also make the same git writes yourself; see
+> [Restoring by hand (no activePath)](#restoring-by-hand-no-activepath) and [Lift the block](#lift-the-block).
+
+### On a shared active branch
+
+A rollback is in force while it is the active tip. When the ChangeTransferPolicy sets `activePath`, it is in force
+while it is the latest commit that changed `activePath`, wherever that commit is in the branch's history. This matters
+when several PromotionStrategies share one active branch, each with its own `activePath` (see
+[Structuring your repos](../structuring-your-repos.md)):
+
+- A restore changes only the `activePath` of the PromotionStrategy it was made for, so it restores and holds only that
+  PromotionStrategy. The others keep promoting.
+- Their promotions land on top of the restore commit without changing its `activePath`, so they do not end the hold.
+  The hold ends when the rollback is released, or when a commit changes that `activePath` again, such as a promotion
+  merged by hand.
+- The same holds for any commit that leaves `activePath` alone, such as a change to a file outside it. A rollback that
+  was released stays released under those commits, and stamping the rollback underneath them releases it.
+- A restore that puts back the content `activePath` already has (for example one written by hand as an empty commit)
+  is in force from that commit on, even though it does not change `activePath`.
 
 ## Rolling back
 
@@ -59,38 +94,101 @@ spec:
   sha: <40- or 64-character hydrated SHA>
 ```
 
-When `status.activeSha` is set and the Ready condition is `True`, the active Git branch has been restored. Confirm
-that Argo CD has synced the restore commit (`status.activeSha`) and that the workloads are healthy before you remove
-the promotion block. With auto-sync disabled, a sync window blocking deployment, or a failed rollout, the Git restore
-can succeed while the previous workload is still serving.
+The spec is immutable. To restore a different version, create another RestoreActiveCommit.
 
-The restore also shows up in the environment's promotion history, marked by `restoredFrom`. A `sha` that is not in the active branch's history (for example a commit from another environment's branch or an unmerged pull request) is refused, and the Ready condition is `False` with the reason. A commit that carries `Promoter-restored-from` is itself a restore and is refused. That trailer is written on the restore commit only. The commit the restore moved off does not carry it, so that commit can be restored again. Once the active tip is already the restore of `sha` and its note carries `Promoter-restore-unblocked-at`, another RestoreActiveCommit for that same `sha` deletes itself. Nothing is written and the note is left unchanged, so the unblock stays in history and the object does not stay pending and block promotion. Deleting a RestoreActiveCommit whose restore succeeded does not stamp `Promoter-restore-unblocked-at`.
+The RestoreActiveCommit deletes itself once the restore is pushed and the environment's ChangeTransferPolicy has
+recorded it, which normally takes a few seconds. Its `Restored` event names the restore commit. Then check
+`status.restore` on the ChangeTransferPolicy, or the environment's promotion history, where the restore is marked by
+`restoredFrom`. Confirm that Argo CD has synced the restore commit and that the workloads are healthy before you
+release the hold. With auto-sync disabled, a sync window blocking deployment, or a failed rollout, the git restore can
+succeed while the previous workload is still serving.
+
+When the restore cannot be written, the RestoreActiveCommit stays with `Ready=False` and the reason, and keeps the
+environment held. For example:
+
+- A `sha` that is not in the active branch's history (a commit from another environment's branch, or an unmerged pull
+  request) is refused.
+- A commit that carries `Promoter-restored-from` is itself a restore and is refused. That trailer is written on the
+  restore commit only. The commit the restore moved off of does not carry it, so that commit can be restored again.
+
+Delete a RestoreActiveCommit that is stuck to cancel it. Deleting it before it pushes writes nothing and lifts its
+hold. Deleting it never releases a rollback that is already in git.
+
+Some requests need no new commit. The RestoreActiveCommit then writes nothing and deletes itself the same way:
+
+- The active branch already has the chosen version's content (`AlreadyRestored` event).
+- The rollback in force already restores `sha` and is released (`RestoreAlreadyReleased` event). The release is kept.
 
 > [!NOTE]
-> Creating a RestoreActiveCommit is the authorization boundary: anyone who can create one in the PromotionStrategy's
-> namespace can restore that environment, and the push uses the controller's git credentials. Grant `create` on
-> `restoreactivecommits` accordingly.
+> Creating a RestoreActiveCommit is the authorization boundary for a restore: anyone who can create one in the
+> PromotionStrategy's namespace can restore that environment, and the push uses the controller's git credentials. Grant
+> `create` on `restoreactivecommits` accordingly. Releasing is a note write, so anyone who can push
+> `refs/notes/promoter.history` to the repository can release a rollback.
 
 ## Resuming promotion
 
 > [!WARNING]
-> Deleting the RestoreActiveCommit does **not** by itself put the blocked dry SHA back, and usually does not open a pull
-> request for it at all. The restore commit sits on top of the blocked dry SHA, so when promotions use merge commits the
-> active branch already contains the proposed commit, and no pull request opens for the blocked dry SHA until a new
-> commit lands on the proposed branch. Plan to fix forward.
+> Releasing a rollback does **not** put the blocked dry SHAs back. While the rollback is in force, no pull request
+> opens for them, whether promotions use merge commits, squash merges, or fast forwards. Plan to fix forward: the
+> environment resumes when a newer commit lands on the proposed branch. If the rolled-back version turns out to be fine,
+> [put it back](#putting-the-rolled-back-version-back) instead.
 
 1. Fix forward: get a new dry commit hydrated onto the environment's proposed branch.
-2. Set `spec.blockEnvironment` to `false` on the RestoreActiveCommit. The controller stamps
-   `Promoter-restore-unblocked-at: <RFC3339>` on the restore commit's promotion-history note, then deletes the
-   RestoreActiveCommit. A finalizer blocks that delete until the note is written. Auto-merge is allowed again, and
-   the new commit promotes as usual. The unblock time shows up on the restore history entry as `restoreUnblockedAt`.
-   If the git repository is unreachable, the RestoreActiveCommit stays until the note can be written. Deleting the
-   RestoreActiveCommit while `blockEnvironment` is still true does not stamp the trailer, so deleting the
-   PromotionStrategy leaves the block in place. While the active tip is still that blocked restore, the
-   ChangeTransferPolicy creates a RestoreActiveCommit (with `blockEnvironment` defaulting to true) if one is missing,
-   and setting the field to false on that object is how you release it. A restore done
-   [by hand](#restoring-by-hand-no-activepath) gets that object the same way; you can still stamp the trailer with
-   the script under [Lift the block](#lift-the-block).
+2. Release the rollback by hand: stamp `Promoter-restore-unblocked-at: <RFC3339>` on the promotion-history note of the
+   rollback in force and push `refs/notes/promoter.history`. The script under [Lift the block](#lift-the-block) does
+   this. When the ChangeTransferPolicy sets `activePath`, the commit to stamp is the latest commit on the active branch
+   that changed that path, not necessarily the active tip; set the script's `ACTIVE_PATH` and it finds that commit.
+
+Once the stamp is pushed, auto-merge is allowed again and the new commit promotes as usual. The release time shows up
+as `status.restore.releasedAt` and on the restore's history entry as `restoreUnblockedAt`. The dry SHAs the rollback
+moved off of stay blocked for as long as the rollback is in force, released or not.
+
+## Putting the rolled-back version back
+
+If the version you rolled back from turns out to be fine, create a RestoreActiveCommit whose `sha` is the hydrated
+commit the restore moved off of. For example, after going from A to B and restoring A, restore B. This is a restore
+like any other: it holds the environment and blocks A until you release it.
+
+When you rolled back over more than one version, the versions newer than the one you put back stay blocked instead.
+For example, going from A to B to C, rolling back to A, and then restoring B blocks C, exactly like a rollback from C
+to B.
+
+## Rollbacks written outside Promoter
+
+A rollback does not have to come from a RestoreActiveCommit. When the active branch moves back to content it had
+before, for example after `git revert`, a pull request merged in the SCM without Promoter, or a push, the environment
+is held the same way:
+
+- Nothing is auto-merged until you release it with the [Lift the block](#lift-the-block) script.
+- The dry SHAs the rollback moved off of cannot open a pull request while it is in force.
+- The ChangeTransferPolicy writes the rollback's promotion-history note, with `Promoter-restored-from` naming the
+  earlier commit whose content is back (`RollbackMarked` event), so history and the dashboard show it as a restore.
+
+A rollback is recognized by content, not by who wrote it: the environment's content (the `activePath` directory, or the
+whole branch when `activePath` is empty) matches a version that was on the active branch before the version it
+replaced. Putting a newer version back is not a rollback: going from A to B, back to A, then to B again holds the
+environment only while A is live. When an environment is rolled back twice in a row, every version rolled back over
+stays blocked.
+
+Rollbacks further down the active branch are recorded too. When the ChangeTransferPolicy finds an earlier commit that
+put back content the environment had before, and nothing has marked it yet, it writes that commit's promotion-history
+note with `Promoter-restored-from` the same way. The environment's promotion history then shows every rollback as a
+restore, whoever wrote it. Those commits are no longer live, so they never hold the environment. A commit that already
+has a promotion-history note, or that carries Promoter's commit-message trailers, is left alone.
+
+Limitations:
+
+- Only the last 100 commits of the active branch are compared. A rollback to a version older than that is not
+  recognized unless it was written with a RestoreActiveCommit or the script below.
+- The content has to match exactly. A rollback that only partly undoes a change, or that edits other files in
+  `activePath` at the same time, is an ordinary change.
+- A pull request that Promoter merged is never treated as a rollback, even when it moves the environment to older
+  content (for example after the DRY branch was reset). Those promotions went through the environment's gates.
+  The exception is such a promotion whose promotion-history note was never written and whose commit message lost
+  Promoter's trailers (for example a squash merge that rewrites the message). Nothing in git tells it apart from a
+  hand-written rollback, so it is held like one. Release it with the [Lift the block](#lift-the-block) script.
+- A rollback whose content matches the version waiting on the proposed branch is treated as that promotion, not as a
+  rollback, and does not hold the environment.
 
 ## Restoring by hand (no activePath)
 
@@ -105,13 +203,9 @@ after the fetch is rejected; fetch and run the script again. The note is pushed 
 rejected, that note sits on a commit that never became the tip, and the retry writes a new commit and a new note. The
 proposed branch is left where it is. The author of the new commit is your `user.name` / `user.email`.
 
-Once the note is on the active tip, the ChangeTransferPolicy reads the same gate it reads after a RestoreActiveCommit
-finishes: `Promoter-restored-from` without `Promoter-restore-unblocked-at` blocks auto-merge, and the dry SHA in
-`hydrator.metadata` on the parent commit (the tip this restore moved off of) cannot open a pull request. The
-ChangeTransferPolicy also creates a RestoreActiveCommit for that restore (when the policy has none yet and the tip is
-still blocked), with `spec.blockEnvironment` defaulting to true. Set that field to `false` to lift the block — the controller
-writes the note, then deletes the RestoreActiveCommit. You can still stamp `Promoter-restore-unblocked-at` with the script under
-[Lift the block](#lift-the-block).
+Once the restore is on the active branch, the environment is held exactly as after a RestoreActiveCommit: nothing is
+auto-merged until the rollback is released, and the dry SHA in `hydrator.metadata` on the parent commit (the tip this
+restore moved off of) cannot open a pull request. Release it with the script under [Lift the block](#lift-the-block).
 
 The new commit message copies the target commit's [message trailers](../debugging/git-trailers.md). The new note copies
 the target's promotion-history note, with `Promoter-restored-from` set to the target SHA. When that note is missing,
@@ -236,19 +330,26 @@ branch's history is refused.
 
 ### Lift the block
 
-This stamps `Promoter-restore-unblocked-at` on the restore commit's note, which is the write the RestoreActiveCommit
-controller makes when `spec.blockEnvironment` is set to `false`. The commit message stays as it is. The trailer is note-only.
+This stamps `Promoter-restore-unblocked-at` on the rollback's promotion-history note, which releases the rollback. The
+commit message stays as it is: the stamp is written to the note only.
 
-[Resuming promotion](#resuming-promotion) still applies: the stamp allows auto-merge again, and the blocked dry SHA
-stays contained in the active branch until a new commit lands on the proposed branch.
+[Resuming promotion](#resuming-promotion) still applies: the stamp allows auto-merge again, and the blocked dry SHAs
+are not proposed again while the rollback is in force.
 
-`RESTORE_SHA` defaults to the current active tip. Set it when the restore commit you are releasing is an older one.
+Set `ACTIVE_PATH` to the ChangeTransferPolicy's `activePath`, or leave it empty when it has none. `RESTORE_SHA`
+defaults to the commit the environment's hold is read from: the latest commit on the active branch that changed
+`ACTIVE_PATH`, or the active tip when `ACTIVE_PATH` is empty. Set it yourself to release an older rollback.
+
+The commit does not need `Promoter-restored-from`: a rollback written outside Promoter is released by the stamp alone.
+The script adds the stamp to the commit's existing note, or, when it has none, writes a note built from the commit's
+trailers plus the stamp. Stamping a commit that is not a rollback has no effect on promotion.
 
 ```bash
 #!/bin/bash
 set -euo pipefail
 
 ACTIVE_BRANCH="environment/production"
+ACTIVE_PATH=""
 RESTORE_SHA=""
 
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
@@ -268,20 +369,28 @@ trailer_json() {
 }
 
 git fetch origin "$ACTIVE_BRANCH"
-git fetch origin "+${NOTES_REF}:${NOTES_REF}"
+if git ls-remote --exit-code origin "$NOTES_REF" >/dev/null 2>&1; then
+  git fetch origin "+${NOTES_REF}:${NOTES_REF}"
+fi
 
 if [[ -z "$RESTORE_SHA" ]]; then
-  RESTORE_SHA=$(git rev-parse "origin/${ACTIVE_BRANCH}")
+  if [[ -n "$ACTIVE_PATH" ]]; then
+    RESTORE_SHA=$(git log -1 --first-parent --format=%H "origin/${ACTIVE_BRANCH}" -- ":(literal)${ACTIVE_PATH}")
+  else
+    RESTORE_SHA=$(git rev-parse "origin/${ACTIVE_BRANCH}")
+  fi
+fi
+if [[ -z "$RESTORE_SHA" ]]; then
+  echo "no commit on ${ACTIVE_BRANCH} changed ${ACTIVE_PATH}" >&2
+  exit 1
 fi
 
 raw=$(git notes --ref="$NOTES_REF" show "$RESTORE_SHA" 2>/dev/null || true)
 if printf '%s' "$raw" | jq -e 'type == "object" and length > 0' >/dev/null 2>&1; then
   note=$raw
-elif git log -1 --format=%B "$RESTORE_SHA" | git interpret-trailers --only-trailers | grep -q '^Promoter-restored-from:'; then
-  note=$(trailer_json "$RESTORE_SHA")
 else
-  echo "${RESTORE_SHA} is not a restore commit" >&2
-  exit 1
+  # No note yet: keep the commit's own trailers (none for a git revert) alongside the stamp.
+  note=$(trailer_json "$RESTORE_SHA")
 fi
 
 if printf '%s' "$note" | jq -e '."Promoter-restore-unblocked-at" | length > 0' >/dev/null; then

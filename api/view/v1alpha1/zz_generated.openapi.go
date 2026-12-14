@@ -60,6 +60,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		apiv1alpha1.ChangeTransferPolicyHistorySpec{}.OpenAPIModelName():                      schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyHistorySpec(ref),
 		apiv1alpha1.ChangeTransferPolicyHistoryStatus{}.OpenAPIModelName():                    schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyHistoryStatus(ref),
 		apiv1alpha1.ChangeTransferPolicyList{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyList(ref),
+		apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName():                    schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyRestoreStatus(ref),
 		apiv1alpha1.ChangeTransferPolicySpec{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicySpec(ref),
 		apiv1alpha1.ChangeTransferPolicyStatus{}.OpenAPIModelName():                           schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatus(ref),
 		apiv1alpha1.ClusterAzureDevOps{}.OpenAPIModelName():                                   schema_argoproj_labs_gitops_promoter_api_v1alpha1_ClusterAzureDevOps(ref),
@@ -1496,6 +1497,69 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyList(
 	}
 }
 
+func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyRestoreStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git (promotion-history notes and hydrator.metadata), never this struct, so it can be stale after a failed reconcile and is rebuilt on the next one.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"restoreSha": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RestoreSha is the commit on the active branch that rolled activePath back: the latest first-parent commit that changed activePath (the tip when activePath is empty). It is either a Promoter restore commit or a rollback pushed outside Promoter (for example git revert) that was detected by content. Empty while a RestoreActiveCommit is pending.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"restoredFrom": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RestoredFrom is the earlier hydrated commit whose activePath content RestoreSha put back. It is read from Promoter-restored-from when the commit is marked, otherwise from content detection.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"blockedDryShas": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was rolled back more than once in a row, every version rolled back over is listed. While the rollback is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has been released. Dry SHAs whose hydrator.metadata could not be read are left out.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"held": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is pending, and while the rollback is in force and not released.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"releasedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by hand. Nil while the rollback is not released.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"held"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
 func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1628,6 +1692,12 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatu
 							Ref:         ref(apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName()),
 						},
 					},
+					"restore": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Restore is the rollback state of this environment's activePath, read from git on every reconcile. Nil when no rollback is in force and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only held is set (true).",
+							Ref:         ref(apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1662,7 +1732,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatu
 			},
 		},
 		Dependencies: []string{
-			apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName(), apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -3276,6 +3346,12 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_EnvironmentStatus(ref com
 							Ref:         ref(apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName()),
 						},
 					},
+					"restore": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Restore is the rollback state of this environment, copied from its ChangeTransferPolicy's status.restore. Nil when no rollback is in force and no RestoreActiveCommit is pending.",
+							Ref:         ref(apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName()),
+						},
+					},
 					"lastHealthyDryShas": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LastHealthyDryShas is a list of dry commits that were observed to be healthy in the environment.",
@@ -3294,7 +3370,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_EnvironmentStatus(ref com
 			},
 		},
 		Dependencies: []string{
-			apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.HealthyDryShas{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName()},
+			apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName(), apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.HealthyDryShas{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName()},
 	}
 }
 
@@ -4432,7 +4508,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_History(ref common.Refere
 					},
 					"restoreUnblockedAt": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RestoreUnblockedAt is set on a restore entry once spec.blockEnvironment is false and the controller has stamped Promoter-restore-unblocked-at on the restore commit's promotion-history note (RFC 3339). While restoredFrom is set and this field is empty, auto-merge is blocked and the dry SHA the restore moved off of is blocked from opening a pull request.",
+							Description: "RestoreUnblockedAt is Promoter-restore-unblocked-at from the restore commit's promotion-history note (RFC 3339): when the rollback was released, pushed by hand. While the restore is in force and this field is empty, auto-merge is blocked. The dry SHAs the restore moved off of stay blocked from opening a pull request either way.",
 							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
 						},
 					},
@@ -5597,7 +5673,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_RestoreActiveCommit(ref c
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RestoreActiveCommit restores one environment's active branch to a previously hydrated commit and records the dry SHA that was on the active branch then, so that dry SHA is not promoted again. Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the strategy's namespace can restore that environment, and the controller's git credentials perform the push. The controller sets the environment's ChangeTransferPolicy as owner, so deleting the policy removes its restores.",
+				Description: "RestoreActiveCommit restores one environment's active branch to a previously hydrated commit, then deletes itself. It is a one-shot git operation: the hold it puts on the environment lives in git (the restore commit's promotion-history note) and is lifted by pushing Promoter-restore-unblocked-at onto that note. Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the strategy's namespace can restore that environment, and the controller's git credentials perform the push.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -5715,7 +5791,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_RestoreActiveCommitSpec(r
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. promotionStrategyRef, branch, and sha are immutable: the restore runs once, and status.blockedDrySha is read from the active tip it moved off of, so pointing an existing RestoreActiveCommit at a different sha, strategy, or branch would lose track of what dry SHA it moved off. To restore something else, create a new RestoreActiveCommit. blockEnvironment may change.",
+				Description: "RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. The whole spec is immutable: a RestoreActiveCommit performs one restore and then deletes itself. To restore something else, create a new RestoreActiveCommit.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"promotionStrategyRef": {
@@ -5735,16 +5811,9 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_RestoreActiveCommitSpec(r
 					},
 					"sha": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Sha is the hydrated commit to restore onto the active branch. It must already be in the active branch's history (the tip or one of its ancestors); any other commit is refused. A commit that carries Promoter-restored-from is itself a restore and is refused. Once the active tip already restores this sha and its note carries Promoter-restore-unblocked-at, another RestoreActiveCommit for the same sha deletes itself without writing a commit or changing that note, so it does not stay and block promotion. Otherwise the controller writes a new commit (the commit's tree, or only activePath when the policy sets one) parented on the current active tip and records a promotion-history note with Promoter-restored-from. When the active branch already has that content, nothing is written. The proposed branch is left as the hydrator wrote it. The ChangeTransferPolicy does not open a promotion pull request that would put the active branch's dry SHA back. A pull request for a different proposed dry SHA may open, but nothing is auto-merged while this RestoreActiveCommit exists. Deleting it lifts that block but does not by itself propose the blocked dry SHA again; see status.blockedDrySha. The restore runs once. Later promotions are left alone.",
+							Description: "Sha is the hydrated commit to restore onto the active branch. It must already be in the active branch's history (the tip or one of its ancestors); any other commit is refused. A commit that carries Promoter-restored-from is itself a restore and is refused. The controller writes a new commit (the commit's tree, or only activePath when the policy sets one) parented on the current active tip, with a promotion-history note that carries Promoter-restored-from. When the active branch already has that content, nothing is written. The proposed branch is left as the hydrator wrote it.\n\nThe restore holds the environment until it is released by pushing Promoter-restore-unblocked-at onto its note: nothing is auto-merged, and the dry SHAs the restore moved off of get no pull request. The hold is read from git, not from this object, which deletes itself once the restore is written.",
 							Default:     "",
 							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"blockEnvironment": {
-						SchemaProps: spec.SchemaProps{
-							Description: "BlockEnvironment blocks promotion for this environment while true. It defaults to true. Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history note and delete this object. Deleting it while the field is still true does not stamp that trailer, so deleting the PromotionStrategy cannot release the block. While the active tip is still a blocked restore, the ChangeTransferPolicy recreates this object (with the default true) so the field can be set false again.",
-							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
@@ -5773,21 +5842,14 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_RestoreActiveCommitStatus
 					},
 					"activeSha": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ActiveSha is the commit on the active branch after a successful restore.",
+							Description: "ActiveSha is the active-branch commit this RestoreActiveCommit finished on: the restore commit it wrote, the restore commit already in place, or the untouched active tip when the branch already had spec.sha's content. Once it is set the restore is done, and the object deletes itself on the next reconcile. The ChangeTransferPolicy keeps its finalizer on this object until its own status has caught up with this commit.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"blockedDrySha": {
 						SchemaProps: spec.SchemaProps{
-							Description: "BlockedDrySha is the dry SHA read from hydrator.metadata on the active tip that this restore moved off of. The ChangeTransferPolicy does not open a promotion pull request while its proposed dry SHA still equals this value, so the blocked dry SHA is not put back. A different proposed dry SHA may open a pull request, but nothing is auto-merged until spec.blockEnvironment is set to false. That stamps Promoter-restore-unblocked-at and deletes this object. Deleting it while the field is still true does not stamp the trailer, so the block stays. Empty when that active tip had no hydrator.metadata, or when the active branch already had spec.sha's content so nothing was moved off it. A promotion pull request only opens when the proposed branch has a commit the active branch does not already contain. The restore commit is parented on the tip it moved off of, so when that tip already contains the proposed commit (a merge-commit promotion), this dry SHA is not proposed again until the hydrator writes a new commit to the proposed branch.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"restoredFrom": {
-						SchemaProps: spec.SchemaProps{
-							Description: "RestoredFrom is the spec.sha this status applied. It is written in the same status update as activeSha and blockedDrySha, so it alone marks the restore as done. While it matches spec.sha the controller does not restore again, so a later promotion is not overwritten on resync.",
+							Description: "BlockedDrySha is the dry SHA read from hydrator.metadata on the commit this restore moved off of. Empty when that commit had no hydrator.metadata, or when nothing was written. The ChangeTransferPolicy reads the blocked dry SHAs from git, not from this field.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -7768,7 +7830,7 @@ func schema_gitops_promoter_api_view_v1alpha1_PromotionStrategyDetails(ref commo
 					},
 					"restoreActiveCommits": {
 						SchemaProps: spec.SchemaProps{
-							Description: "RestoreActiveCommits are the RestoreActiveCommits whose spec.promotionStrategyRef names this PromotionStrategy. While one exists for an environment, its promotions are not auto-merged.",
+							Description: "RestoreActiveCommits are the RestoreActiveCommits whose spec.promotionStrategyRef names this PromotionStrategy. Each one is short-lived: it restores the active branch, then deletes itself. While one exists for an environment, nothing is promoted there.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

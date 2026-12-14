@@ -21,15 +21,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
-
-// RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. promotionStrategyRef,
-// branch, and sha are immutable: the restore runs once, and status.blockedDrySha is read from the
-// active tip it moved off of, so pointing an existing RestoreActiveCommit at a different sha,
-// strategy, or branch would lose track of what dry SHA it moved off. To restore something else, create a new
-// RestoreActiveCommit. blockEnvironment may change.
-// +kubebuilder:validation:XValidation:rule="self.promotionStrategyRef == oldSelf.promotionStrategyRef && self.branch == oldSelf.branch && self.sha == oldSelf.sha",message="promotionStrategyRef, branch, and sha are immutable; create a new RestoreActiveCommit to restore a different commit, strategy, or branch"
+// RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. The whole spec is
+// immutable: a RestoreActiveCommit performs one restore and then deletes itself. To restore
+// something else, create a new RestoreActiveCommit.
+// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; create a new RestoreActiveCommit to restore a different commit, strategy, or branch"
 type RestoreActiveCommitSpec struct {
 	// PromotionStrategyRef selects the PromotionStrategy that owns the environment to restore.
 	// +kubebuilder:validation:Required
@@ -48,40 +43,20 @@ type RestoreActiveCommitSpec struct {
 
 	// Sha is the hydrated commit to restore onto the active branch. It must already be in the active
 	// branch's history (the tip or one of its ancestors); any other commit is refused. A commit that
-	// carries Promoter-restored-from is itself a restore and is refused. Once the active tip already
-	// restores this sha and its note carries Promoter-restore-unblocked-at, another RestoreActiveCommit
-	// for the same sha deletes itself without writing a commit or changing that note, so it does not
-	// stay and block promotion. Otherwise the controller writes a new commit (the commit's tree, or only
-	// activePath when the policy sets
-	// one) parented on the current active tip and records a promotion-history note with
-	// Promoter-restored-from. When the active branch already has that content, nothing is written.
-	// The proposed branch is left as the hydrator wrote it. The ChangeTransferPolicy does not open
-	// a promotion pull request that would put the active branch's dry SHA back. A pull request
-	// for a different proposed dry SHA may open, but nothing is auto-merged while this
-	// RestoreActiveCommit exists. Deleting it lifts that block but does not by itself propose the
-	// blocked dry SHA again; see status.blockedDrySha.
-	// The restore runs once. Later promotions are left alone.
+	// carries Promoter-restored-from is itself a restore and is refused. The controller writes a new
+	// commit (the commit's tree, or only activePath when the policy sets one) parented on the current
+	// active tip, with a promotion-history note that carries Promoter-restored-from. When the active
+	// branch already has that content, nothing is written. The proposed branch is left as the hydrator
+	// wrote it.
+	//
+	// The restore holds the environment until it is released by pushing Promoter-restore-unblocked-at onto its note: nothing is
+	// auto-merged, and the dry SHAs the restore moved off of get no pull request. The hold is read from
+	// git, not from this object, which deletes itself once the restore is written.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=40
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	Sha string `json:"sha"`
-
-	// BlockEnvironment blocks promotion for this environment while true. It defaults to true.
-	// Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history
-	// note and delete this object. Deleting it while the field is still true does not stamp that
-	// trailer, so deleting the PromotionStrategy cannot release the block. While the active tip is
-	// still a blocked restore, the ChangeTransferPolicy recreates this object (with the default true)
-	// so the field can be set false again.
-	// +kubebuilder:default=true
-	// +optional
-	BlockEnvironment *bool `json:"blockEnvironment,omitempty"`
-}
-
-// BlocksEnvironment reports whether this restore should keep blocking promotion. A nil
-// BlockEnvironment is true, matching the CRD default, so an object that omits the field stays blocked.
-func (s *RestoreActiveCommitSpec) BlocksEnvironment() bool {
-	return s.BlockEnvironment == nil || *s.BlockEnvironment
 }
 
 // RestoreActiveCommitStatus defines the observed state of RestoreActiveCommit.
@@ -93,39 +68,25 @@ type RestoreActiveCommitStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// ActiveSha is the commit on the active branch after a successful restore.
+	// ActiveSha is the active-branch commit this RestoreActiveCommit finished on: the restore commit it
+	// wrote, the restore commit already in place, or the untouched active tip when the branch already
+	// had spec.sha's content. Once it is set the restore is done, and the object deletes itself on the
+	// next reconcile. The ChangeTransferPolicy keeps its finalizer on this object until its own status
+	// has caught up with this commit.
 	// +optional
 	// +kubebuilder:validation:MinLength=40
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	ActiveSha string `json:"activeSha,omitempty"`
 
-	// BlockedDrySha is the dry SHA read from hydrator.metadata on the active tip that this restore
-	// moved off of. The ChangeTransferPolicy does not open a promotion pull request while its
-	// proposed dry SHA still equals this value, so the blocked dry SHA is not put back. A different
-	// proposed dry SHA may open a pull request, but nothing is auto-merged until spec.blockEnvironment
-	// is set to false. That stamps Promoter-restore-unblocked-at and deletes this object. Deleting it
-	// while the field is still true does not stamp the trailer, so the block stays. Empty when that
-	// active tip had no hydrator.metadata, or when the active branch already had spec.sha's content
-	// so nothing was moved off it. A
-	// promotion pull request only opens when the proposed branch has a commit the
-	// active branch does not already contain. The restore commit is parented on the tip it moved
-	// off of, so when that tip already contains the proposed commit (a merge-commit promotion),
-	// this dry SHA is not proposed again until the hydrator writes a new commit to the proposed branch.
+	// BlockedDrySha is the dry SHA read from hydrator.metadata on the commit this restore moved off of.
+	// Empty when that commit had no hydrator.metadata, or when nothing was written. The
+	// ChangeTransferPolicy reads the blocked dry SHAs from git, not from this field.
 	// +optional
 	// +kubebuilder:validation:MinLength=40
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	BlockedDrySha string `json:"blockedDrySha,omitempty"`
-
-	// RestoredFrom is the spec.sha this status applied. It is written in the same status update as
-	// activeSha and blockedDrySha, so it alone marks the restore as done. While it matches spec.sha
-	// the controller does not restore again, so a later promotion is not overwritten on resync.
-	// +optional
-	// +kubebuilder:validation:MinLength=40
-	// +kubebuilder:validation:MaxLength=64
-	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
-	RestoredFrom string `json:"restoredFrom,omitempty"`
 
 	// Conditions represent the latest available observations of an object's state.
 	// +listType=map
@@ -162,11 +123,11 @@ func (r *RestoreActiveCommit) SetStatusInstanceID(v *string) {
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 
-// RestoreActiveCommit restores one environment's active branch to a previously hydrated commit and records
-// the dry SHA that was on the active branch then, so that dry SHA is not promoted again.
+// RestoreActiveCommit restores one environment's active branch to a previously hydrated commit, then
+// deletes itself. It is a one-shot git operation: the hold it puts on the environment lives in git (the
+// restore commit's promotion-history note) and is lifted by pushing Promoter-restore-unblocked-at onto that note.
 // Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the
 // strategy's namespace can restore that environment, and the controller's git credentials perform the push.
-// The controller sets the environment's ChangeTransferPolicy as owner, so deleting the policy removes its restores.
 // +kubebuilder:printcolumn:name="Strategy",type=string,JSONPath=`.spec.promotionStrategyRef.name`
 // +kubebuilder:printcolumn:name="Branch",type=string,JSONPath=`.spec.branch`
 // +kubebuilder:printcolumn:name="Sha",type=string,JSONPath=`.spec.sha`,priority=1
