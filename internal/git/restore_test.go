@@ -537,6 +537,39 @@ var _ = Describe("RestoreActiveBranch", func() {
 			Expect(mustGit(workDir, "ls-remote", "origin", git.PromoterHistoryNotesRef)).To(Equal(before), "nothing pushed again")
 		})
 
+		It("backfills the same tip again in another repository", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			a := writeDry(dryA, "promote a")
+			writeDry(dryB, "promote b")
+			revert := writeDry(dryA, "Revert b")
+			writeDry(dryC, "promote c")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+			tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+
+			By("Pushing the same commits to a second repository, which has its own notes ref")
+			mirrorDir, err := os.MkdirTemp("", "git-restore-mirror-*")
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _ = os.RemoveAll(mirrorDir) })
+			mustGit(mirrorDir, "init", "--bare")
+			mustGit(workDir, "push", mirrorDir, "environment/development")
+
+			marked, err := newOps().BackfillRestoreNotes(GinkgoT().Context(), tip, "environment/development", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(marked).To(Equal(1))
+
+			mirror := git.NewEnvironmentOperations(repo, &fakeGitProvider{tempDirPath: mirrorDir}, "default/restore-mirror-"+tip)
+			Expect(mirror.CloneRepo(GinkgoT().Context())).To(Succeed())
+			DeferCleanup(func() { _ = mirror.RemoveClone() })
+			marked, err = mirror.BackfillRestoreNotes(GinkgoT().Context(), tip, "environment/development", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(marked).To(Equal(1))
+
+			Expect(mirror.FetchNotes(GinkgoT().Context())).To(Succeed())
+			note, err := mirror.GetHistoryNote(GinkgoT().Context(), revert)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(note).To(HaveKeyWithValue(constants.TrailerRestoredFrom, []string{a}))
+		})
+
 		It("reuses the rollback-detection walk for the same tip on the same instance", func() {
 			mustGit(workDir, "checkout", "-b", "environment/development")
 			first := writeDry(dryA, "promote a")
