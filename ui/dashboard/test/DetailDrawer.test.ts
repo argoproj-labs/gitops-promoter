@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, it, beforeEach, afterEach, expect } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -89,17 +93,17 @@ describe('restoreCommand helpers', () => {
     });
 
     expect(cmd).toBe(
-      `sh -c 'kubectl apply -f - <<EOF\n${[
+      `sh -c 'kubectl apply -f - <<'\\''EOF'\\''\n${[
         'apiVersion: promoter.argoproj.io/v1alpha1',
         'kind: RestoreActiveCommit',
         'metadata:',
         '  name: restore-environment-staging-abcdef0',
-        '  namespace: promoter-system',
+        '  namespace: "promoter-system"',
         'spec:',
         '  promotionStrategyRef:',
-        '    name: argocon-demo',
-        '  branch: environment/staging',
-        `  sha: ${HYDRATED_SHA}`,
+        '    name: "argocon-demo"',
+        '  branch: "environment/staging"',
+        `  sha: "${HYDRATED_SHA}"`,
       ].join('\n')}\nEOF'`,
     );
     expect(cmd).not.toContain('git ');
@@ -117,7 +121,7 @@ describe('restoreCommand helpers', () => {
     // Quoted so a numeric-looking id stays a string label value.
     expect(cmd).toContain(
       [
-        '  namespace: promoter-system',
+        '  namespace: "promoter-system"',
         '  labels:',
         '    promoter.argoproj.io/instance-id: "123"',
         'spec:',
@@ -135,9 +139,70 @@ describe('restoreCommand helpers', () => {
     });
     const lines = cmd.split('\n');
 
-    expect(lines[0]).toBe("sh -c 'kubectl apply -f - <<EOF");
+    // The quoted delimiter stops the shell expanding anything in the manifest.
+    expect(lines[0]).toBe(`sh -c 'kubectl apply -f - <<'\\''EOF'\\''`);
     expect(lines.at(-1)).toBe("EOF'");
     expect(lines.slice(1, -1).join('\n')).not.toContain("'");
+  });
+
+  describe('with values the shell or YAML would otherwise interpret', () => {
+    const hostileBranch = "env/$(touch pwned)`touch pwned2`$HOME'; touch pwned3; ' #x: y\\n";
+    const hostile = {
+      namespace: 'promoter-system',
+      promotionStrategyName: "it's: $(touch pwned4)",
+      instanceId: '$(touch pwned5)',
+      branch: hostileBranch,
+    };
+
+    // Runs the command the way a paste would, with a kubectl that prints the manifest it is given.
+    const run = (cmd: string) => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'restore-command-'));
+      try {
+        writeFileSync(path.join(dir, 'kubectl'), '#!/bin/sh\ncat\n', { mode: 0o755 });
+        const manifest = execFileSync('sh', ['-c', cmd], {
+          cwd: dir,
+          env: { PATH: `${dir}:${process.env.PATH}`, HOME: '/expanded-home' },
+          encoding: 'utf8',
+        });
+        return { manifest, files: readdirSync(dir) };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    it.each([
+      [
+        'RestoreActiveCommit',
+        () => buildRestoreActiveCommitApplyCommand({ ...hostile, sha: HYDRATED_SHA }),
+      ],
+      [
+        'ReleaseRestoredCommit',
+        () => buildReleaseRestoredCommitApplyCommand({ ...hostile, restoreSha: HYDRATED_SHA }),
+      ],
+    ])('hands kubectl the %s manifest unchanged and runs nothing else', (_kind, build) => {
+      const { manifest, files } = run(build());
+
+      expect(files).toEqual(['kubectl']);
+      expect(manifest).toContain(`  branch: ${JSON.stringify(hostileBranch)}\n`);
+      expect(manifest).toContain(`    name: ${JSON.stringify(hostile.promotionStrategyName)}\n`);
+      expect(manifest).toContain(
+        `    promoter.argoproj.io/instance-id: ${JSON.stringify(hostile.instanceId)}\n`,
+      );
+      expect(manifest).not.toContain('/expanded-home');
+    });
+
+    it('quotes values YAML would read as another type or as a comment', () => {
+      const cmd = buildRestoreActiveCommitApplyCommand({
+        namespace: 'promoter-system',
+        promotionStrategyName: 'true',
+        branch: 'release #1',
+        sha: '1234567890123456789012345678901234567890',
+      });
+
+      expect(cmd).toContain('    name: "true"\n');
+      expect(cmd).toContain('  branch: "release #1"\n');
+      expect(cmd).toContain('  sha: "1234567890123456789012345678901234567890"\n');
+    });
   });
 
   it('keeps the resource name inside the DNS-1123 subdomain limit', () => {
@@ -185,18 +250,18 @@ describe('restoreCommand helpers', () => {
     });
     expect(cmd).toBe(
       [
-        "sh -c 'kubectl apply -f - <<EOF",
+        `sh -c 'kubectl apply -f - <<'\\''EOF'\\''`,
         'apiVersion: promoter.argoproj.io/v1alpha1',
         'kind: ReleaseRestoredCommit',
         'metadata:',
         '  name: release-environment-staging-abcdef0',
-        '  namespace: promoter-system',
+        '  namespace: "promoter-system"',
         '  labels:',
         '    promoter.argoproj.io/instance-id: "team-a"',
         'spec:',
         '  promotionStrategyRef:',
-        '    name: argocon-demo',
-        '  branch: environment/staging',
+        '    name: "argocon-demo"',
+        '  branch: "environment/staging"',
         "EOF'",
       ].join('\n'),
     );
@@ -430,9 +495,9 @@ describe('DetailDrawer restore command', () => {
     expect(command).not.toBeNull();
     expect(command?.textContent).toContain('kubectl apply -f -');
     expect(command?.textContent).toContain('kind: RestoreActiveCommit');
-    expect(command?.textContent).toContain('name: my-strategy');
-    expect(command?.textContent).toContain('branch: production');
-    expect(command?.textContent).toContain(`sha: ${HYDRATED_SHA}`);
+    expect(command?.textContent).toContain('name: "my-strategy"');
+    expect(command?.textContent).toContain('branch: "production"');
+    expect(command?.textContent).toContain(`sha: "${HYDRATED_SHA}"`);
     expect(command?.textContent).not.toContain('git ');
     expect(container.textContent).toContain('Restore this version on production');
     expect(container.querySelector('.hp-drawer__restore-note')).toBeNull();
@@ -465,7 +530,7 @@ describe('DetailDrawer restore command', () => {
     const command = container.querySelector('.hp-drawer__command')?.textContent ?? '';
     expect(command).toContain('kind: ReleaseRestoredCommit');
     expect(command).toContain('  name: release-production-abcdef0');
-    expect(command).toContain('  branch: production');
+    expect(command).toContain('  branch: "production"');
   });
 
   it('hides the release command once the rollback is released', () => {
