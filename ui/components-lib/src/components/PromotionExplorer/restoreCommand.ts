@@ -93,9 +93,9 @@ export function buildRestoreActiveCommitApplyCommand(input: RestoreActiveCommitA
     ...metadata(name, input),
     'spec:',
     '  promotionStrategyRef:',
-    `    name: ${input.promotionStrategyName}`,
-    `  branch: ${input.branch}`,
-    `  sha: ${input.sha}`,
+    `    name: ${yamlString(input.promotionStrategyName)}`,
+    `  branch: ${yamlString(input.branch)}`,
+    `  sha: ${yamlString(input.sha)}`,
   ]);
 }
 
@@ -124,8 +124,8 @@ export function buildReleaseRestoredCommitApplyCommand(
     ...metadata(name, input),
     'spec:',
     '  promotionStrategyRef:',
-    `    name: ${input.promotionStrategyName}`,
-    `  branch: ${input.branch}`,
+    `    name: ${yamlString(input.promotionStrategyName)}`,
+    `  branch: ${yamlString(input.branch)}`,
   ]);
 }
 
@@ -133,12 +133,31 @@ function metadata(name: string, input: { namespace: string; instanceId?: string 
   return [
     'metadata:',
     `  name: ${name}`,
-    `  namespace: ${input.namespace}`,
-    ...(input.instanceId ? ['  labels:', `    ${INSTANCE_ID_LABEL}: "${input.instanceId}"`] : []),
+    `  namespace: ${yamlString(input.namespace)}`,
+    ...(input.instanceId
+      ? ['  labels:', `    ${INSTANCE_ID_LABEL}: ${yamlString(input.instanceId)}`]
+      : []),
   ];
 }
 
-/** Wrapped in `sh -c` so the heredoc is accepted when pasted into bash, zsh, or fish. */
+/**
+ * A YAML double-quoted scalar, so a value is read as that exact string whatever it contains
+ * (`#`, `: `, a leading `*`, or text that looks like a number or a boolean). JSON strings are
+ * valid YAML ones.
+ */
+function yamlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+/**
+ * Wrapped in `sh -c` so the heredoc is accepted when pasted into bash, zsh, or fish.
+ *
+ * The manifest holds values read from the cluster (branch, names), so the shell must not
+ * interpret any of it: the heredoc delimiter is quoted, which stops `$`, backtick and backslash
+ * expansion in the body, and each single quote is written as `'\''` so it cannot end the
+ * `sh -c` argument.
+ */
 function applyCommand(lines: string[]): string {
-  return `sh -c 'kubectl apply -f - <<EOF\n${lines.join('\n')}\nEOF'`;
+  const body = lines.join('\n').replace(/'/g, `'\\''`);
+  return `sh -c 'kubectl apply -f - <<'\\''EOF'\\''\n${body}\nEOF'`;
 }
