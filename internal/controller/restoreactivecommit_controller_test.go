@@ -1570,7 +1570,7 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 	var gitOps *git.EnvironmentOperations
 	var ctp *promoterv1alpha1.ChangeTransferPolicy
 	var rrc *promoterv1alpha1.ReleaseRestoredCommit
-	var mergeSha string
+	var firstSha, mergeSha string
 
 	mustRunGit := func(dir string, args ...string) string {
 		GinkgoHelper()
@@ -1632,7 +1632,7 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 
 		// The active branch runs dry-1, then dry-2, then a pull request merges dry-1 again (the DRY branch
 		// was reset and promoted). The merge commit carries no promotion trailers and no note yet.
-		commitVersion("dry-1-sha", "v1")
+		firstSha = commitVersion("dry-1-sha", "v1")
 		mustRunGit(workDir, "branch", "-M", activeBranch)
 		commitVersion("dry-2-sha", "v2")
 		mergeSha = commitVersion("dry-1-sha", "Merge pull request #42")
@@ -1702,6 +1702,18 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 		note, err := fetchPromotionHistoryNote(ctx, workDir, mergeSha)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(note).To(Equal(promotion), "a release overwrote a promotion's note")
+	})
+
+	It("reads the proposed commit from git, not from a status that has fallen behind", func() {
+		// The status still names a proposed commit with the rollback's content; the proposed branch has
+		// since moved to dry-3. The ChangeTransferPolicy's gate reads the branch, so it holds this rollback.
+		ctp.Status.Proposed.Hydrated.Sha = firstSha
+
+		Expect(release(mergedPR())).To(Succeed())
+
+		note, err := fetchPromotionHistoryNote(ctx, workDir, mergeSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(HaveKey(constants.TrailerRestoreUnblockedAt))
 	})
 
 	It("releases the same commit when no pull request accounts for it", func() {
