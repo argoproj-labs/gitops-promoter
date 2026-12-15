@@ -91,6 +91,29 @@ release, by setting it to `false` and letting it delete itself. A RestoreActiveC
 is processed under the new rules: it holds the environment until the ChangeTransferPolicy has recorded it, and then
 deletes itself. A rollback that is still held afterwards is released with a ReleaseRestoredCommit.
 
+The ControllerConfiguration now requires `spec.releaseRestoredCommit`, the settings of the ReleaseRestoredCommit
+controller. The shipped ControllerConfiguration sets it, so an install that uses it is unaffected. A custom
+configuration must add the block before you upgrade: without it the controller fails at startup with
+`unable to create ReleaseRestoredCommit controller`, and the API server rejects the configuration the next time it is
+applied. There is no in-code default, by design. The shipped values are:
+
+```yaml
+spec:
+  releaseRestoredCommit:
+    workQueue:
+      maxConcurrentReconciles: 10
+      requeueDuration: "5m"
+      rateLimiter:
+        maxOf:
+          - bucket:
+              qps: 10
+              bucket: 100
+          - fastSlow:
+              fastDelay: "1s"
+              slowDelay: "5m"
+              maxFastAttempts: 3
+```
+
 Rollbacks written outside Promoter (for example `git revert`, or a pull request merged in the SCM without Promoter) now
 hold the environment the same way, until released. The ChangeTransferPolicy records them, and earlier rollbacks
 further down the active branch, as restores in promotion history by writing their promotion-history notes with
