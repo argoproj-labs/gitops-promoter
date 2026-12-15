@@ -2487,11 +2487,21 @@ func restoresInWindow(commits, contents []string) ([]restoreInWindow, error) {
 	return found, nil
 }
 
-// backfilledTips records the tips BackfillRestoreNotes has finished, with how many commits it marked,
-// so each active-branch move is walked for backfill once. Reset with the rollback cache's size limit.
+// backfillKey identifies one finished BackfillRestoreNotes call: the repository the notes were pushed
+// to, the tip, and the path. Unlike a rollbackCacheKey result, backfill writes to a remote, so the same
+// tip in another repository (a fork or a mirror, with its own notes ref) is not finished.
+type backfillKey struct {
+	repoURL    string
+	tip        string
+	activePath string
+}
+
+// backfilledTips records the tips BackfillRestoreNotes has finished per repository, with how many
+// commits it marked, so each active-branch move is walked for backfill once. Reset with the rollback
+// cache's size limit.
 var (
 	backfilledTipsMu sync.Mutex
-	backfilledTips   = map[rollbackCacheKey]int{}
+	backfilledTips   = map[backfillKey]int{}
 )
 
 // BackfillRestoreNotes marks the commits below tip that put earlier content back on the active branch
@@ -2521,13 +2531,14 @@ var (
 // no-note check here and the write is replaced by the backfilled one.
 //
 // All new notes are pushed at once. Returns how many commits were marked for tip. A tip whose backfill
-// finished is not walked or written again; later calls, for example from another policy sharing the
-// tip, return the count from the call that marked them, so each policy can wake its own history.
+// finished in this repository is not walked or written again; later calls, for example from another
+// policy sharing the tip, return the count from the call that marked them, so each policy can wake its
+// own history.
 func (g *EnvironmentOperations) BackfillRestoreNotes(ctx context.Context, tip, activeBranch, activePath string, promotions ...string) (int, error) {
 	if tip == "" {
 		return 0, nil
 	}
-	key := rollbackCacheKey{tip: strings.ToLower(tip), activePath: activePath}
+	key := backfillKey{repoURL: g.gap.GetGitHttpsRepoUrl(*g.gitRepo), tip: strings.ToLower(tip), activePath: activePath}
 	backfilledTipsMu.Lock()
 	marked, done := backfilledTips[key]
 	backfilledTipsMu.Unlock()
