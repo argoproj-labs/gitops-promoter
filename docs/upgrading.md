@@ -77,6 +77,31 @@ To recover, for each affected ChangeTransferPolicy:
 The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
 pending promotion. Upgrading again later needs no action.
 
+## 0.52 — ChangeTransferPolicy object names use a new hash
+
+ChangeTransferPolicy object names keep the same readable prefix (`<strategy>-<branch>`, sanitized), but the
+hash suffix now covers the exact PromotionStrategy name and environment branch. Before, it covered only the
+sanitized prefix, so two PromotionStrategies (`app.v2` and `app-v2`), or two environments of one
+PromotionStrategy (`env/dev` and `env-dev`), could share one ChangeTransferPolicy and overwrite each other.
+
+No action is needed on upgrade. A PromotionStrategy keeps using a ChangeTransferPolicy it already controls
+under the old name while that policy has a PullRequest or a RestoreActiveCommit. Once it has neither, the
+PromotionStrategy creates the policy under its new name and deletes the old one, with nothing in flight.
+The new policy's ChangeTransferPolicyHistory is rebuilt from the repository, so promotion history carries
+over. Environments with no promotion in progress switch on the first reconcile after the upgrade.
+
+A ChangeTransferPolicy that always has a promotion open keeps its old name indefinitely. Before 1.0, a
+release will move any ChangeTransferPolicies still under old names, closing and reopening their pull
+requests, so that 1.0 can stop looking for them.
+
+### Rolling back
+
+No action is needed. An earlier release looks for ChangeTransferPolicies only under their old names: it
+recreates the policy under the old name and deletes the one under the new name. If that environment has a
+promotion open, deleting the policy closes its pull request, and the earlier release opens a new one.
+RestoreActiveCommits that the newer release attached to a policy under a new name are deleted along with
+it.
+
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from

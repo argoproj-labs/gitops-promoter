@@ -265,7 +265,25 @@ func GetChangeTransferPolicyName(promotionStrategyName, environmentBranch string
 
 // ChangeTransferPolicyNameForEnvironment is the object name the PromotionStrategy controller
 // assigns to the ChangeTransferPolicy for one environment branch.
+//
+// The readable stem is the sanitized "<strategy>-<branch>". The hash is over "<strategy>:<branch>" with the
+// branch unsanitized, so names differ whenever the strategy or the branch differs, including names and
+// branches that differ only in punctuation or case. ':' cannot appear in either part: PromotionStrategy names
+// are DNS-1123 subdomains, and the PromotionStrategy CRD rejects ':' in environment branches.
+//
+// A ChangeTransferPolicy created before this naming may still be under LegacyChangeTransferPolicyName; the
+// PromotionStrategy controller keeps using it until it is idle.
 func ChangeTransferPolicyNameForEnvironment(promotionStrategyName, environmentBranch string) string {
+	stem := kubeSafeStem(GetChangeTransferPolicyName(promotionStrategyName, environmentBranch))
+	return kubeSafeNameWithHash(stem, promotionStrategyName+":"+environmentBranch)
+}
+
+// LegacyChangeTransferPolicyName returns the ChangeTransferPolicy name used before
+// ChangeTransferPolicyNameForEnvironment, which hashed the sanitized "<strategy>-<branch>" and so could give
+// different strategies, or different branches of one strategy, the same name.
+//
+// TODO(1.0): remove once ChangeTransferPolicies created under legacy names no longer need adopting.
+func LegacyChangeTransferPolicyName(promotionStrategyName, environmentBranch string) string {
 	return KubeSafeUniqueName(GetChangeTransferPolicyName(promotionStrategyName, environmentBranch))
 }
 

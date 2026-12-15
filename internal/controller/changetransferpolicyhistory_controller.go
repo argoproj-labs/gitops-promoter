@@ -28,6 +28,7 @@ import (
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -267,20 +268,24 @@ func (r *ChangeTransferPolicyHistoryReconciler) mapCTPToChangeTransferPolicyHist
 }
 
 // mapRestoreActiveCommitToChangeTransferPolicyHistories maps a RestoreActiveCommit to the history
-// object for the ChangeTransferPolicy that spec.promotionStrategyRef and spec.branch select.
+// objects for the ChangeTransferPolicy names that spec.promotionStrategyRef and spec.branch may select.
 func (r *ChangeTransferPolicyHistoryReconciler) mapRestoreActiveCommitToChangeTransferPolicyHistories(_ context.Context, obj client.Object) []reconcile.Request {
 	rc, ok := obj.(*promoterv1alpha1.RestoreActiveCommit)
 	if !ok {
 		return nil
 	}
-	ctpName := changeTransferPolicyNameForRevert(rc)
-	if ctpName == "" {
+	names := changeTransferPolicyNamesForRevert(rc)
+	if len(names) == 0 {
 		return nil
 	}
-	return []reconcile.Request{{
-		Namespace: rc.Namespace,
-		Name:      utils.GetChangeTransferPolicyHistoryName(ctpName),
-	}}
+	requests := make([]reconcile.Request, 0, len(names))
+	for _, name := range names {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+			Namespace: rc.Namespace,
+			Name:      utils.GetChangeTransferPolicyHistoryName(name),
+		}})
+	}
+	return requests
 }
 
 // restoreActiveCommitEnqueuesChangeTransferPolicyHistoryPredicate wakes history when a restore has

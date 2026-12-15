@@ -303,12 +303,7 @@ func (r *RestoreActiveCommitReconciler) changeTransferPolicyForUnblock(ctx conte
 	if rc.Spec.PromotionStrategyRef.Name == "" || rc.Spec.Branch == "" {
 		return nil, fmt.Errorf("RestoreActiveCommit %q has empty promotionStrategyRef or branch", rc.Name)
 	}
-	ctpName := utils.ChangeTransferPolicyNameForEnvironment(rc.Spec.PromotionStrategyRef.Name, rc.Spec.Branch)
-	ctp := &promoterv1alpha1.ChangeTransferPolicy{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: ctpName}, ctp); err != nil {
-		return nil, fmt.Errorf("failed to get ChangeTransferPolicy %q: %w", ctpName, err)
-	}
-	return ctp, nil
+	return changeTransferPolicyForRestore(ctx, r.Client, rc)
 }
 
 // requeueResult schedules the next reconcile from ControllerConfiguration. The git restore itself
@@ -331,12 +326,36 @@ func (r *RestoreActiveCommitReconciler) resolveChangeTransferPolicy(ctx context.
 	if !strategyHasBranch(ps, rc.Spec.Branch) {
 		return nil, fmt.Errorf("branch %q is not an environment on PromotionStrategy %q", rc.Spec.Branch, ps.Name)
 	}
-	ctpName := utils.ChangeTransferPolicyNameForEnvironment(ps.Name, rc.Spec.Branch)
-	ctp := &promoterv1alpha1.ChangeTransferPolicy{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: ctpName}, ctp); err != nil {
-		return nil, fmt.Errorf("failed to get ChangeTransferPolicy %q for PromotionStrategy %q branch %q: %w", ctpName, ps.Name, rc.Spec.Branch, err)
+	ctp, err := changeTransferPolicyForRestore(ctx, r.Client, rc)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ChangeTransferPolicy for PromotionStrategy %q branch %q: %w", ps.Name, rc.Spec.Branch, err)
 	}
 	return ctp, nil
+}
+
+// changeTransferPolicyForRestore returns the ChangeTransferPolicy rc selects, under its current name or, while
+// the PromotionStrategy controller still uses it, its legacy name. It returns a NotFound error if there is none.
+func changeTransferPolicyForRestore(ctx context.Context, reader client.Reader, rc *promoterv1alpha1.RestoreActiveCommit) (*promoterv1alpha1.ChangeTransferPolicy, error) {
+	names := changeTransferPolicyNamesForRevert(rc)
+	for _, name := range names {
+		ctp := &promoterv1alpha1.ChangeTransferPolicy{}
+		err := reader.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: name}, ctp)
+		if k8s_errors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to get ChangeTransferPolicy %q: %w", name, err)
+		}
+		if restoreActiveCommitSelectsPolicy(rc, ctp) {
+			return ctp, nil
+		}
+	}
+	name := ""
+	if len(names) > 0 {
+		name = names[0]
+	}
+	notFound := k8s_errors.NewNotFound(promoterv1alpha1.GroupVersion.WithResource("changetransferpolicies").GroupResource(), name)
+	return nil, fmt.Errorf("no ChangeTransferPolicy for PromotionStrategy %q branch %q: %w", rc.Spec.PromotionStrategyRef.Name, rc.Spec.Branch, notFound)
 }
 
 func strategyHasBranch(ps *promoterv1alpha1.PromotionStrategy, branch string) bool {

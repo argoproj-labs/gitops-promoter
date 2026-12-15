@@ -438,11 +438,12 @@ func (r *ChangeTransferPolicyReconciler) SetupWithManager(ctx context.Context, m
 			if !ok {
 				return nil
 			}
-			ctpName := changeTransferPolicyNameForRevert(rc)
-			if ctpName == "" {
-				return nil
+			names := changeTransferPolicyNamesForRevert(rc)
+			requests := make([]reconcile.Request, 0, len(names))
+			for _, name := range names {
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: rc.Namespace, Name: name}})
 			}
-			return []reconcile.Request{{Namespace: rc.Namespace, Name: ctpName}}
+			return requests
 		}), builder.WithPredicates(predicate.Funcs{
 			CreateFunc: func(event.CreateEvent) bool { return true },
 			UpdateFunc: func(e event.UpdateEvent) bool {
@@ -1716,28 +1717,54 @@ func (r *ChangeTransferPolicyReconciler) skipPullRequestAfterRevert(ctx context.
 	return contained, nil
 }
 
-// changeTransferPolicyNameForRevert is the ChangeTransferPolicy object name a RestoreActiveCommit selects:
-// the name the PromotionStrategy controller assigns to spec.branch.
-func changeTransferPolicyNameForRevert(rc *promoterv1alpha1.RestoreActiveCommit) string {
+// changeTransferPolicyNamesForRevert returns the names of the ChangeTransferPolicy a RestoreActiveCommit may
+// select: the name the PromotionStrategy controller assigns to spec.branch, and the legacy name a policy
+// created before that naming may still have. Watches enqueue both; only restoreActiveCommitSelectsPolicy
+// decides whether the RestoreActiveCommit selects a given policy.
+//
+// TODO(1.0): return only the current name, with the legacy ChangeTransferPolicy name fallback removed.
+func changeTransferPolicyNamesForRevert(rc *promoterv1alpha1.RestoreActiveCommit) []string {
 	if rc.Spec.PromotionStrategyRef.Name == "" || rc.Spec.Branch == "" {
-		return ""
+		return nil
 	}
-	return utils.ChangeTransferPolicyNameForEnvironment(rc.Spec.PromotionStrategyRef.Name, rc.Spec.Branch)
+	return []string{
+		utils.ChangeTransferPolicyNameForEnvironment(rc.Spec.PromotionStrategyRef.Name, rc.Spec.Branch),
+		utils.LegacyChangeTransferPolicyName(rc.Spec.PromotionStrategyRef.Name, rc.Spec.Branch),
+	}
+}
+
+// restoreActiveCommitSelectsPolicy reports whether rc selects ctp: ctp is the policy that the PromotionStrategy
+// rc names controls for the branch rc names. It matches on the owner and branch, not the policy name, so it
+// holds for a policy under either name and never matches another strategy's or branch's policy.
+func restoreActiveCommitSelectsPolicy(rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
+	if rc.Spec.PromotionStrategyRef.Name == "" || rc.Spec.Branch == "" || ctp.Spec.ActiveBranch != rc.Spec.Branch {
+		return false
+	}
+	owner := metav1.GetControllerOf(ctp)
+	return owner != nil &&
+		owner.Kind == reflect.TypeFor[promoterv1alpha1.PromotionStrategy]().Name() &&
+		owner.Name == rc.Spec.PromotionStrategyRef.Name
 }
 
 // restoreActiveCommitsForPolicy lists live RestoreActiveCommits that select this policy.
 func (r *ChangeTransferPolicyReconciler) restoreActiveCommitsForPolicy(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) ([]promoterv1alpha1.RestoreActiveCommit, error) {
+	return restoreActiveCommitsSelectingPolicy(ctx, r.Client, ctp, false)
+}
+
+// restoreActiveCommitsSelectingPolicy lists the RestoreActiveCommits that select ctp, including ones being
+// deleted only if includeDeleting is set.
+func restoreActiveCommitsSelectingPolicy(ctx context.Context, reader client.Reader, ctp *promoterv1alpha1.ChangeTransferPolicy, includeDeleting bool) ([]promoterv1alpha1.RestoreActiveCommit, error) {
 	list := &promoterv1alpha1.RestoreActiveCommitList{}
 	// Namespace list, filtered in memory. A field index only works on the cache client, and this
 	// check also runs from tests that use a direct client. A namespace has few RestoreActiveCommits.
-	err := r.List(ctx, list, client.InNamespace(ctp.Namespace))
+	err := reader.List(ctx, list, client.InNamespace(ctp.Namespace))
 	if err != nil {
 		return nil, fmt.Errorf("failed to list RestoreActiveCommits for ChangeTransferPolicy %q: %w", ctp.Name, err)
 	}
 	matched := make([]promoterv1alpha1.RestoreActiveCommit, 0, len(list.Items))
 	for i := range list.Items {
 		rc := &list.Items[i]
-		if changeTransferPolicyNameForRevert(rc) != ctp.Name || !rc.DeletionTimestamp.IsZero() {
+		if !restoreActiveCommitSelectsPolicy(rc, ctp) || (!includeDeleting && !rc.DeletionTimestamp.IsZero()) {
 			continue
 		}
 		matched = append(matched, *rc)
