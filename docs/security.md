@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-This project is experimental. We will release security fixes as quickly as possible, but we provide no guarantees on supporting old versions.
+We will release security fixes as quickly as possible, but we provide no guarantees on supporting old versions.
 
 ## Reporting a vulnerability
 
