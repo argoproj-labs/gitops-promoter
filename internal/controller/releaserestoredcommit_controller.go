@@ -138,7 +138,13 @@ func (r *ReleaseRestoredCommitReconciler) releaseRollback(ctx context.Context, r
 	// listed here without the finalizer therefore already has its note on the remote, and the fetch
 	// below reads it. Fetching first could miss both, if the note and the finalizer removal landed
 	// in between.
-	promotions, err := knownPromotions(ctx, r.Client, ctp)
+	// The proposed commit is read from git, as the ChangeTransferPolicy reads it: the copy in its
+	// status is only as new as its last reconcile.
+	proposedSha, err := gitOperations.GetBranchSha(ctx, ctp.Spec.ProposedBranch, "")
+	if err != nil {
+		return fmt.Errorf("failed to get proposed branch %q: %w", ctp.Spec.ProposedBranch, err)
+	}
+	promotions, err := knownPromotions(ctx, r.Client, ctp, proposedSha)
 	if err != nil {
 		return err
 	}
