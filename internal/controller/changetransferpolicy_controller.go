@@ -230,7 +230,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, fmt.Errorf("failed to release RestoreActiveCommits: %w", err)
 	}
 
-	promotions, err := r.knownPromotions(ctx, &ctp)
+	promotions, err := knownPromotions(ctx, r.Client, &ctp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1987,16 +1987,18 @@ func (r *ChangeTransferPolicyReconciler) markRollbackInForce(ctx context.Context
 	r.enqueueChangeTransferPolicyHistory(ctp)
 }
 
-// knownPromotions returns commits this policy is promoting or has just promoted: the proposed commit,
-// and the merge commit of a merged pull request whose finalizer this controller still holds (its
-// promotion-history note may not be written yet). Rollback detection and backfill treat them as
-// promotions, so a promotion of older content is not mistaken for a rollback while its note is pending.
+// knownPromotions returns commits ctp is promoting or has just promoted: the proposed commit, and the
+// merge commit of a merged pull request whose finalizer the ChangeTransferPolicy controller still
+// holds (its promotion-history note may not be written yet). Rollback detection and backfill treat
+// them as promotions, so a promotion of older content is not mistaken for a rollback while its note is
+// pending. The ReleaseRestoredCommit controller passes the same list, so it never stamps a commit the
+// ChangeTransferPolicy counts as a promotion.
 // TODO: if rollbacks ever land through pull requests, leave out merged pull requests whose trailers
 // carry Promoter-restored-from: their merge commits are restores, not promotions (N1).
-func (r *ChangeTransferPolicyReconciler) knownPromotions(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) ([]string, error) {
+func knownPromotions(ctx context.Context, reader client.Reader, ctp *promoterv1alpha1.ChangeTransferPolicy) ([]string, error) {
 	promotions := []string{ctp.Status.Proposed.Hydrated.Sha}
 	prs := &promoterv1alpha1.PullRequestList{}
-	if err := r.List(ctx, prs, ctpPullRequestListOptions(ctp)); err != nil {
+	if err := reader.List(ctx, prs, ctpPullRequestListOptions(ctp)); err != nil {
 		return nil, fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %q: %w", ctp.Name, err)
 	}
 	for i := range prs.Items {
