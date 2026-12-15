@@ -224,12 +224,6 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to release RestoreActiveCommits: %w", err)
 	}
-	// A RestoreActiveCommit this reconcile's status records is released by the next reconcile. Nothing
-	// changes on the RestoreActiveCommit in between, so that reconcile is asked for below.
-	releaseNext, err := anyRestoreActiveCommitRecorded(ctx, holding, &ctp.Status, gitOperations)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to check RestoreActiveCommits against the new status: %w", err)
-	}
 
 	promotions, err := r.knownPromotions(ctx, &ctp)
 	if err != nil {
@@ -291,17 +285,33 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		utils.InheritNotReadyConditionFromObjects(&ctp, promoterConditions.PullRequestNotReady, pr)
 	}
 
-	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.ChangeTransferPolicyConfiguration](ctx, r.SettingsMgr)
+	requeueDuration, err := r.requeueDuration(ctx, &ctp, holding, gitOperations)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get global promotion configuration: %w", err)
-	}
-	if releaseNext {
-		requeueDuration = min(requeueDuration, restoreReleaseRequeue)
+		return ctrl.Result{}, err
 	}
 
 	return ctrl.Result{
 		RequeueAfter: requeueDuration,
 	}, nil
+}
+
+// requeueDuration is how long until the next reconcile: the configured interval, or
+// restoreReleaseRequeue when the status this reconcile computed records a restore whose
+// RestoreActiveCommit is in holding. That RestoreActiveCommit is released by the next reconcile, and
+// nothing changes on it in between to trigger one.
+func (r *ChangeTransferPolicyReconciler) requeueDuration(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, holding []promoterv1alpha1.RestoreActiveCommit, gitOperations *git.EnvironmentOperations) (time.Duration, error) {
+	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.ChangeTransferPolicyConfiguration](ctx, r.SettingsMgr)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get global promotion configuration: %w", err)
+	}
+	releaseNext, err := anyRestoreActiveCommitRecorded(ctx, holding, &ctp.Status, gitOperations)
+	if err != nil {
+		return 0, fmt.Errorf("failed to check RestoreActiveCommits against the new status: %w", err)
+	}
+	if releaseNext {
+		return min(requeueDuration, restoreReleaseRequeue), nil
+	}
+	return requeueDuration, nil
 }
 
 // restoreReleaseRequeue is how soon a ChangeTransferPolicy reconciles again after recording a restore
@@ -1877,7 +1887,7 @@ func commitNotInClone(err error) bool {
 // persisted is the status read at the start of this reconcile, not the one being computed. Status.restore
 // is written in the same status update as active.hydrated.sha, so once that SHA has reached the
 // restore, the restore (or what replaced it) is already recorded. A RestoreActiveCommit recorded by this
-// reconcile is released on the next one, which Reconcile requeues for (see anyRestoreActiveCommitRecorded):
+// reconcile is released on the next one, which Reconcile requeues for (see requeueDuration):
 // the RestoreActiveCommit's own events can all have arrived before the status write, for example when an
 // earlier write failed and was retried, and would then leave it waiting for the periodic requeue.
 func (r *ChangeTransferPolicyReconciler) releaseRestoreActiveCommits(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, persisted *promoterv1alpha1.ChangeTransferPolicyStatus, gitOperations *git.EnvironmentOperations) ([]promoterv1alpha1.RestoreActiveCommit, error) {
