@@ -93,7 +93,7 @@ describe('restoreCommand helpers', () => {
     });
 
     expect(cmd).toBe(
-      `sh -c 'kubectl apply -f - <<'\\''EOF'\\''\n${[
+      `sh -c 'kubectl apply -f - <<\\EOF\n${[
         'apiVersion: promoter.argoproj.io/v1alpha1',
         'kind: RestoreActiveCommit',
         'metadata:',
@@ -139,8 +139,9 @@ describe('restoreCommand helpers', () => {
     });
     const lines = cmd.split('\n');
 
-    // The quoted delimiter stops the shell expanding anything in the manifest.
-    expect(lines[0]).toBe(`sh -c 'kubectl apply -f - <<'\\''EOF'\\''`);
+    // The quoted delimiter stops the shell expanding anything in the manifest. No single quote
+    // before the body, so fish keeps the indentation of the pasted lines.
+    expect(lines[0]).toBe(`sh -c 'kubectl apply -f - <<\\EOF`);
     expect(lines.at(-1)).toBe("EOF'");
     expect(lines.slice(1, -1).join('\n')).not.toContain("'");
   });
@@ -180,15 +181,19 @@ describe('restoreCommand helpers', () => {
         () => buildReleaseRestoredCommitApplyCommand({ ...hostile, restoreSha: HYDRATED_SHA }),
       ],
     ])('hands kubectl the %s manifest unchanged and runs nothing else', (_kind, build) => {
-      const { manifest, files } = run(build());
+      const cmd = build();
+      const { manifest, files } = run(cmd);
+      // The double-quoted YAML scalars here are also JSON strings.
+      const value = (line: string) =>
+        JSON.parse(manifest.match(new RegExp(`^${line}: (.*)$`, 'm'))![1]!);
 
       expect(files).toEqual(['kubectl']);
-      expect(manifest).toContain(`  branch: ${JSON.stringify(hostileBranch)}\n`);
-      expect(manifest).toContain(`    name: ${JSON.stringify(hostile.promotionStrategyName)}\n`);
-      expect(manifest).toContain(
-        `    promoter.argoproj.io/instance-id: ${JSON.stringify(hostile.instanceId)}\n`,
-      );
+      expect(manifest).toBe(`${cmd.split('\n').slice(1, -1).join('\n')}\n`);
+      expect(value('  branch')).toBe(hostileBranch);
+      expect(value('    name')).toBe(hostile.promotionStrategyName);
+      expect(value('    promoter.argoproj.io/instance-id')).toBe(hostile.instanceId);
       expect(manifest).not.toContain('/expanded-home');
+      expect(cmd.split('\n').slice(1).join('\n').slice(0, -1)).not.toMatch(/'|\\\\/);
     });
 
     it('quotes values YAML would read as another type or as a comment', () => {
@@ -250,7 +255,7 @@ describe('restoreCommand helpers', () => {
     });
     expect(cmd).toBe(
       [
-        `sh -c 'kubectl apply -f - <<'\\''EOF'\\''`,
+        `sh -c 'kubectl apply -f - <<\\EOF`,
         'apiVersion: promoter.argoproj.io/v1alpha1',
         'kind: ReleaseRestoredCommit',
         'metadata:',
