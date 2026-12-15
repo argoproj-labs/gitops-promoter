@@ -272,7 +272,8 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 			if !ok {
 				return savedHistoryNotes{}, false
 			}
-			return value.(savedHistoryNotes), true
+			record, isRecord := value.(savedHistoryNotes)
+			return record, isRecord
 		}
 
 		BeforeEach(func() {
