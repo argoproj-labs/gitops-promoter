@@ -114,8 +114,9 @@ environment held. For example:
 - A commit that carries `Promoter-restored-from` is itself a restore and is refused. That trailer is written on the
   restore commit only. The commit the restore moved off of does not carry it, so that commit can be restored again.
 
-Delete a RestoreActiveCommit that is stuck to cancel it. Deleting it before it pushes writes nothing and lifts its
-hold. A restore that is already being written when you delete it is not stopped and can still be pushed, so check the
+Delete a RestoreActiveCommit that is stuck to cancel it. The restore is cancelled, and its hold lifted, only when the
+controller sees the deletion before it starts a pass over the RestoreActiveCommit. A pass that is already running when
+you delete it, even one that has not written anything yet, is not stopped and can still push the restore, so check the
 active branch afterwards. Deleting it never releases a rollback that is already in git.
 
 Some requests need no new commit. The RestoreActiveCommit then writes nothing and deletes itself the same way:
