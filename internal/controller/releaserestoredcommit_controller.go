@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	acv1alpha1 "github.com/argoproj-labs/gitops-promoter/applyconfiguration/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
 	"github.com/argoproj-labs/gitops-promoter/internal/gitauth"
 	"github.com/argoproj-labs/gitops-promoter/internal/settings"
@@ -41,7 +42,7 @@ type ReleaseRestoredCommitReconciler struct {
 	EnqueueCTP CTPEnqueueFunc
 }
 
-// +kubebuilder:rbac:groups=promoter.argoproj.io,resources=releaserestoredcommits,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=promoter.argoproj.io,resources=releaserestoredcommits,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=releaserestoredcommits/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=promotionstrategies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=changetransferpolicies,verbs=get;list;watch
@@ -86,6 +87,12 @@ func (r *ReleaseRestoredCommitReconciler) Reconcile(ctx context.Context, req ctr
 
 	ctp, err := changeTransferPolicyForEnvironment(ctx, r.Client, rrc.Namespace, rrc.Spec.PromotionStrategyRef.Name, rrc.Spec.Branch)
 	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// Before any git work, so a release that keeps failing is garbage-collected with its policy.
+	if err := applyChangeTransferPolicyOwnerReference(ctx, r.Client, &rrc, &promoterv1alpha1.ReleaseRestoredCommit{},
+		acv1alpha1.ReleaseRestoredCommit(rrc.Name, rrc.Namespace), constants.ReleaseRestoredCommitControllerFieldOwner, ctp); err != nil {
 		return ctrl.Result{}, err
 	}
 
