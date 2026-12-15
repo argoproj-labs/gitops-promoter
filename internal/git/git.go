@@ -2815,9 +2815,11 @@ func (e *RestoreAlreadyReleasedError) Error() string {
 // that commit's promotion trailers (note, then commit trailers; see promotionTrailers):
 //   - tip itself when it restores activePath (see restoresPath), even if it leaves activePath alone
 //     (for example a restore written by hand as an empty commit);
-//   - otherwise the newest commit above RestoreStateCommit(tip, activePath) that restores activePath.
-//     Such a restore put back the content activePath already had, so RestoreStateCommit passes over
-//     it, but it is the restore in force, and its release, not the older one's, decides the hold;
+//   - otherwise the newest commit above RestoreStateCommit(tip, activePath) that restores activePath
+//     and has tip's content there. Such a restore put back the content activePath already had, so
+//     RestoreStateCommit passes over it, but it is the restore in force, and its release, not the
+//     older one's, decides the hold. A restore with other content reached tip through a merge that
+//     did not keep it;
 //   - otherwise RestoreStateCommit(tip, activePath): the commit that moved activePath to tip's
 //     content, under commits that left activePath alone.
 //
@@ -2838,9 +2840,22 @@ func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip, activePa
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to find restores between %q and %q: %w (stderr: %s)", pathCommit, tip, err, stderr)
 	}
+	candidates := strings.Fields(stdout)
+	// The range also holds commits a merge brought in. One whose activePath differs from tip's is not
+	// in force: a merge that kept the other side's content left what it restored out of the branch.
+	content, err := g.contentIDs(ctx, append([]string{tip}, candidates...), activePath)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(content) != len(candidates)+1 {
+		return "", nil, fmt.Errorf("got %d content IDs for %d commits; this should not happen, please report a bug", len(content), len(candidates)+1)
+	}
 	// Newest first. A note can carry the marker without the message, but a restore that left
 	// activePath unchanged is written by hand or by Promoter with both, so the message is searched.
-	for _, candidate := range strings.Fields(stdout) {
+	for i, candidate := range candidates {
+		if content[i+1] != content[0] {
+			continue
+		}
 		candidateTrailers, restores, err := g.restoresPath(ctx, candidate, activePath)
 		if err != nil {
 			return "", nil, err
