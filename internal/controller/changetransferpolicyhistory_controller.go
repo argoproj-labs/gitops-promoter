@@ -23,12 +23,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -65,6 +67,52 @@ type ChangeTransferPolicyHistoryReconciler struct {
 	// enqueueFunc is set during SetupWithManager and can be retrieved via GetEnqueueFunc.
 	// It allows other controllers to enqueue ChangeTransferPolicyHistory reconcile requests.
 	enqueueFunc CTPHEnqueueFunc
+
+	// savedNotes records, per ChangeTransferPolicyHistory (client.ObjectKey to savedHistoryNotes), the
+	// promotion-history notes ref its saved status.history was built from. See historySavedForNotes.
+	savedNotes sync.Map
+}
+
+// savedHistoryNotes is the promotion-history notes ref tip the status.history of the object with this
+// UID was last built from and successfully saved against. notesSha is "" when there was no notes ref.
+type savedHistoryNotes struct {
+	uid      types.UID
+	notesSha string
+}
+
+// historySavedForNotes reports whether ctph's saved status.history was built from the promotion-history
+// notes ref as it is on the remote now (this reconcile's snapshot).
+//
+// The record is kept in memory and only written after a rebuild's status write succeeds. Comparing the
+// clone's notes ref to the remote is not enough: a rebuild fetches the notes into the clone before its
+// status write, so when that write fails the clone matches the remote while status.history is still
+// the old one. After a restart nothing is recorded, so each object rebuilds once.
+func (r *ChangeTransferPolicyHistoryReconciler) historySavedForNotes(ctph *promoterv1alpha1.ChangeTransferPolicyHistory, gitOperations *git.EnvironmentOperations) bool {
+	remote, ok := gitOperations.PromotionHistoryNotesSnapshot()
+	if !ok {
+		return false
+	}
+	value, ok := r.savedNotes.Load(client.ObjectKeyFromObject(ctph))
+	if !ok {
+		return false
+	}
+	saved, ok := value.(savedHistoryNotes)
+	return ok && saved.uid == ctph.UID && saved.notesSha == remote
+}
+
+// rememberSavedHistory records the notes ref a rebuild used once its status write is known to have
+// succeeded (see historySavedForNotes). builtFrom is nil when this reconcile did not rebuild, which
+// leaves the record alone. A rebuild that failed, or whose status write failed, clears it.
+func (r *ChangeTransferPolicyHistoryReconciler) rememberSavedHistory(ctph *promoterv1alpha1.ChangeTransferPolicyHistory, builtFrom *string, err error) {
+	if builtFrom == nil {
+		return
+	}
+	key := client.ObjectKeyFromObject(ctph)
+	if err != nil {
+		r.savedNotes.Delete(key)
+		return
+	}
+	r.savedNotes.Store(key, savedHistoryNotes{uid: ctph.UID, notesSha: *builtFrom})
 }
 
 // GetEnqueueFunc returns a function that can be used to enqueue ChangeTransferPolicyHistory reconcile
@@ -93,11 +141,16 @@ func (r *ChangeTransferPolicyHistoryReconciler) Reconcile(ctx context.Context, r
 	var ctph promoterv1alpha1.ChangeTransferPolicyHistory
 	// This function applies the resource status via Server-Side Apply at the end of the reconciliation. Don't write status manually.
 	var previousReady *metav1.Condition
+	// builtFromNotes is the notes ref a rebuild in this reconcile used. Deferred calls run last-in,
+	// first-out, so this one runs after HandleReconciliationResult and sees whether the status write failed.
+	var builtFromNotes *string
+	defer func() { r.rememberSavedHistory(&ctph, builtFromNotes, err) }()
 	defer utils.HandleReconciliationResult(ctx, startTime, &ctph, r.Client, r.Recorder, constants.ChangeTransferPolicyHistoryControllerFieldOwner, &result, &err, &previousReady)
 
 	err = r.Get(ctx, req.NamespacedName, &ctph, &client.GetOptions{})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
+			r.savedNotes.Delete(req.NamespacedName)
 			logger.Info("ChangeTransferPolicyHistory not found")
 			return ctrl.Result{}, nil
 		}
@@ -158,26 +211,28 @@ func (r *ChangeTransferPolicyHistoryReconciler) Reconcile(ctx context.Context, r
 		return ctrl.Result{}, fmt.Errorf("failed to get SHA for active branch %q: %w", ctph.Spec.ActiveBranch, err)
 	}
 
-	// Skip the rebuild when the newest history entry already describes this tip and this clone's
-	// promotion-history notes ref matches the snapshot. A note can correct trailer-derived fields
-	// without moving the active tip; skipping on the entry alone would pin that uncorrected history.
-	// No snapshot (the probe failed) does not match, so the rebuild probes the notes ref itself.
+	// Skip the rebuild when the newest history entry already describes this tip and the saved history
+	// was built from the promotion-history notes ref as it is on the remote now. A note can correct
+	// trailer-derived fields without moving the active tip; skipping on the entry alone would pin that
+	// uncorrected history. No snapshot (the probe failed) does not match, so the rebuild probes the
+	// notes ref itself.
 	if shouldSkipHistoryRecalculation(ctph.Status.History, activeSha) {
-		notesMatch, err := gitOperations.PromotionHistoryNotesMatchSnapshot(ctx)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to compare promotion-history notes ref: %w", err)
-		}
-		if notesMatch {
+		if r.historySavedForNotes(&ctph, gitOperations) {
 			logger.V(4).Info("skipping history recalculation, newest history entry describes the fetched active tip and the promotion-history notes ref is unchanged")
 			return ctrl.Result{RequeueAfter: requeueDuration}, nil
 		}
-		logger.V(4).Info("recalculating history, promotion-history notes ref differs from the snapshot")
+		logger.V(4).Info("recalculating history, the saved history was not built from the remote promotion-history notes ref")
 	}
 
 	history, err := calculateHistory(ctx, ctph.Spec.ActiveBranch, ctph.Spec.ActivePath, gitOperations)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to calculate history for active branch %q: %w", ctph.Spec.ActiveBranch, err)
 	}
+	notesSha, err := gitOperations.PromotionHistoryNotesLocal(ctx)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to read the promotion-history notes ref the history was built from: %w", err)
+	}
+	builtFromNotes = &notesSha
 	ctph.Status.History = history
 
 	return ctrl.Result{
@@ -313,8 +368,8 @@ func pullRequestCommonStatusesEqual(a, b *promoterv1alpha1.PullRequestCommonStat
 // path self-healing: once the note is on the remote, the rebuild picks it up. Commits that genuinely
 // carry no PR metadata (direct pushes to the active branch) simply keep the behavior of recalculating
 // every reconcile. An entry that already has a pull request ID can still be wrong: the note may correct
-// trailer-derived fields without moving the tip. The caller also requires the promotion-history notes
-// ref to match this reconcile's remote snapshot before it skips.
+// trailer-derived fields without moving the tip. The caller also requires the saved history to have
+// been built from the promotion-history notes ref as it is on the remote (historySavedForNotes).
 //
 // A Spec.ActivePath change without a new active tip is not detected here; history is refreshed on
 // the next promotion that moves the active branch.
