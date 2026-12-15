@@ -115,7 +115,8 @@ environment held. For example:
   restore commit only. The commit the restore moved off of does not carry it, so that commit can be restored again.
 
 Delete a RestoreActiveCommit that is stuck to cancel it. Deleting it before it pushes writes nothing and lifts its
-hold. Deleting it never releases a rollback that is already in git.
+hold. A restore that is already being written when you delete it is not stopped and can still be pushed, so check the
+active branch afterwards. Deleting it never releases a rollback that is already in git.
 
 Some requests need no new commit. The RestoreActiveCommit then writes nothing and deletes itself the same way:
 
@@ -166,6 +167,8 @@ is held the same way:
 - The dry SHAs the rollback moved off of cannot open a pull request while it is in force.
 - The ChangeTransferPolicy writes the rollback's promotion-history note, with `Promoter-restored-from` naming the
   earlier commit whose content is back (`RollbackMarked` event), so history and the dashboard show it as a restore.
+  A rollback you release before the ChangeTransferPolicy has marked it is left as you stamped it: it is released, and
+  history shows the release time without the commit it restored.
 
 A rollback is recognized by content, not by who wrote it: the environment's content (the `activePath` directory, or the
 whole branch when `activePath` is empty) matches a version that was on the active branch before the version it

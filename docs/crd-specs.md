@@ -64,7 +64,7 @@ creating a new RestoreActiveCommit.
 The restore is a new commit on top of the active branch, not a force-push. `status.activeSha` records the active
 commit after the restore and `status.blockedDrySha` the dry SHA that was live before it. The environment is held from
 the moment the object is created; once the restore is recorded, the rollback commit holds it until it is released by
-stamping `Promoter-restore-unblocked-at` on its promotion-history note (see [Lift the block](advanced-usage/rolling-back.md#lift-the-block)). Deleting a RestoreActiveCommit before it pushes cancels the restore.
+stamping `Promoter-restore-unblocked-at` on its promotion-history note (see [Lift the block](advanced-usage/rolling-back.md#lift-the-block)). Deleting a RestoreActiveCommit before it starts writing the restore cancels it; a restore that is already being written is not stopped and can still be pushed.
 A commit that carries `Promoter-restored-from` cannot be restored to. That trailer is on the restore commit only. See
 [Rolling Back an Environment](advanced-usage/rolling-back.md) for the full workflow.
 
