@@ -173,11 +173,16 @@ replaced. Putting a newer version back is not a rollback: going from A to B, bac
 environment only while A is live. When an environment is rolled back twice in a row, every version rolled back over
 stays blocked.
 
-Rollbacks further down the active branch are recorded too. When the ChangeTransferPolicy finds an earlier commit that
-put back content the environment had before, and nothing has marked it yet, it writes that commit's promotion-history
-note with `Promoter-restored-from` the same way. The environment's promotion history then shows every rollback as a
-restore, whoever wrote it. Those commits are no longer live, so they never hold the environment. A commit that already
-has a promotion-history note, or that Promoter promoted (see below), is left alone.
+Earlier commits on the active branch that put a version back are recorded too. When the ChangeTransferPolicy finds an
+earlier commit that put back content the environment had before, and nothing has marked it yet, it writes that commit's
+promotion-history note with `Promoter-restored-from` the same way. That covers rollbacks and also a newer version put
+back after one: in A, B, A, B both the second A and the second B are recorded. The environment's promotion history then
+shows each of them as a restore, whoever wrote it. Those commits are no longer live, so they do not hold the
+environment. A commit that already has a promotion-history note, or that Promoter promoted (see below), is left alone.
+
+A recorded commit holds the environment only if it becomes the live commit again, for example when the active branch
+is force-pushed back to it or another environment's active branch has it as its tip. The marker then counts like any
+other restore, including on a newer version that was put back, and is released the same way.
 
 Limitations:
 
