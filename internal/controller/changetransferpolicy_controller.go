@@ -159,6 +159,11 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, err
 	}
 
+	// Before anything that needs the SCM or git: a cancelled restore must not wait for those to work.
+	if err := r.releaseUnwrittenRestoreActiveCommits(ctx, &ctp); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to release cancelled RestoreActiveCommits: %w", err)
+	}
+
 	if err := r.upsertChangeTransferPolicyHistory(ctx, &ctp); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1913,6 +1918,34 @@ func (r *ChangeTransferPolicyReconciler) releaseRestoreActiveCommits(ctx context
 		}
 	}
 	return holding, nil
+}
+
+// releaseUnwrittenRestoreActiveCommits removes this controller's finalizer from each RestoreActiveCommit
+// that was deleted before it wrote anything: it is being deleted, its own finalizer is gone, and
+// status.activeSha is empty. That is the part of releaseRestoreActiveCommits that needs neither git nor
+// this policy's status, so Reconcile runs it first. Otherwise a reconcile that keeps failing earlier
+// (git unreachable, a missing proposed branch) would leave a cancelled restore terminating.
+// RestoreActiveCommits that recorded a result are left to releaseRestoreActiveCommits.
+func (r *ChangeTransferPolicyReconciler) releaseUnwrittenRestoreActiveCommits(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) error {
+	reverts, err := r.restoreActiveCommitsForPolicy(ctx, ctp)
+	if err != nil {
+		return err
+	}
+	for i := range reverts {
+		rc := &reverts[i]
+		if rc.DeletionTimestamp.IsZero() || rc.Status.ActiveSha != "" ||
+			controllerutil.ContainsFinalizer(rc, promoterv1alpha1.RestoreActiveCommitFinalizer) {
+			continue
+		}
+		if !controllerutil.RemoveFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer) {
+			continue
+		}
+		if err := r.Update(ctx, rc); err != nil && !k8s_errors.IsNotFound(err) {
+			return fmt.Errorf("failed to remove finalizer from RestoreActiveCommit %q: %w", rc.Name, err)
+		}
+		log.FromContext(ctx).Info("Released RestoreActiveCommit that was deleted before it wrote anything", "restoreActiveCommit", rc.Name)
+	}
+	return nil
 }
 
 // restoreActiveCommitRecorded reports whether rc has finished and its outcome is in persisted (see

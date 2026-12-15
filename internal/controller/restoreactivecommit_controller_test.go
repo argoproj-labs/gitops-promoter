@@ -543,8 +543,15 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
 			}, constants.EventuallyTimeout).Should(Succeed())
 
+			By("Recording a restore on it, so only a policy whose status has caught up can release it")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
+				rc.Status.ActiveSha = strings.Repeat("b", 40)
+				g.Expect(k8sClient.Status().Update(ctx, rc)).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+
 			By("Deleting the RestoreActiveCommit, which waits on the live policy")
-			Expect(k8sClient.Delete(ctx, rc)).To(Succeed())
+			Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, rc))).To(Succeed())
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
 				g.Expect(rc.Finalizers).To(Equal([]string{promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer}))
@@ -561,6 +568,44 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			live := &promoterv1alpha1.ChangeTransferPolicy{}
 			Expect(k8sClient.Get(ctx, ctpKey, live)).To(Succeed())
 			Expect(live.DeletionTimestamp.IsZero()).To(BeFalse())
+		})
+
+		It("is released when it is deleted before it wrote anything, even though the policy cannot reach git", func() {
+			ctx := context.Background()
+			name, _, _, _, _, ctp := changeTransferPolicyResources(ctx, "restore-cancel-no-git", "default")
+			strategyName := name + "-ps"
+			ctp.Name = utils.ChangeTransferPolicyNameForEnvironment(strategyName, testBranchDevelopment)
+			ctp.Spec.ActiveBranch = testBranchDevelopment
+			ctp.Spec.ProposedBranch = testBranchDevelopmentNext
+			ctp.Spec.AutoMerge = new(false)
+
+			// Its GitRepository is never created, so every reconcile of the policy fails before it reads
+			// git, and there is no PromotionStrategy, so nothing is restored.
+			Expect(k8sClient.Create(ctx, ctp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ctp) })
+
+			rc := &promoterv1alpha1.RestoreActiveCommit{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-rc", Namespace: "default"},
+				Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: strategyName},
+					Branch:               testBranchDevelopment,
+					Sha:                  strings.Repeat("a", 40),
+				},
+			}
+			rcKey := types.NamespacedName{Name: rc.Name, Namespace: "default"}
+			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
+
+			By("Seeing both finalizers")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
+				g.Expect(rc.Finalizers).To(ContainElements(
+					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Deleting the RestoreActiveCommit, which the live policy releases without git")
+			Expect(k8sClient.Delete(ctx, rc)).To(Succeed())
+			waitRestoreActiveCommitGone(ctx, rcKey)
 		})
 	})
 
