@@ -224,6 +224,12 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to release RestoreActiveCommits: %w", err)
 	}
+	// A RestoreActiveCommit this reconcile's status records is released by the next reconcile. Nothing
+	// changes on the RestoreActiveCommit in between, so that reconcile is asked for below.
+	releaseNext, err := anyRestoreActiveCommitRecorded(ctx, holding, &ctp.Status, gitOperations)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to check RestoreActiveCommits against the new status: %w", err)
+	}
 
 	promotions, err := r.knownPromotions(ctx, &ctp)
 	if err != nil {
@@ -289,11 +295,18 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get global promotion configuration: %w", err)
 	}
+	if releaseNext {
+		requeueDuration = min(requeueDuration, restoreReleaseRequeue)
+	}
 
 	return ctrl.Result{
 		RequeueAfter: requeueDuration,
 	}, nil
 }
+
+// restoreReleaseRequeue is how soon a ChangeTransferPolicy reconciles again after recording a restore
+// whose RestoreActiveCommit is still waiting to be released.
+const restoreReleaseRequeue = 100 * time.Millisecond
 
 // getFirstTrailerValue returns the first value for a given trailer key, or an empty string if not found.
 func getFirstTrailerValue(trailers map[string][]string, key string) string {
@@ -1864,7 +1877,9 @@ func commitNotInClone(err error) bool {
 // persisted is the status read at the start of this reconcile, not the one being computed. Status.restore
 // is written in the same status update as active.hydrated.sha, so once that SHA has reached the
 // restore, the restore (or what replaced it) is already recorded. A RestoreActiveCommit recorded by this
-// reconcile is released on the next one, which its status watch or the periodic requeue triggers.
+// reconcile is released on the next one, which Reconcile requeues for (see anyRestoreActiveCommitRecorded):
+// the RestoreActiveCommit's own events can all have arrived before the status write, for example when an
+// earlier write failed and was retried, and would then leave it waiting for the periodic requeue.
 func (r *ChangeTransferPolicyReconciler) releaseRestoreActiveCommits(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, persisted *promoterv1alpha1.ChangeTransferPolicyStatus, gitOperations *git.EnvironmentOperations) ([]promoterv1alpha1.RestoreActiveCommit, error) {
 	logger := log.FromContext(ctx)
 	reverts, err := r.restoreActiveCommitsForPolicy(ctx, ctp)
@@ -1921,6 +1936,19 @@ func restoreActiveCommitRecorded(ctx context.Context, rc *promoterv1alpha1.Resto
 		return false, fmt.Errorf("failed to check whether RestoreActiveCommit %q restore %q is recorded at %q: %w", rc.Name, activeSha, recorded, err)
 	}
 	return isAncestor, nil
+}
+
+// anyRestoreActiveCommitRecorded reports whether status records the outcome of any of holding, the
+// RestoreActiveCommits releaseRestoreActiveCommits kept because the persisted status did not. Called
+// with the status this reconcile computed, it tells whether the next reconcile has one to release.
+func anyRestoreActiveCommitRecorded(ctx context.Context, holding []promoterv1alpha1.RestoreActiveCommit, status *promoterv1alpha1.ChangeTransferPolicyStatus, gitOperations *git.EnvironmentOperations) (bool, error) {
+	for i := range holding {
+		recorded, err := restoreActiveCommitRecorded(ctx, &holding[i], status, gitOperations)
+		if err != nil || recorded {
+			return recorded, err
+		}
+	}
+	return false, nil
 }
 
 // markRollbackInForce writes the restore note on a rollback in force that something other than
