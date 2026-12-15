@@ -2481,11 +2481,17 @@ var (
 )
 
 // BackfillRestoreNotes marks the commits below tip that put earlier content back on the active branch
-// (see restoresInWindow) with Promoter-restored-from, so every rollback shows up as a restore in history
-// whoever wrote it. Each note is the restore note a Promoter restore would have written (see
-// restoreNotePayload). The tip itself, and the commits under it that share its content, are left to
-// the ChangeTransferPolicy, which marks the rollback in force when RestoreBlockState detects one. A
-// marked commit below the tip never holds anything.
+// (see restoresInWindow) with Promoter-restored-from, so each of them shows up as a restore in history
+// whoever wrote it: rollbacks, and on purpose also a move forward to content the branch had before
+// (the second B in A, B, A, B). Each note is the restore note a Promoter restore would have written
+// (see restoreNotePayload). The tip itself, and the commits under it that share its content, are left
+// to the ChangeTransferPolicy, which marks the rollback in force when RestoreBlockState detects one.
+//
+// A marked commit holds nothing while it stays below the tip. Accepted risk: notes are shared by
+// everything that reads the repository and RestoreBlockState trusts the marker, so a marked commit
+// that becomes the commit in force again (the branch is force-pushed back to it, or another policy's
+// active branch has it as its tip) holds that policy. For a rollback that changes nothing, since its
+// content is detected anyway; a marked forward move is held where it would not have been.
 //
 // A commit is only marked when it has no promotion-history note, is not marked with Promoter-restored-from
 // in its commit message, and is not a promotion Promoter merged (isPromoterPromotion, the same check the
