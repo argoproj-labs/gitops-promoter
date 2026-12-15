@@ -1345,6 +1345,12 @@ func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, 
 
 // SetHistoryNotes is SetHistoryNote for several commits at once: every note is added locally and the
 // notes ref is pushed once, with the same fetch/add/push retry.
+//
+// Known limitation: payloads are built by the caller before the first fetch and replace each note
+// whole. A note another writer pushed for one of these commits after the caller read it, and before
+// the fetch below, is overwritten: the push still succeeds because it builds on the fetched ref. See
+// WriteRestoreNote and BackfillRestoreNotes for what that can lose. Closing it means building each
+// payload from the note as fetched, on every attempt.
 func (g *EnvironmentOperations) SetHistoryNotes(ctx context.Context, payloads map[string]map[string][]string) error {
 	logger := log.FromContext(ctx)
 	if len(payloads) == 0 {
@@ -2503,6 +2509,9 @@ var (
 // (see RestoreBlockState); they are never marked, so Promoter's own note can still be written. Empty
 // values are ignored.
 //
+// Known limitation (see SetHistoryNotes): a note another writer pushes for a commit between the
+// no-note check here and the write is replaced by the backfilled one.
+//
 // All new notes are pushed at once. Returns how many commits were marked for tip. A tip whose backfill
 // finished is not walked or written again; later calls, for example from another policy sharing the
 // tip, return the count from the call that marked them, so each policy can wake its own history.
@@ -2928,6 +2937,12 @@ func (g *EnvironmentOperations) restoresPath(ctx context.Context, sha, activePat
 // Promoter-restored-from added and Promoter-restore-unblocked-at removed (see restoreNotePayload).
 // RestoreActiveBranch calls it for the restore commit it creates; the ChangeTransferPolicy calls it to
 // mark a rollback that something other than Promoter wrote.
+//
+// Known limitation (see SetHistoryNotes): when marking a rollback written outside Promoter, a
+// Promoter-restore-unblocked-at pushed for restoreSha while this reconcile is running, after the gate
+// read the note and before this write, is replaced by a note without it. The rollback is then held
+// again until it is released a second time. The window is one reconcile, the first that sees the
+// rollback; once the marker is written the ChangeTransferPolicy does not write this note again.
 func (g *EnvironmentOperations) WriteRestoreNote(ctx context.Context, restoreSha, targetSha string) error {
 	payload, err := g.restoreNotePayload(ctx, targetSha)
 	if err != nil {
