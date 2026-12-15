@@ -1685,6 +1685,25 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 		Expect(note).To(BeEmpty(), "a release marked a promotion as a restore")
 	})
 
+	It("leaves a promotion note written after its clone last fetched notes", func() {
+		// The ChangeTransferPolicy has written the promotion's note and removed its finalizer since this
+		// clone fetched notes, so the pull request no longer exempts the commit: only the note does.
+		promotion := map[string][]string{
+			constants.TrailerPullRequestID:  {"42"},
+			constants.TrailerShaDryProposed: {"dry-1-sha"},
+		}
+		payload, err := json.Marshal(promotion)
+		Expect(err).NotTo(HaveOccurred())
+		mustRunGit(workDir, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-f", "-m", string(payload), mergeSha)
+		mustRunGit(workDir, "push", "origin", git.PromoterHistoryNotesRef)
+
+		Expect(release(mergedPR())).To(Succeed())
+
+		note, err := fetchPromotionHistoryNote(ctx, workDir, mergeSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(promotion), "a release overwrote a promotion's note")
+	})
+
 	It("releases the same commit when no pull request accounts for it", func() {
 		// Without the finalizer the pull request is one the ChangeTransferPolicy has finished with, so
 		// nothing says this commit is a promotion: it is a rollback, and the release stamps it.
