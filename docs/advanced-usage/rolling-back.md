@@ -152,6 +152,9 @@ Some requests need no new commit. The RestoreActiveCommit then writes nothing an
     metadata:
       name: release-production
       namespace: <namespace of the PromotionStrategy>
+      # With multiple controller installs, copy the ChangeTransferPolicy's instance-id label:
+      # labels:
+      #   promoter.argoproj.io/instance-id: "<id>"
     spec:
       promotionStrategyRef:
         name: <PromotionStrategy>
