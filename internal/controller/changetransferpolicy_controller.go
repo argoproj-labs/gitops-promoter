@@ -236,9 +236,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 	ctp.Status.Restore = gate.restoreStatus()
 
-	if err := r.markRollbackInForce(ctx, &ctp, gate, gitOperations); err != nil {
-		return ctrl.Result{}, err
-	}
+	r.markRollbackInForce(ctx, &ctp, gate, gitOperations)
 
 	// Record older rollbacks (below the active tip) as restores in their promotion-history notes, so
 	// history shows every rollback whoever wrote it. This never gates promotion, so a failure is only
@@ -1966,20 +1964,26 @@ func anyRestoreActiveCommitRecorded(ctx context.Context, holding []promoterv1alp
 // a restore. The gate does not need the note: it detects the rollback from content either way. A
 // released rollback is left alone, since its note already exists (a person may have pushed only the
 // stamp). Backfill covers rollbacks below the one in force.
-func (r *ChangeTransferPolicyReconciler) markRollbackInForce(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate, gitOperations *git.EnvironmentOperations) error {
+//
+// A failed write is logged and reported as a Warning event, never returned: the hold is already
+// decided, and stopping the reconcile here would keep a pull request for a new dry SHA from opening.
+// The rollback stays unmarked, so the next reconcile tries again.
+func (r *ChangeTransferPolicyReconciler) markRollbackInForce(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate, gitOperations *git.EnvironmentOperations) {
 	state := gate.state
 	if gate.pendingRevert != "" || !state.IsRestore || state.Marked || state.Unblocked || state.RestoredFrom == "" {
-		return nil
+		return
 	}
 	if err := gitOperations.WriteRestoreNote(ctx, state.RestoreSha, state.RestoredFrom); err != nil {
-		return fmt.Errorf("failed to mark rollback %q of active branch %q as a restore of %q: %w", state.RestoreSha, ctp.Spec.ActiveBranch, state.RestoredFrom, err)
+		log.FromContext(ctx).Error(err, "Failed to mark rollback written outside Promoter as a restore; auto-merge stays held and the next reconcile tries again",
+			"rollback", state.RestoreSha, "restoredFrom", state.RestoredFrom, "branch", ctp.Spec.ActiveBranch)
+		r.Recorder.Eventf(ctp, nil, "Warning", constants.RollbackMarkFailedReason, "MarkingRollback", constants.RollbackMarkFailedMessage, state.RestoreSha, state.RestoredFrom, err)
+		return
 	}
 	log.FromContext(ctx).Info("Marked rollback written outside Promoter as a restore",
 		"rollback", state.RestoreSha, "restoredFrom", state.RestoredFrom, "branch", ctp.Spec.ActiveBranch)
 	r.Recorder.Eventf(ctp, nil, "Normal", constants.RollbackMarkedReason, "MarkingRollback", constants.RollbackMarkedMessage, state.RestoreSha, state.RestoredFrom)
 	// History may already list this commit as an ordinary one.
 	r.enqueueChangeTransferPolicyHistory(ctp)
-	return nil
 }
 
 // knownPromotions returns commits this policy is promoting or has just promoted: the proposed commit,

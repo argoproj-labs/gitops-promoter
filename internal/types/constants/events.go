@@ -121,6 +121,14 @@ const (
 	// Args: the rollback commit, the earlier commit it put back.
 	RollbackMarkedMessage = "Marked rollback %s as a restore of %s"
 
+	// RollbackMarkFailedReason indicates that the ChangeTransferPolicy could not write the restore note on
+	// a rollback in force that was pushed outside Promoter. Auto-merge stays held and the write is tried
+	// again on the next reconcile.
+	RollbackMarkFailedReason = "RollbackMarkFailed"
+	// RollbackMarkFailedMessage is the message for a rollback that could not be marked.
+	// Args: the rollback commit, the earlier commit it put back, the error.
+	RollbackMarkFailedMessage = "Failed to mark rollback %s as a restore of %s: %v"
+
 	// CommitStatusPhaseChangedReason indicates that the phase computed by a commit status gate
 	// (TimedCommitStatus, GitCommitStatus, WebRequestCommitStatus, ArgoCDCommitStatus) changed for an environment.
 	CommitStatusPhaseChangedReason = "CommitStatusPhaseChanged"
