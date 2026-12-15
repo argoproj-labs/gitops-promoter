@@ -1154,6 +1154,50 @@ var _ = Describe("ReleaseRestoredCommit Controller", func() {
 			Expect(err).To(HaveOccurred(), "no promotion-history note should be written on a commit that is not a rollback")
 		})
 	})
+
+	Context("When the release cannot reach git", func() {
+		It("is owned by its ChangeTransferPolicy, so a release that keeps failing is garbage-collected with the policy", func() {
+			ctx := context.Background()
+			name, _, _, _, _, ctp := changeTransferPolicyResources(ctx, "release-owner", "default")
+			strategyName := name + "-ps"
+			ctp.Name = utils.ChangeTransferPolicyNameForEnvironment(strategyName, testBranchDevelopment)
+			ctp.Spec.ActiveBranch = testBranchDevelopment
+			ctp.Spec.ProposedBranch = testBranchDevelopmentNext
+			ctp.Spec.AutoMerge = new(false)
+
+			// Its GitRepository is never created, so the release finds the policy and then fails before
+			// it reads git, and stays in place.
+			Expect(k8sClient.Create(ctx, ctp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ctp) })
+			ps := promotionStrategyForRestore(strategyName, ctp.Spec.RepositoryReference.Name, testBranchDevelopment)
+			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+
+			rrc := &promoterv1alpha1.ReleaseRestoredCommit{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-rrc", Namespace: "default"},
+				Spec: promoterv1alpha1.ReleaseRestoredCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: strategyName},
+					Branch:               testBranchDevelopment,
+				},
+			}
+			Expect(k8sClient.Create(ctx, rrc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rrc) })
+
+			Eventually(func(g Gomega) {
+				var live promoterv1alpha1.ReleaseRestoredCommit
+				g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(rrc), &live)).To(Succeed())
+				g.Expect(live.OwnerReferences).To(HaveLen(1))
+				g.Expect(live.OwnerReferences[0].Kind).To(Equal("ChangeTransferPolicy"))
+				g.Expect(live.OwnerReferences[0].Name).To(Equal(ctp.Name))
+				g.Expect(live.OwnerReferences[0].UID).To(Equal(ctp.UID))
+				g.Expect(live.OwnerReferences[0].Controller).To(HaveValue(BeTrue()))
+				ready := meta.FindStatusCondition(live.Status.Conditions, string(promoterConditions.Ready))
+				g.Expect(ready).NotTo(BeNil())
+				g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(ready.Message).To(ContainSubstring(ctp.Spec.RepositoryReference.Name))
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+	})
 })
 
 // Two PromotionStrategies, one per application directory, share one active branch through
