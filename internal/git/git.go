@@ -2847,9 +2847,15 @@ func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip, activePa
 }
 
 // restoresPath returns sha's promotion trailers and whether sha is a restore of activePath: it carries
-// Promoter-restored-from and, with an activePath, has the content the commit it names has there. A
-// restore of another path on a shared active branch carries the marker too, but leaves activePath at
-// content the named commit does not have.
+// Promoter-restored-from and, with an activePath, has the content the commit it names has there and
+// either changed activePath from its first parent or changed nothing at all.
+//
+// The marker is on the whole commit, so on a shared active branch every policy reads it. A restore of
+// another path leaves activePath alone, and when activePath has not changed since the named commit
+// its content matches that commit's too; what tells the two apart is that the restore changed other
+// files but not activePath. A commit that changes nothing (a restore written by hand as an empty
+// commit) names no path, so it restores every path whose content matches. A commit with no parent
+// counts as having changed activePath.
 func (g *EnvironmentOperations) restoresPath(ctx context.Context, sha, activePath string) (map[string][]string, bool, error) {
 	trailers, err := g.promotionTrailers(ctx, sha)
 	if err != nil {
@@ -2862,11 +2868,29 @@ func (g *EnvironmentOperations) restoresPath(ctx context.Context, sha, activePat
 	if treePath(activePath) == "" {
 		return trailers, true, nil
 	}
-	same, err := g.SameContent(ctx, sha, restoredFrom[0], activePath)
+	parent := sha + "^"
+	content, err := g.contentIDs(ctx, []string{sha, restoredFrom[0], parent}, activePath)
 	if err != nil {
 		return nil, false, err
 	}
-	return trailers, same, nil
+	if len(content) != 3 {
+		return nil, false, fmt.Errorf("got %d content IDs for 3 commits; this should not happen, please report a bug", len(content))
+	}
+	if content[0] == "" || content[0] != content[1] {
+		return trailers, false, nil
+	}
+	if content[0] != content[2] {
+		return trailers, true, nil
+	}
+	// activePath is as the parent left it. Only a commit that changes nothing is still a restore of it.
+	trees, err := g.contentIDs(ctx, []string{sha, parent}, "")
+	if err != nil {
+		return nil, false, err
+	}
+	if len(trees) != 2 {
+		return nil, false, fmt.Errorf("got %d tree IDs for 2 commits; this should not happen, please report a bug", len(trees))
+	}
+	return trailers, trees[0] != "" && trees[0] == trees[1], nil
 }
 
 // WriteRestoreNote writes the restore commit's promotion-history note: targetSha's note with

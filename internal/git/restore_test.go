@@ -1090,6 +1090,37 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		Expect(state(restored.ActiveSha, appTwo)).To(Equal(git.RestoreBlock{}))
 	})
 
+	It("does not report a restore for a path that is unchanged since the restore target", func() {
+		// Application two is on the same version at the restore target and at the tip, so its content
+		// matches the target's although the restore never touched it.
+		target := commitApp(appOne, dryOneV2)
+		pushTip(commitApp(appOne, dryOneV3))
+
+		again, err := g.RestoreActiveBranch(GinkgoT().Context(), branch, appOne, target)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again.BlockedDrySha).To(Equal(dryOneV3))
+		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+
+		one := state(again.ActiveSha, appOne)
+		Expect(one.IsRestore).To(BeTrue())
+		Expect(one.RestoreSha).To(Equal(again.ActiveSha))
+		Expect(one.RestoredFrom).To(Equal(target))
+		Expect(state(again.ActiveSha, appTwo)).To(Equal(git.RestoreBlock{}))
+	})
+
+	It("reports a restore written as an empty commit for every path whose content matches", func() {
+		// An empty commit names no path, so it restores each path that has the target's content.
+		mustGit(workDir, "commit", "-q", "--allow-empty", "-m", "Restore by hand\n\n"+constants.TrailerRestoredFrom+": "+restored.ActiveSha)
+		empty := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		pushTip(empty)
+
+		for _, activePath := range []string{appOne, appTwo} {
+			block := state(empty, activePath)
+			Expect(block.IsRestore).To(BeTrue(), activePath)
+			Expect(block.RestoreSha).To(Equal(empty), activePath)
+		}
+	})
+
 	It("keeps the restore in force under a commit that changes another path", func() {
 		later := commitApp(appTwo, dryTwoV3)
 		pushTip(later)
