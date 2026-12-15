@@ -79,8 +79,10 @@ A commit that carries `Promoter-restored-from` cannot be restored to. That trail
 A ReleaseRestoredCommit releases the rollback in force on one environment, then deletes itself. It stamps
 `Promoter-restore-unblocked-at` on the rollback commit's promotion-history note, which lets auto-merge resume. The dry
 SHAs the rollback moved off of stay blocked while it is in force. `spec.promotionStrategyRef` and `spec.branch` select
-the environment the same way as on a RestoreActiveCommit. With an `activePath`, the rollback released is the latest
-commit that changed that path, not commits other applications pushed on top. The spec is immutable. See
+the environment the same way as on a RestoreActiveCommit. With an `activePath`, the rollback released is the one in
+force for that path, not commits other applications pushed on top. That is usually the latest commit that changed the
+path, but not always: it can be the second parent of a merge, or a restore that changed nothing. The
+ChangeTransferPolicy reports it as `status.restore.restoreSha`. The spec is immutable. See
 [Resuming promotion](advanced-usage/rolling-back.md#resuming-promotion).
 
 ```yaml

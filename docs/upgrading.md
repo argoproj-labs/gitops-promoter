@@ -93,7 +93,9 @@ deletes itself. A rollback that is still held afterwards is released with a Rele
 
 The ControllerConfiguration now requires `spec.releaseRestoredCommit`, the settings of the ReleaseRestoredCommit
 controller. The shipped ControllerConfiguration sets it, so an install that uses it is unaffected. A custom
-configuration must add the block before you upgrade: without it the controller fails at startup with
+configuration must add the block after you apply the new CRDs and before the new controller starts. The previous
+ControllerConfiguration CRD does not have the field, so adding it earlier is rejected by `kubectl apply` or dropped by
+the API server. Without the block the new controller fails at startup with
 `unable to create ReleaseRestoredCommit controller`, and the API server rejects the configuration the next time it is
 applied. There is no in-code default, by design. The shipped values are:
 
