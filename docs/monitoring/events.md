@@ -33,6 +33,7 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 | Normal/Warning | PromotionBlocked | A pending promotion is blocked by a proposed commit status that is not in the `success` phase. Warning when the gate phase is `failure`. |
 | Normal     | PromotionCompleted  | The environment's active branch advanced to a new dry sha.                                                       |
 | Normal     | RollbackMarked       | A rollback in force that was written outside Promoter (for example `git revert`) was recorded as a restore: its promotion-history note now carries `Promoter-restored-from`. |
+| Warning    | RollbackMarkFailed   | The promotion-history note of a rollback in force that was written outside Promoter could not be written. Auto-merge stays held, pull requests still open, and the write is tried again on the next reconcile. |
 | Normal     | ResolvedConflict    | A git merge conflict was resolved for a ChangeTransferPolicy.                                                    |
 | Normal     | PullRequestCreated  | A pull request was created for a ChangeTransferPolicy.                                                           |
 | Normal     | PullRequestMerged   | A pull request was merged for a ChangeTransferPolicy.                                                            |

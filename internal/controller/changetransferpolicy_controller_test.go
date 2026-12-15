@@ -6030,10 +6030,42 @@ var _ = Describe("restore decisions under later commits that leave activePath al
 		Expect(gate.restoreStatus().RestoreSha).To(Equal(rollbackSha))
 		Expect(gate.restoreStatus().Held).To(BeTrue())
 
-		Expect(r.markRollbackInForce(ctx, ctp, gate, gitOps)).To(Succeed())
+		r.markRollbackInForce(ctx, ctp, gate, gitOps)
 		mustRunGit(workDir, "fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
 		Expect(hasNote(rollbackSha)).To(BeTrue(), "the rollback carries the restore note")
 		Expect(hasNote(tipSha)).To(BeFalse(), "the later commit is left alone")
+	})
+
+	// The note is only for history and the UI. Failing the reconcile on it would stop a pull request
+	// for a new dry SHA from opening while the rollback is in force.
+	It("reports a rollback it cannot mark as a Warning event and keeps the hold", func() {
+		By("Making the remote reject every push")
+		hook := path.Join(bareDir, "hooks", "pre-receive")
+		Expect(os.MkdirAll(path.Dir(hook), 0o755)).To(Succeed())
+		Expect(os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755)).To(Succeed())
+
+		recorder := events.NewFakeRecorder(10)
+		r := &ChangeTransferPolicyReconciler{
+			Client:   ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build(),
+			Recorder: recorder,
+		}
+		gate, err := evaluateRevertGate(ctx, ctp, nil, nil, gitOps)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate.isRestore).To(BeTrue())
+
+		r.markRollbackInForce(ctx, ctp, gate, gitOps)
+		Expect(recorder.Events).To(Receive(And(
+			HavePrefix("Warning "+constants.RollbackMarkFailedReason),
+			ContainSubstring(rollbackSha),
+		)))
+		Expect(recorder.Events).NotTo(Receive(), "no RollbackMarked event")
+
+		By("Fetching notes as the next reconcile does: still held, still unmarked, so it tries again")
+		Expect(gitOps.FetchNotes(ctx)).To(Succeed())
+		gate, err = evaluateRevertGate(ctx, ctp, nil, nil, gitOps)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate.restoreStatus().Held).To(BeTrue())
+		Expect(gate.state.Marked).To(BeFalse())
 	})
 
 	It("does not hold a rollback that is the merge commit of a merged pull request whose note is pending (N1)", func() {
