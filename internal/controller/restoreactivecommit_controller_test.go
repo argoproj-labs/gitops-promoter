@@ -39,6 +39,7 @@ import (
 
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
@@ -481,6 +482,85 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			waitRestoreActiveCommitGone(ctx, types.NamespacedName{Name: rc.Name, Namespace: "default"})
 			mustRun("fetch", "origin", testBranchDevelopment)
 			Expect(mustRun("rev-parse", "origin/"+testBranchDevelopment)).To(Equal(v2Sha))
+		})
+		It("drops the policy's finalizer when it is deleted and the ChangeTransferPolicy that owns it is terminating", func() {
+			ctx := context.Background()
+			name, _, _, _, _, ctp := changeTransferPolicyResources(ctx, "restore-terminating-ctp", "default")
+			strategyName := name + "-ps"
+			ctp.Name = utils.ChangeTransferPolicyNameForEnvironment(strategyName, testBranchDevelopment)
+			ctp.Spec.ActiveBranch = testBranchDevelopment
+			ctp.Spec.ProposedBranch = testBranchDevelopmentNext
+			ctp.Spec.AutoMerge = new(false)
+			// Stands in for the foregroundDeletion finalizer: the policy stays, terminating, until its
+			// dependents are gone. envtest runs no garbage collector.
+			const holdFinalizer = "test.promoter.argoproj.io/hold"
+			ctp.Finalizers = []string{holdFinalizer}
+			ctpKey := types.NamespacedName{Name: ctp.Name, Namespace: "default"}
+
+			// Its GitRepository is never created, so the policy's reconcile fails before it releases any
+			// RestoreActiveCommit, and there is no PromotionStrategy, so nothing is restored.
+			Expect(k8sClient.Create(ctx, ctp)).To(Succeed())
+			DeferCleanup(func() {
+				Eventually(func(g Gomega) {
+					live := &promoterv1alpha1.ChangeTransferPolicy{}
+					err := k8sClient.Get(ctx, ctpKey, live)
+					if errors.IsNotFound(err) {
+						return
+					}
+					g.Expect(err).NotTo(HaveOccurred())
+					controllerutil.RemoveFinalizer(live, holdFinalizer)
+					g.Expect(k8sClient.Update(ctx, live)).To(Succeed())
+					_ = k8sClient.Delete(ctx, live)
+				}, constants.EventuallyTimeout).Should(Succeed())
+			})
+
+			rc := &promoterv1alpha1.RestoreActiveCommit{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: name + "-rc", Namespace: "default",
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion:         promoterv1alpha1.GroupVersion.String(),
+						Kind:               "ChangeTransferPolicy",
+						Name:               ctp.Name,
+						UID:                ctp.UID,
+						Controller:         new(true),
+						BlockOwnerDeletion: new(true),
+					}},
+				},
+				Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: strategyName},
+					Branch:               testBranchDevelopment,
+					Sha:                  strings.Repeat("a", 40),
+				},
+			}
+			rcKey := types.NamespacedName{Name: rc.Name, Namespace: "default"}
+			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
+
+			By("Seeing both finalizers")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
+				g.Expect(rc.Finalizers).To(ContainElements(
+					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Deleting the RestoreActiveCommit, which waits on the live policy")
+			Expect(k8sClient.Delete(ctx, rc)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
+				g.Expect(rc.Finalizers).To(Equal([]string{promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer}))
+			}, constants.EventuallyTimeout).Should(Succeed())
+			Consistently(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
+				g.Expect(rc.Finalizers).To(Equal([]string{promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer}))
+			}, 2*time.Second, 100*time.Millisecond).Should(Succeed())
+
+			By("Deleting the policy, which stays terminating and wakes the RestoreActiveCommit")
+			Expect(k8sClient.Delete(ctx, ctp)).To(Succeed())
+			waitRestoreActiveCommitGone(ctx, rcKey)
+
+			live := &promoterv1alpha1.ChangeTransferPolicy{}
+			Expect(k8sClient.Get(ctx, ctpKey, live)).To(Succeed())
+			Expect(live.DeletionTimestamp.IsZero()).To(BeFalse())
 		})
 	})
 
