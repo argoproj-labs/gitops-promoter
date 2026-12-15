@@ -1211,6 +1211,20 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		Expect(state(resolved, appTwo)).To(Equal(git.RestoreBlock{}))
 	})
 
+	It("does not report a restore whose content a merge left out of the active branch", func() {
+		// Application one moved on to a new version on a line that does not contain the restore, and a
+		// merge that keeps that line's content (git merge -s ours) then brought the restore commit into
+		// the history. The restore is reachable from the tip, but what it restored never became live.
+		mustGit(workDir, "checkout", "-q", "-b", "next", restored.ActiveSha+"^")
+		kept := commitApp(appOne, dryOneV3)
+		tree := strings.TrimSpace(mustGit(workDir, "rev-parse", kept+"^{tree}"))
+		merge := strings.TrimSpace(mustGit(workDir, "commit-tree", tree, "-p", kept, "-p", restored.ActiveSha, "-m", "Merge the active branch, keeping ours"))
+		pushTip(merge)
+
+		Expect(state(merge, appOne)).To(Equal(git.RestoreBlock{}))
+		Expect(state(merge, appTwo)).To(Equal(git.RestoreBlock{}))
+	})
+
 	It("keeps the restore in force when both parents of a fast-forwarded merge match it at its path", func() {
 		// The proposed branch was cut while application one was still on the version it is restored
 		// to, so the resolution's parents [proposed, restore] agree at appOne. Git's default history
