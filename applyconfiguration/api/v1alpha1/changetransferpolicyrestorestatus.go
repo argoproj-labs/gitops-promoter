@@ -28,9 +28,11 @@ import (
 // (promotion-history notes and hydrator.metadata), never this struct, so it can be stale after a failed
 // reconcile and is rebuilt on the next one.
 type ChangeTransferPolicyRestoreStatusApplyConfiguration struct {
-	// RestoreSha is the commit on the active branch that rolled activePath back: the latest first-parent
-	// commit that changed activePath (the tip when activePath is empty). It is either a Promoter restore
-	// commit or a rollback pushed outside Promoter (for example git revert) that was detected by content.
+	// RestoreSha is the commit on the active branch that rolled activePath back and that the hold is read
+	// from. It is the tip when activePath is empty. With an activePath it is not always the latest commit
+	// that changed the path: it can be the second parent of a merge, or a restore that changed nothing.
+	// It is either a Promoter restore commit or a rollback pushed outside Promoter (for example git
+	// revert) that was detected by content.
 	// Empty while a RestoreActiveCommit is pending.
 	RestoreSha *string `json:"restoreSha,omitempty"`
 	// RestoredFrom is the earlier hydrated commit whose activePath content RestoreSha put back. It is
