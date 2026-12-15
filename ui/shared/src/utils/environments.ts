@@ -116,11 +116,14 @@ export function restoreHoldLabel(
  * Hover copy for a proposed commit while a restore holds its environment. `hold` is
  * restoreHoldLabel. `blocked` is true when the proposed commit is a dry SHA the rollback moved off
  * the active branch.
+ *
+ * `hold` can be a RestoreActiveCommit that is still restoring, when there is no Release command to
+ * show yet, so the held copy says the release comes after the restore has finished.
  */
 export function restoreBlockTooltip(hold: string, blocked: boolean): string {
   return blocked
     ? `${hold} moved this commit off the active branch, so it will not be promoted while that rollback is in force, even after it is released. Push a newer commit, or restore this version to put it back.`
-    : `${hold} is holding this environment, so this pull request will not auto-merge. Release it with a ReleaseRestoredCommit (see the live commit's details) to resume promotion.`;
+    : `${hold} is holding this environment, so this pull request will not auto-merge. Once the restore has finished, release the rollback with a ReleaseRestoredCommit (see the live commit's details) to resume promotion.`;
 }
 
 /**
