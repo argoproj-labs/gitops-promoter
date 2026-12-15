@@ -469,6 +469,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
 
 			By("Seeing both finalizers")
 			Eventually(func(g Gomega) {
@@ -1176,6 +1177,12 @@ var _ = Describe("Restore on a shared active branch", func() {
 	AfterEach(func() {
 		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, &promotionStrategyOne))).To(Succeed())
 		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, &promotionStrategyTwo))).To(Succeed())
+		// The ordering gates have no owner reference, so deleting the strategies leaves them behind.
+		for _, ps := range []*promoterv1alpha1.PromotionStrategy{&promotionStrategyOne, &promotionStrategyTwo} {
+			Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, &promoterv1alpha1.DependentsSuccessfulCommitStatus{
+				Name: ps.Spec.OrderCommitStatusRef.Name, Namespace: ps.Namespace,
+			}))).To(Succeed())
+		}
 		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, gitRepo))).To(Succeed())
 		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, scmProvider))).To(Succeed())
 		Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, scmSecret))).To(Succeed())
