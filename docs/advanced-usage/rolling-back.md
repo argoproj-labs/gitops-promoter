@@ -269,9 +269,14 @@ promotion_json() {
 }
 
 git fetch origin "$ACTIVE_BRANCH"
-if git ls-remote --exit-code origin "$NOTES_REF" >/dev/null 2>&1; then
-  git fetch origin "+${NOTES_REF}:${NOTES_REF}"
-fi
+# Work from the remote's notes only: exit 2 means the remote has none, anything else means it could not be read.
+probe=0
+git ls-remote --exit-code origin "$NOTES_REF" >/dev/null || probe=$?
+case "$probe" in
+  0) git fetch origin "+${NOTES_REF}:${NOTES_REF}" ;;
+  2) git update-ref -d "$NOTES_REF" ;;
+  *) echo "cannot read ${NOTES_REF} from origin" >&2; exit 1 ;;
+esac
 
 ACTIVE_TIP=$(git rev-parse "origin/${ACTIVE_BRANCH}")
 git cat-file -e "${TARGET_SHA}^{commit}"
@@ -388,9 +393,14 @@ trailer_json() {
 }
 
 git fetch origin "$ACTIVE_BRANCH"
-if git ls-remote --exit-code origin "$NOTES_REF" >/dev/null 2>&1; then
-  git fetch origin "+${NOTES_REF}:${NOTES_REF}"
-fi
+# Work from the remote's notes only: exit 2 means the remote has none, anything else means it could not be read.
+probe=0
+git ls-remote --exit-code origin "$NOTES_REF" >/dev/null || probe=$?
+case "$probe" in
+  0) git fetch origin "+${NOTES_REF}:${NOTES_REF}" ;;
+  2) git update-ref -d "$NOTES_REF" ;;
+  *) echo "cannot read ${NOTES_REF} from origin" >&2; exit 1 ;;
+esac
 
 if [[ -z "$RESTORE_SHA" ]]; then
   if [[ -n "$ACTIVE_PATH" ]]; then
