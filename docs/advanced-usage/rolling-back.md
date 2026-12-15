@@ -139,8 +139,8 @@ Some requests need no new commit. The RestoreActiveCommit then writes nothing an
 1. Fix forward: get a new dry commit hydrated onto the environment's proposed branch.
 2. Release the rollback by hand: stamp `Promoter-restore-unblocked-at: <RFC3339>` on the promotion-history note of the
    rollback in force and push `refs/notes/promoter.history`. The script under [Lift the block](#lift-the-block) does
-   this. When the ChangeTransferPolicy sets `activePath`, the commit to stamp is the latest commit on the active branch
-   that changed that path, not necessarily the active tip; set the script's `ACTIVE_PATH` and it finds that commit.
+   this. When the ChangeTransferPolicy sets `activePath`, the commit to stamp is not necessarily the active tip: it is
+   the one in `status.restore.restoreSha`, which you pass to the script as `RESTORE_SHA`.
 
 Once the stamp is pushed, auto-merge is allowed again and the new commit promotes as usual. The release time shows up
 as `status.restore.releasedAt` and on the restore's history entry as `restoreUnblockedAt`. The dry SHAs the rollback
@@ -348,9 +348,16 @@ commit message stays as it is: the stamp is written to the note only.
 [Resuming promotion](#resuming-promotion) still applies: the stamp allows auto-merge again, and the blocked dry SHAs
 are not proposed again while the rollback is in force.
 
-Set `ACTIVE_PATH` to the ChangeTransferPolicy's `activePath`, or leave it empty when it has none. `RESTORE_SHA`
-defaults to the commit the environment's hold is read from: the latest commit on the active branch that changed
-`ACTIVE_PATH`, or the active tip when `ACTIVE_PATH` is empty. Set it yourself to release an older rollback.
+Set `ACTIVE_PATH` to the ChangeTransferPolicy's `activePath`, or leave it empty when it has none. `RESTORE_SHA` is the
+commit the environment's hold is read from. The ChangeTransferPolicy reports it as `status.restore.restoreSha`:
+
+```bash
+kubectl get changetransferpolicy <name> -n <namespace> -o jsonpath='{.status.restore.restoreSha}'
+```
+
+When `ACTIVE_PATH` is empty, `RESTORE_SHA` defaults to the active tip, which is that commit. With an `ACTIVE_PATH`
+you must set it: the rollback in force is not always the latest commit that changed the path (it can be the second
+parent of a merge, or a restore that changed nothing), and a stamp on any other commit releases nothing.
 
 The commit does not need `Promoter-restored-from`: a rollback written outside Promoter is released by the stamp alone.
 The script adds the stamp to the commit's existing note, or, when it has none, writes a note built from the commit's
@@ -387,15 +394,12 @@ fi
 
 if [[ -z "$RESTORE_SHA" ]]; then
   if [[ -n "$ACTIVE_PATH" ]]; then
-    RESTORE_SHA=$(git log -1 --first-parent --format=%H "origin/${ACTIVE_BRANCH}" -- ":(literal)${ACTIVE_PATH}")
-  else
-    RESTORE_SHA=$(git rev-parse "origin/${ACTIVE_BRANCH}")
+    echo "set RESTORE_SHA to the ChangeTransferPolicy's status.restore.restoreSha when ACTIVE_PATH is set" >&2
+    exit 1
   fi
+  RESTORE_SHA=$(git rev-parse "origin/${ACTIVE_BRANCH}")
 fi
-if [[ -z "$RESTORE_SHA" ]]; then
-  echo "no commit on ${ACTIVE_BRANCH} changed ${ACTIVE_PATH}" >&2
-  exit 1
-fi
+RESTORE_SHA=$(git rev-parse --verify "${RESTORE_SHA}^{commit}")
 
 raw=$(git notes --ref="$NOTES_REF" show "$RESTORE_SHA" 2>/dev/null || true)
 if printf '%s' "$raw" | jq -e 'type == "object" and length > 0' >/dev/null 2>&1; then
