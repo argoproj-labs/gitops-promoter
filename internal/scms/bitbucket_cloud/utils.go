@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/ktrysmt/go-bitbucket"
 
@@ -37,34 +36,19 @@ func domainFromScmProvider(scmProvider v1alpha1.GenericScmProvider) string {
 }
 
 // parseErrorStatusCode extracts the HTTP status code from a Bitbucket API error.
-// The Bitbucket client doesn't return HTTP response metadata, so we parse
-// the error message to determine status codes (e.g., "400 Bad Request").
-// Returns the provided defaultStatusCode if the error is not a Bitbucket error.
+// The Bitbucket client returns non-2xx responses as *bitbucket.UnexpectedResponseStatusError, which
+// carries the response status code. Returns the provided defaultStatusCode if err is nil, and
+// http.StatusInternalServerError if the error is not a Bitbucket response error.
 func parseErrorStatusCode(err error, defaultStatusCode int) int {
 	if err == nil {
 		return defaultStatusCode
 	}
 
 	bbErr, ok := errors.AsType[*bitbucket.UnexpectedResponseStatusError](err)
-	if !ok {
+	if !ok || bbErr.StatusCode == 0 {
 		return http.StatusInternalServerError
 	}
-
-	errMsg := bbErr.Error()
-	switch {
-	case strings.HasPrefix(errMsg, "400"):
-		return http.StatusBadRequest
-	case strings.HasPrefix(errMsg, "401"):
-		return http.StatusUnauthorized
-	case strings.HasPrefix(errMsg, "404"):
-		return http.StatusNotFound
-	case strings.HasPrefix(errMsg, "409"):
-		return http.StatusConflict
-	case strings.HasPrefix(errMsg, "555"):
-		return http.StatusInternalServerError
-	default:
-		return http.StatusInternalServerError
-	}
+	return bbErr.StatusCode
 }
 
 // phaseToBuildState converts a CommitStatusPhase to a Bitbucket Cloud build state.
