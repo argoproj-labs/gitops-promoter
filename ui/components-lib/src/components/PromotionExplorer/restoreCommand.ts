@@ -143,21 +143,23 @@ function metadata(name: string, input: { namespace: string; instanceId?: string 
 /**
  * A YAML double-quoted scalar, so a value is read as that exact string whatever it contains
  * (`#`, `: `, a leading `*`, or text that looks like a number or a boolean). JSON strings are
- * valid YAML ones.
+ * valid YAML ones. A single quote or backslash is written as a `\u` escape so the command body
+ * never holds either (see applyCommand).
  */
 function yamlString(value: string): string {
-  return JSON.stringify(value);
+  return JSON.stringify(value).replace(/\\\\|'/g, (m) => (m === "'" ? '\\u0027' : '\\u005c'));
 }
 
 /**
  * Wrapped in `sh -c` so the heredoc is accepted when pasted into bash, zsh, or fish.
  *
  * The manifest holds values read from the cluster (branch, names), so the shell must not
- * interpret any of it: the heredoc delimiter is quoted, which stops `$`, backtick and backslash
- * expansion in the body, and each single quote is written as `'\''` so it cannot end the
- * `sh -c` argument.
+ * interpret any of it: the heredoc delimiter is quoted (`\EOF`), which stops `$`, backtick and
+ * backslash expansion in the body. The body must contain no single quote, which would end the
+ * `sh -c` argument, and no `\\`, which fish collapses inside single quotes. The delimiter is
+ * not written `'\''EOF'\''`: fish's paste handling misreads that as the end of the quoted
+ * argument and strips the indentation from every pasted line after it.
  */
 function applyCommand(lines: string[]): string {
-  const body = lines.join('\n').replace(/'/g, `'\\''`);
-  return `sh -c 'kubectl apply -f - <<'\\''EOF'\\''\n${body}\nEOF'`;
+  return `sh -c 'kubectl apply -f - <<\\EOF\n${lines.join('\n')}\nEOF'`;
 }
