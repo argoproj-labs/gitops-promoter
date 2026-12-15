@@ -283,7 +283,7 @@ export type components = {
             held: boolean;
             /** @description ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by hand. Nil while the rollback is not released. */
             releasedAt?: components["schemas"]["Time"];
-            /** @description RestoreSha is the commit on the active branch that rolled activePath back: the latest first-parent commit that changed activePath (the tip when activePath is empty). It is either a Promoter restore commit or a rollback pushed outside Promoter (for example git revert) that was detected by content. Empty while a RestoreActiveCommit is pending. */
+            /** @description RestoreSha is the commit on the active branch that rolled activePath back and that the hold is read from. It is the tip when activePath is empty. With an activePath it is not always the latest commit that changed the path: it can be the second parent of a merge, or a restore that changed nothing. It is either a Promoter restore commit or a rollback pushed outside Promoter (for example git revert) that was detected by content. Empty while a RestoreActiveCommit is pending. */
             restoreSha?: string;
             /** @description RestoredFrom is the earlier hydrated commit whose activePath content RestoreSha put back. It is read from Promoter-restored-from when the commit is marked, otherwise from content detection. */
             restoredFrom?: string;

@@ -212,9 +212,11 @@ type ChangeTransferPolicyStatus struct {
 // reconcile and is rebuilt on the next one.
 // +kubebuilder:validation:XValidation:rule="!has(self.releasedAt) || has(self.restoreSha)",message="releasedAt needs restoreSha"
 type ChangeTransferPolicyRestoreStatus struct {
-	// RestoreSha is the commit on the active branch that rolled activePath back: the latest first-parent
-	// commit that changed activePath (the tip when activePath is empty). It is either a Promoter restore
-	// commit or a rollback pushed outside Promoter (for example git revert) that was detected by content.
+	// RestoreSha is the commit on the active branch that rolled activePath back and that the hold is read
+	// from. It is the tip when activePath is empty. With an activePath it is not always the latest commit
+	// that changed the path: it can be the second parent of a merge, or a restore that changed nothing.
+	// It is either a Promoter restore commit or a rollback pushed outside Promoter (for example git
+	// revert) that was detected by content.
 	// Empty while a RestoreActiveCommit is pending.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
