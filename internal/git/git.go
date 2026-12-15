@@ -1992,8 +1992,9 @@ type RestoreBlock struct {
 // that promotion being merged, not a rollback: for example a DRY branch reset to an older commit and
 // promoted through a pull request. Empty values are ignored.
 //
-// hydrator.metadata that cannot be parsed on a commit the rollback moved off of never fails the call:
-// that dry SHA is left out of BlockedDryShas and the rollback still holds auto-merge.
+// hydrator.metadata that cannot be parsed on a commit the rollback moved off of, or whose drySha is not a
+// full lowercase commit SHA, never fails the call: that dry SHA is left out of BlockedDrySha and
+// BlockedDryShas and the rollback still holds auto-merge.
 func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, activeBranch, activePath string, promotions ...string) (RestoreBlock, error) {
 	if sha == "" {
 		return RestoreBlock{}, nil
@@ -2065,6 +2066,13 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 		}
 		if err != nil {
 			return RestoreBlock{}, fmt.Errorf("failed to read hydrator metadata for %q, which restore %q moved off of: %w", commit, restoreSha, err)
+		}
+		if meta.Sha != "" && !fullObjectID.MatchString(meta.Sha) {
+			// The status fields these go into only accept a full SHA, so one bad value would get the
+			// whole status update rejected for as long as the rollback is in force.
+			log.FromContext(ctx).Info("Skipping a dry SHA that is not a full commit SHA on a version a rollback moved off of; it is not blocked",
+				"restore", restoreSha, "commit", commit, "drySha", meta.Sha)
+			continue
 		}
 		if i == 0 {
 			gate.BlockedDrySha = meta.Sha
