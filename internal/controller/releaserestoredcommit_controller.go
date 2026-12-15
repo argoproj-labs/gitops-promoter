@@ -45,6 +45,7 @@ type ReleaseRestoredCommitReconciler struct {
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=releaserestoredcommits/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=promotionstrategies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=changetransferpolicies,verbs=get;list;watch
+// +kubebuilder:rbac:groups=promoter.argoproj.io,resources=pullrequests,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=gitrepositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=scmproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=clusterscmproviders,verbs=get;list;watch
@@ -123,14 +124,27 @@ func (r *ReleaseRestoredCommitReconciler) release(ctx context.Context, rrc *prom
 	if err := gitOperations.FetchNotes(ctx); err != nil {
 		return fmt.Errorf("failed to fetch git notes: %w", err)
 	}
+	return r.releaseRollback(ctx, rrc, ctp, gitOperations)
+}
+
+// releaseRollback stamps the rollback in force on ctp's active branch in gitOperations, a clone with
+// the promotion-history notes fetched, or records why there was nothing to stamp.
+func (r *ReleaseRestoredCommitReconciler) releaseRollback(ctx context.Context, rrc *promoterv1alpha1.ReleaseRestoredCommit, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) error {
+	logger := log.FromContext(ctx)
+
 	activeTip, err := gitOperations.GetBranchSha(ctx, ctp.Spec.ActiveBranch, "")
 	if err != nil {
 		return fmt.Errorf("failed to get active branch %q: %w", ctp.Spec.ActiveBranch, err)
 	}
 
-	// The proposed commit is the promotion in flight, as in the ChangeTransferPolicy's own gate, so a
-	// release does not mark a promotion being merged as a restore.
-	state, err := gitOperations.RestoreBlockState(ctx, activeTip, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, ctp.Status.Proposed.Hydrated.Sha)
+	// The same promotions the ChangeTransferPolicy's own gate passes (the proposed commit and the
+	// merge commits of pull requests whose notes are still pending), so a release does not mark a
+	// promotion as a restore.
+	promotions, err := knownPromotions(ctx, r.Client, ctp)
+	if err != nil {
+		return err
+	}
+	state, err := gitOperations.RestoreBlockState(ctx, activeTip, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, promotions...)
 	if err != nil {
 		return fmt.Errorf("failed to read the rollback in force on %q at %q: %w", ctp.Spec.ActiveBranch, activeTip, err)
 	}
