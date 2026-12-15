@@ -34,8 +34,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	acv1alpha1 "github.com/argoproj-labs/gitops-promoter/applyconfiguration/api/v1alpha1"
@@ -207,22 +209,32 @@ func (r *RestoreActiveCommitReconciler) addFinalizers(ctx context.Context, rc *p
 
 // releaseFinalizers runs on a terminating RestoreActiveCommit. It removes this controller's finalizer,
 // which tells the ChangeTransferPolicy that no restore write is in flight. Nothing is written to git on
-// delete, so deleting an object before it recorded status.activeSha cancels the restore. When the
-// ChangeTransferPolicy is gone, its finalizer is removed too, so the object cannot hang.
+// delete, so deleting an object before it recorded status.activeSha cancels the restore.
+//
+// The ChangeTransferPolicy's finalizer is removed here too when the policy can no longer release it:
+// the policy is gone, or it is the owner of this object and is itself being deleted. A terminating
+// policy skips its normal reconcile, so it never records the restore or releases the finalizer. Under
+// foreground deletion it also stays until this object, its dependent, is gone, so waiting for it
+// would leave both terminating forever.
 func (r *RestoreActiveCommitReconciler) releaseFinalizers(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) error {
 	changed := controllerutil.RemoveFinalizer(rc, promoterv1alpha1.RestoreActiveCommitFinalizer)
 
 	if controllerutil.ContainsFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer) {
 		ctpName := changeTransferPolicyNameForRevert(rc)
-		err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: ctpName}, &promoterv1alpha1.ChangeTransferPolicy{})
+		ctp := &promoterv1alpha1.ChangeTransferPolicy{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: ctpName}, ctp)
 		switch {
 		case k8s_errors.IsNotFound(err):
 			log.FromContext(ctx).Info("ChangeTransferPolicy is gone; removing its finalizer from the RestoreActiveCommit", "changeTransferPolicy", ctpName)
 			changed = controllerutil.RemoveFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer) || changed
 		case err != nil:
 			return fmt.Errorf("failed to get ChangeTransferPolicy %q: %w", ctpName, err)
+		case !ctp.DeletionTimestamp.IsZero() && ownedBy(rc, ctp):
+			log.FromContext(ctx).Info("ChangeTransferPolicy that owns the RestoreActiveCommit is being deleted; removing its finalizer from the RestoreActiveCommit", "changeTransferPolicy", ctpName)
+			changed = controllerutil.RemoveFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer) || changed
 		default:
-			// The ChangeTransferPolicy exists and releases its finalizer itself.
+			// The ChangeTransferPolicy is live, or is a different object from the one that owns this
+			// RestoreActiveCommit, and releases its finalizer itself.
 		}
 	}
 
@@ -234,6 +246,17 @@ func (r *RestoreActiveCommitReconciler) releaseFinalizers(ctx context.Context, r
 		return fmt.Errorf("failed to remove finalizers: %w", err)
 	}
 	return nil
+}
+
+// ownedBy reports whether rc has an owner reference to ctp itself, matched by UID so a policy
+// re-created under the same name is not taken for the one that owned rc.
+func ownedBy(rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
+	for i := range rc.OwnerReferences {
+		if rc.OwnerReferences[i].UID == ctp.UID {
+			return true
+		}
+	}
+	return false
 }
 
 // changeTransferPolicyForEnvironment loads the PromotionStrategy named psName and the
@@ -321,10 +344,41 @@ func (r *RestoreActiveCommitReconciler) SetupWithManager(ctx context.Context, mg
 				},
 			},
 		))).
+		// A terminating RestoreActiveCommit waits on its ChangeTransferPolicy (see releaseFinalizers).
+		// When that policy starts terminating or is removed nothing changes on the RestoreActiveCommit,
+		// so without this watch it would wait for the next resync.
+		Watches(&promoterv1alpha1.ChangeTransferPolicy{}, handler.EnqueueRequestsFromMapFunc(r.terminatingRestoreActiveCommitsForPolicy),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc:  func(event.CreateEvent) bool { return false },
+				GenericFunc: func(event.GenericEvent) bool { return false },
+				DeleteFunc:  func(event.DeleteEvent) bool { return true },
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
+				},
+			})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 	return nil
+}
+
+// terminatingRestoreActiveCommitsForPolicy maps a ChangeTransferPolicy to the RestoreActiveCommits that
+// select it and are being deleted: the ones that may be waiting on it to release its finalizer.
+func (r *RestoreActiveCommitReconciler) terminatingRestoreActiveCommitsForPolicy(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &promoterv1alpha1.RestoreActiveCommitList{}
+	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "failed to list RestoreActiveCommits for ChangeTransferPolicy", "changeTransferPolicy", obj.GetName())
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		rc := &list.Items[i]
+		if rc.DeletionTimestamp.IsZero() || changeTransferPolicyNameForRevert(rc) != obj.GetName() {
+			continue
+		}
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(rc)})
+	}
+	return requests
 }
