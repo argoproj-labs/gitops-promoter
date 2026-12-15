@@ -199,21 +199,33 @@ changelog:
   sort: asc
   abbrev: 0
   groups: # Regex use RE2 syntax as defined here: https://github.com/google/re2/wiki/Syntax.
+    # Each commit goes to the first group, in list order, whose regexp matches; `order` only sets
+    # where the section is rendered. Dependency updates are listed first so that bot commits like
+    # `feat(deps): ...` or `ci: bump ...` don't land in Features or Build & CI.
+    # Scopes are `[\w-]+` so hyphenated scopes like `fix(bitbucket-datacenter):` still match.
+    - title: 'Dependency updates'
+      # Renovate/Dependabot `<type>(deps|deps-dev|...):` commits, plus bumps that don't use a deps
+      # scope (e.g. Dependabot's `ci: bump X from A to B`, Renovate's `chore(docs): update dependency X`).
+      regexp: '^.*?(\w+\(deps?[\w-]*\)!?:|\w+(\([\w-]+\))?!?: (bump .+ from .+ to |bump the .+ group|update dependency )).+$'
+      order: 600
     - title: 'Features'
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?feat(\([\w-]+\))?!?:.+$'
       order: 100
     - title: 'Bug fixes'
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?fix(\([\w-]+\))?!?:.+$'
       order: 200
-    - title: 'Documentation'
-      regexp: '^.*?docs(\([[:word:]]+\))??!?:.+$'
+    - title: 'Performance'
+      regexp: '^.*?perf(\([\w-]+\))?!?:.+$'
       order: 300
-    - title: 'Dependency updates'
-      regexp: '^.*?(feat|fix|chore)\(deps?.+\)!?:.+$'
+    - title: 'Documentation'
+      regexp: '^.*?docs(\([\w-]+\))?!?:.+$'
       order: 400
+    - title: 'Build & CI'
+      regexp: '^.*?(ci|build)(\([\w-]+\))?!?:.+$'
+      order: 500
     - title: 'Other work'
       order: 999
   filters:
     exclude:
-      - '^test:'
+      - '^test(\([\w-]+\))?!?:'
       - '^.*?Bump(\([[:word:]]+\))?.+$'
