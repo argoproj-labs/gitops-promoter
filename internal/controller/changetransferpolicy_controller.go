@@ -87,6 +87,12 @@ type ChangeTransferPolicyReconciler struct {
 	// history status reflects the merged pull request without waiting for the next requeue.
 	EnqueueCTPH CTPHEnqueueFunc
 
+	// legacyPullRequestNameOnly, when set and true for a policy, makes the policy name its PullRequest only
+	// the way releases before 0.52 did. Tests set it to run rollback recovery against that behavior.
+	//
+	// TODO(1.0): remove with the legacy PullRequest name fallback.
+	legacyPullRequestNameOnly func(*promoterv1alpha1.ChangeTransferPolicy) bool
+
 	labelEvaluator prlabels.Evaluator
 }
 
@@ -1198,6 +1204,9 @@ func (r *ChangeTransferPolicyReconciler) pullRequestName(ctx context.Context, ct
 	legacyName, err := utils.LegacyPullRequestName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 	if err != nil {
 		return "", fmt.Errorf("failed to get legacy PullRequest name: %w", err)
+	}
+	if r.legacyPullRequestNameOnly != nil && r.legacyPullRequestNameOnly(ctp) {
+		return legacyName, nil
 	}
 	if legacyName == name {
 		return name, nil

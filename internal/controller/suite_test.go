@@ -32,6 +32,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,6 +106,9 @@ var (
 	webhookReceiverPort int
 	scheme              = utils.GetScheme()
 	enqueueCTP          CTPEnqueueFunc // Function to enqueue CTP reconciliation requests
+	// legacyPullRequestNamePolicies holds the UIDs of ChangeTransferPolicies that name their PullRequest the
+	// way releases before 0.52 did, to test recovery from a rollback.
+	legacyPullRequestNamePolicies sync.Map
 	// settingsMgr is the manager the suite's reconcilers use. It reads
 	// ControllerConfiguration from the informer cache, not the API.
 	settingsMgr *settings.Manager
@@ -243,6 +247,10 @@ var _ = SynchronizedBeforeSuite(func() {
 		SettingsMgr: settingsMgr,
 		EnqueuePR:   prReconciler.GetEnqueueFunc(),
 		EnqueueCTPH: ctphReconciler.GetEnqueueFunc(),
+		legacyPullRequestNameOnly: func(ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
+			_, ok := legacyPullRequestNamePolicies.Load(ctp.UID)
+			return ok
+		},
 	}
 	err = ctpReconciler.SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())

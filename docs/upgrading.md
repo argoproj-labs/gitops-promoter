@@ -59,13 +59,17 @@ To recover, for each affected ChangeTransferPolicy:
    poll, and starts deleting both PullRequests. Each then waits on the ChangeTransferPolicy's finalizer,
    which the policy releases only when it has exactly one PullRequest.
 
-3. Once both show a deletion timestamp, clear the finalizers of either one:
+3. Once both show a deletion timestamp, clear the finalizers of the older one, which is the one the newer
+   release created:
 
     ```shell
     kubectl get pullrequest -n <namespace> <name-a> <name-b> \
-      -o custom-columns=NAME:.metadata.name,DELETING:.metadata.deletionTimestamp,FINALIZERS:.metadata.finalizers
-    kubectl patch pullrequest -n <namespace> <name-a> --type=merge -p '{"metadata":{"finalizers":null}}'
+      -o custom-columns=NAME:.metadata.name,CREATED:.metadata.creationTimestamp,DELETING:.metadata.deletionTimestamp
+    kubectl patch pullrequest -n <namespace> <older-name> --type=merge -p '{"metadata":{"finalizers":null}}'
     ```
+
+    Clear only that one. If you clear the other, the earlier release opens a new PullRequest under its name
+    before the older one is released, and the ChangeTransferPolicy is stuck again.
 
 The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
 pending promotion. Upgrading again later needs no action.
