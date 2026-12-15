@@ -2,10 +2,15 @@
 
 ## Planned features
 
+### Promotion workflow
+
+- **[First-class support for long-running promotions](https://github.com/argoproj-labs/gitops-promoter/issues/2407)** — Let a promotion work through later environments without being replaced each time a new commit lands.
+- **[Squash merging](https://github.com/argoproj-labs/gitops-promoter/issues/673)** — Choose how promotion pull requests are merged, for repositories that don't allow merge commits.
+
 ### Commit status and gating
 
 - **[Self-registering commit status controllers](https://github.com/argoproj-labs/gitops-promoter/issues/1154)** — Register commit status keys with Promoter without listing them on every PromotionStrategy.
-- **[JobCommitStatus](https://github.com/argoproj-labs/gitops-promoter/issues/1597)** — Gate promotions on Kubernetes Job results via a new built-in commit status controller.
+- **[KubernetesResourceCommitStatus](https://github.com/argoproj-labs/gitops-promoter/issues/1597)** — Gate promotions on the result of any Kubernetes resource Promoter creates, such as a Job, Argo Workflow, or Tekton PipelineRun.
 - **[Commit signature verification via GitCommitStatus](https://github.com/argoproj-labs/gitops-promoter/issues/1801)** — Require that promoted commits are signed and verify against trusted keys.
 - **[Webhook-triggered reconciliation in WebRequestCommitStatus](https://github.com/argoproj-labs/gitops-promoter/issues/1704)** — Accept push notifications from external systems to trigger gate checks instead of polling only.
 
@@ -24,7 +29,7 @@
 
 ## v1.0 expected breaking changes
 
-The project is still **experimental**; v1.0 will mark a stabilized API. The items below are expected or possible before then.
+v1.0 will mark a stabilized API. The items below are expected or possible before then.
 
 ### `spec.key` may become required (planned for v1.0)
 
