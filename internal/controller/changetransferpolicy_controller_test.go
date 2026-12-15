@@ -310,6 +310,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 			DescribeTable("holds a rollback written via git without creating a RestoreActiveCommit, until it is released", func(marked bool) {
 				gitPath, err := os.MkdirTemp("", "*")
 				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
 
 				By("Creating the PromotionStrategy")
 				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
@@ -642,6 +643,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 			It("releases a restore stamped by hand with git, at a time the note records (R4′)", func() {
 				gitPath, err := os.MkdirTemp("", "*")
 				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
 
 				By("Promoting one commit so it is the active dry SHA")
 				blockedDrySha, _ := makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
