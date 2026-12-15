@@ -947,6 +947,37 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(gate.BlockedDryShas).To(BeEmpty())
 	})
 
+	// The restore is already on the branch when the dry SHA it moved off of is looked up. The lookup only
+	// fills an informational field, so its failure must not keep the caller from recording the restore.
+	It("reports a restore that is in place when the version it moved off of cannot be read", func() {
+		v1 := commitFile("version.txt", "v1\n", "version v1")
+		mustGit(workDir, "branch", "-M", "environment/development")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"5555555555555555555555555555555555555555"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "hydrator.metadata")
+		v2 := commitFile("version.txt", "v2\n", "version v2")
+		mustGit(workDir, "push", "origin", "HEAD:refs/heads/environment/development")
+
+		// Lets the clone be the blob-less partial clone it is against a real SCM, so the blob is fetched
+		// on demand and not with the branch.
+		mustGit(tempRepoDir, "config", "uploadpack.allowFilter", "true")
+		g := newOps()
+		restored, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(restored.BlockedDrySha).To(Equal("5555555555555555555555555555555555555555"))
+
+		By("Removing the hydrator.metadata blob from the remote, so a fresh partial clone cannot fetch it")
+		blob := strings.TrimSpace(mustGit(workDir, "rev-parse", v2+":hydrator.metadata"))
+		Expect(os.Remove(filepath.Join(tempRepoDir, "objects", blob[:2], blob[2:]))).To(Succeed())
+		Expect(g.RemoveClone()).To(Succeed())
+
+		again, err := newOps().RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", v1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again.ActiveSha).To(Equal(restored.ActiveSha))
+		Expect(again.BlockedDrySha).To(BeEmpty())
+	})
+
 	It("refuses a restore of a tip that already carries Promoter-restore-unblocked-at", func() {
 		v1 := commitFile("version.txt", "v1\n", "version v1")
 		mustGit(workDir, "branch", "-M", "environment/development")

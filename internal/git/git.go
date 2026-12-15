@@ -1657,6 +1657,7 @@ type RestoreResult struct {
 	// BlockedDrySha is the dry SHA from hydrator.metadata on the active tip this restore moved off
 	// of (RestoreBlockState's BlockedDrySha for the restore commit). Empty when that file is absent, or
 	// when Unchanged.
+	// Also empty when it could not be read after the restore was in place; the gate reads git itself.
 	BlockedDrySha string
 	// Unchanged is true when the active branch already had the content being restored (and no
 	// restore marker for it), so nothing was written. ActiveSha is then the untouched active tip.
@@ -1838,9 +1839,16 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 	// The dry SHA to refuse is the one this restore moved off of the active branch, not whatever is
 	// on proposed. The CTP gate reads it from the restore commit the same way, so both agree, including
 	// after rolling back twice or restoring an in-between version.
+	//
+	// The restore is on the branch by now, so a failure here is not returned: BlockedDrySha is only
+	// reported, and an error would keep the caller from recording a restore that already happened,
+	// on every retry for as long as the read fails (for example hydrator.metadata of an older version
+	// that cannot be fetched into this partial clone). The gate reads git itself and decides there.
 	state, err := g.RestoreBlockState(ctx, restoreSha, activeBranch, activePath, "")
 	if err != nil {
-		return RestoreResult{}, fmt.Errorf("failed to read restore state of %q on active branch %q: %w", restoreSha, activeBranch, err)
+		logger.Error(err, "Failed to read the dry SHA the restore moved off of; reporting the restore without it",
+			"restore", restoreSha, "branch", activeBranch)
+		return RestoreResult{ActiveSha: restoreSha}, nil
 	}
 	return RestoreResult{ActiveSha: restoreSha, BlockedDrySha: state.BlockedDrySha}, nil
 }
