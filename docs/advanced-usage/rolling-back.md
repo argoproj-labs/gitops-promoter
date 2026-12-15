@@ -70,6 +70,9 @@ when several PromotionStrategies share one active branch, each with its own `act
   was released stays released under those commits, and stamping the rollback underneath them releases it.
 - A restore that puts back the content `activePath` already has (for example one written by hand as an empty commit)
   is in force from that commit on, even though it does not change `activePath`.
+- A restore commit that changes other files but not an `activePath` is not a restore of that `activePath`, even when
+  its content there matches the commit it restores. A restore written as an empty commit names no path, so it is in
+  force for every `activePath` whose content matches the commit it restores.
 
 ## Rolling back
 
