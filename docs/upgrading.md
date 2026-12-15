@@ -37,6 +37,9 @@ boundary shifts, or the same owner and repository on two SCMs.
 No action is needed on upgrade. A ChangeTransferPolicy keeps using a PullRequest it already controls under
 the old name until that PullRequest is merged or closed and removed; its next PullRequest gets a new name.
 
+A PullRequest that stays open keeps its old name indefinitely. Before 1.0, a release will close and reopen
+any PullRequests still under old names, so that 1.0 can stop looking for them.
+
 ### Rolling back
 
 An earlier release looks for a PullRequest only under its old name. After a rollback, it creates a second
