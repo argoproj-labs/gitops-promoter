@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	_ "embed"
+	stderrors "errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -29,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"github.com/argoproj-labs/gitops-promoter/internal/git"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 )
@@ -258,6 +260,58 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 			false,
 		),
 	)
+
+	Describe("the record of the notes ref the saved history was built from", func() {
+		var (
+			r    *ChangeTransferPolicyHistoryReconciler
+			ctph *promoterv1alpha1.ChangeTransferPolicyHistory
+			key  types.NamespacedName
+		)
+		saved := func() (savedHistoryNotes, bool) {
+			value, ok := r.savedNotes.Load(key)
+			if !ok {
+				return savedHistoryNotes{}, false
+			}
+			return value.(savedHistoryNotes), true
+		}
+
+		BeforeEach(func() {
+			r = &ChangeTransferPolicyHistoryReconciler{}
+			ctph = &promoterv1alpha1.ChangeTransferPolicyHistory{}
+			ctph.Name = "history"
+			ctph.Namespace = "default"
+			ctph.UID = "uid-1"
+			key = types.NamespacedName{Namespace: "default", Name: "history"}
+		})
+
+		It("is written when a rebuild's status write succeeded", func() {
+			r.rememberSavedHistory(ctph, new("notes-1"), nil)
+			record, ok := saved()
+			Expect(ok).To(BeTrue())
+			Expect(record).To(Equal(savedHistoryNotes{uid: "uid-1", notesSha: "notes-1"}))
+		})
+
+		It("is cleared when a rebuild's status write failed, so the next reconcile rebuilds", func() {
+			r.rememberSavedHistory(ctph, new("notes-1"), nil)
+			r.rememberSavedHistory(ctph, new("notes-2"), stderrors.New("failed to apply full status"))
+			_, ok := saved()
+			Expect(ok).To(BeFalse())
+		})
+
+		It("is left alone by a reconcile that did not rebuild", func() {
+			r.rememberSavedHistory(ctph, new("notes-1"), nil)
+			r.rememberSavedHistory(ctph, nil, stderrors.New("failed to clone"))
+			record, ok := saved()
+			Expect(ok).To(BeTrue())
+			Expect(record).To(Equal(savedHistoryNotes{uid: "uid-1", notesSha: "notes-1"}))
+		})
+
+		It("does not count as saved without a snapshot of the remote notes ref", func() {
+			r.rememberSavedHistory(ctph, new(""), nil)
+			gitOperations := git.NewEnvironmentOperations(&promoterv1alpha1.GitRepository{}, nil, "default/history-no-snapshot")
+			Expect(r.historySavedForNotes(ctph, gitOperations)).To(BeFalse())
+		})
+	})
 
 	DescribeTable("shouldSkipHistoryRecalculation",
 		func(history []promoterv1alpha1.History, activeSha string, expected bool) {
