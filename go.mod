@@ -192,7 +192,7 @@ require (
 	k8s.io/gengo/v2 v2.0.0-20261201014101-14b0fe469b16 // indirect
 	k8s.io/kms v0.37.4 // indirect
 	k8s.io/streaming v0.37.4 // indirect
-	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.37.2 // indirect
+	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.37.3 // indirect
 	sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 )
