@@ -18,6 +18,8 @@ import (
 
 	"github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 func TestGit(t *testing.T) {
@@ -178,15 +180,15 @@ var _ = Describe("GetBranchSha", func() {
 
 		Expect(gitObjectPresent(clonePath, devSha)).To(BeFalse())
 		Expect(gitObjectPresent(clonePath, otherSha)).To(BeFalse())
-		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/env/other")
+		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", ops.TrackingRef("env/other"))
 		Expect(err).To(HaveOccurred())
 
 		Expect(ops.FetchBranch(GinkgoT().Context(), "env/dev")).To(Succeed())
 
 		Expect(gitObjectPresent(clonePath, devSha)).To(BeTrue())
-		Expect(strings.TrimSpace(mustGit(clonePath, "rev-parse", "refs/remotes/origin/env/dev"))).To(Equal(devSha))
+		Expect(strings.TrimSpace(mustGit(clonePath, "rev-parse", ops.TrackingRef("env/dev")))).To(Equal(devSha))
 		Expect(gitObjectPresent(clonePath, otherSha)).To(BeFalse())
-		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/env/other")
+		_, err = runGitCmd(clonePath, "rev-parse", "--verify", "--quiet", ops.TrackingRef("env/other"))
 		Expect(err).To(HaveOccurred())
 	})
 
@@ -432,9 +434,28 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		Expect(err).To(MatchError(ContainSubstring("couldn't find remote ref")))
 	})
 
+	It("counts git subprocesses per subcommand, with failures", func() {
+		ctx := GinkgoT().Context()
+		before := git.Stats()
+
+		_, err := g.GetBranchSha(ctx, branch, "")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = g.GetBranchSha(ctx, "does-not-exist", "")
+		Expect(err).To(HaveOccurred())
+
+		after := git.Stats()
+		Expect(after["fetch"].Count - before["fetch"].Count).To(BeEquivalentTo(2))
+		Expect(after["fetch"].Failures - before["fetch"].Failures).To(BeEquivalentTo(1))
+		Expect(after["fetch"].Wall).To(BeNumerically(">", before["fetch"].Wall))
+		Expect(after["rev-parse"].Count).To(Equal(before["rev-parse"].Count), "the fetch reports the tip, so reading it needs no rev-parse")
+
+		// The same subprocesses are exported to the controller's metrics registry.
+		Expect(testutil.GatherAndCount(ctrlmetrics.Registry, "git_subprocesses_total")).To(BeNumerically(">", 0))
+	})
+
 	// git resolves origin/<branch> to a tag named origin/<branch> before the remote-tracking ref, and anyone
-	// who can push a tag can create one. A branch is read by its full remote-tracking name, and fetches bring
-	// no tags.
+	// who can push a tag can create one. A branch is read by the full name of its tracking ref (TrackingRef),
+	// and fetches bring no tags.
 	It("reads the branch tip, not a tag named origin/<branch>", func() {
 		ctx := GinkgoT().Context()
 		first := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
@@ -449,7 +470,7 @@ var _ = Describe("GetBranchSha skip-fetch behavior", func() {
 		sha, err := g.GetBranchSha(ctx, branch, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sha).To(Equal(second))
-		history, err := g.GetRevListFirstParent(ctx, git.TrackingRef(branch), 10)
+		history, err := g.GetRevListFirstParent(ctx, g.TrackingRef(branch), 10)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(history).To(Equal([]string{second, first}))
 	})
@@ -1474,7 +1495,7 @@ var _ = Describe("FindMatchingHydratorNote", func() {
 		Expect(g.MergeWithOursStrategy(GinkgoT().Context(), "proposed-next", "active")).To(Succeed())
 
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
-		mergeSha, err := runGitCmd(clonePath, "rev-parse", "origin/proposed-next")
+		mergeSha, err := runGitCmd(clonePath, "rev-parse", g.TrackingRef("proposed-next"))
 		Expect(err).NotTo(HaveOccurred())
 		mergeSha = strings.TrimSpace(mergeSha)
 
@@ -1518,7 +1539,7 @@ var _ = Describe("FindMatchingHydratorNote", func() {
 		clonePath := g.ClonePath()
 		Expect(g.FetchBranch(GinkgoT().Context(), "proposed-next")).To(Succeed())
 		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
-		tipSha, err := runGitCmd(clonePath, "rev-parse", "origin/proposed-next")
+		tipSha, err := runGitCmd(clonePath, "rev-parse", g.TrackingRef("proposed-next"))
 		Expect(err).NotTo(HaveOccurred())
 		tipSha = strings.TrimSpace(tipSha)
 
@@ -1609,4 +1630,21 @@ var _ = Describe("git HTTP header auth", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(headers).To(Receive(BeEmpty()))
 	})
+})
+
+var _ = Describe("fetchedSha", func() {
+	const ref = "refs/promoter/0123/heads/main"
+	const oldSha = "8a96e3efa057e2f972c23f538007ba95a671fd7f"
+	const newSha = "1470cc51a7d061cb697cb9125ee10a2a37b4d832"
+	DescribeTable("reads the new commit of the requested ref from fetch --porcelain output",
+		func(stdout, want string) {
+			Expect(git.FetchedSha(stdout, ref)).To(Equal(want))
+		},
+		Entry("a new ref", "* 0000000000000000000000000000000000000000 "+newSha+" "+ref+"\n", newSha),
+		Entry("a fast-forward, whose flag is a space", "  "+oldSha+" "+newSha+" "+ref+"\n", newSha),
+		Entry("a forced update", "+ "+oldSha+" "+newSha+" "+ref+"\n", newSha),
+		Entry("an up-to-date ref", "= "+newSha+" "+newSha+" "+ref+"\n", newSha),
+		Entry("another ref only", "* 0000000000000000000000000000000000000000 "+newSha+" refs/promoter/other\n", ""),
+		Entry("no output", "", ""),
+	)
 })
