@@ -268,7 +268,8 @@ func KubeSafeUniqueName(name string) string {
 	return stem + "-" + hash
 }
 
-// KubeSafeLabel Creates a safe label buy truncating from the beginning of 'name' to a max of 63 characters, if the name starts with a hyphen it will be removed.
+// KubeSafeLabel Creates a safe label buy truncating from the beginning of 'name' to a max of 63 characters. Leading and
+// trailing hyphens are removed, since a label value must begin and end with an alphanumeric character.
 // We truncate from beginning so that we can keep the unique hash at the end of the name.
 func KubeSafeLabel(name string) string {
 	if name == "" {
@@ -276,10 +277,8 @@ func KubeSafeLabel(name string) string {
 	}
 	name = m1.ReplaceAllString(name, "-")
 	name = TruncateStringFromBeginning(name, 63)
-	for len(name) > 0 && name[0] == '-' {
-		name = name[1:]
-	}
-	return name
+	// A label value must begin and end with an alphanumeric character.
+	return strings.Trim(name, "-")
 }
 
 // GetEnvironmentByBranch returns the index and the Environment object for a given branch in the PromotionStrategy.
