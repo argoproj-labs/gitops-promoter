@@ -894,6 +894,59 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(gate.BlockedDryShas).To(Equal([]string{bDry}))
 	})
 
+	// The status fields the blocked dry SHAs go into only accept a full SHA. A value that is not one would
+	// get the whole ChangeTransferPolicy status update rejected while the rollback is in force.
+	It("RestoreBlockState leaves out a dry SHA that is not a full commit SHA", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		writeDry := func(content string) {
+			Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(content), 0o644)).To(Succeed())
+			mustGit(workDir, "add", "hydrator.metadata")
+		}
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		commitFile("version.txt", "A\n", "A")
+		bDry := strings.Repeat("b", 40)
+		writeDry(`{"drySha":"` + bDry + `"}`)
+		commitFile("version.txt", "B\n", "B")
+		writeDry(`{"drySha":"not-a-sha"}`)
+		commitFile("version.txt", "C\n", "C with a dry SHA that is not a SHA")
+		writeDry(`{"drySha":"` + bDry + `"}`)
+		commitFile("version.txt", "B\n", "back to B")
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		tip := commitFile("version.txt", "A\n", "back to A")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "environment/development", "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate.IsRestore).To(BeTrue())
+		Expect(gate.BlockedDrySha).To(Equal(bDry))
+		Expect(gate.BlockedDryShas).To(Equal([]string{bDry}))
+	})
+
+	It("RestoreBlockState leaves the newest blocked dry SHA empty when it is not a full commit SHA", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		writeDry := func(content string) {
+			Expect(os.WriteFile(filepath.Join(workDir, "hydrator.metadata"), []byte(content), 0o644)).To(Succeed())
+			mustGit(workDir, "add", "hydrator.metadata")
+		}
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		commitFile("version.txt", "A\n", "A")
+		writeDry(`{"drySha":"not-a-sha"}`)
+		commitFile("version.txt", "B\n", "B with a dry SHA that is not a SHA")
+		writeDry(`{"drySha":"` + strings.Repeat("a", 40) + `"}`)
+		tip := commitFile("version.txt", "A\n", "back to A")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		Expect(g.FetchBranch(GinkgoT().Context(), "environment/development")).To(Succeed())
+		gate, err := g.RestoreBlockState(GinkgoT().Context(), tip, "environment/development", "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate.IsRestore).To(BeTrue())
+		Expect(gate.BlockedDrySha).To(BeEmpty())
+		Expect(gate.BlockedDryShas).To(BeEmpty())
+	})
+
 	It("refuses a restore of a tip that already carries Promoter-restore-unblocked-at", func() {
 		v1 := commitFile("version.txt", "v1\n", "version v1")
 		mustGit(workDir, "branch", "-M", "environment/development")
