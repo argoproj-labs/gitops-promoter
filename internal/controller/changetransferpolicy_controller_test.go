@@ -429,7 +429,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Expect(err).NotTo(HaveOccurred())
 				restoreTo = strings.TrimSpace(restoreTo)
 
-				prKey := types.NamespacedName{Name: utils.KubeSafeUniqueName(prName), Namespace: "default"}
+				prKey := types.NamespacedName{Name: prName, Namespace: "default"}
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
 					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
@@ -517,7 +517,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
 
-				prKey := types.NamespacedName{Name: utils.KubeSafeUniqueName(prName), Namespace: "default"}
+				prKey := types.NamespacedName{Name: prName, Namespace: "default"}
 				waitPromoted := func(drySha string) string {
 					GinkgoHelper()
 					var merged string
