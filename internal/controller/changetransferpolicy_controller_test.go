@@ -224,6 +224,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
 				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+				controlPolicyByStrategy(ctx, ps, typeNamespacedName)
 				rc := &promoterv1alpha1.RestoreActiveCommit{
 					Name: name + "-revert", Namespace: "default",
 					Spec: promoterv1alpha1.RestoreActiveCommitSpec{
@@ -313,6 +314,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
 				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+				controlPolicyByStrategy(ctx, ps, typeNamespacedName)
 
 				By("Promoting one commit so it is the active dry SHA")
 				blockedDrySha, _ := makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
@@ -419,6 +421,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
 				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+				controlPolicyByStrategy(ctx, ps, typeNamespacedName)
 
 				By("Promoting one commit so it is the active dry SHA")
 				blockedDrySha, _ := makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
@@ -566,6 +569,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
 				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+				controlPolicyByStrategy(ctx, ps, typeNamespacedName)
 				rc := &promoterv1alpha1.RestoreActiveCommit{
 					Name: name + "-revert-open", Namespace: "default",
 					Spec: promoterv1alpha1.RestoreActiveCommitSpec{
@@ -667,6 +671,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				ps := promotionStrategyForRestore(restoreStrategyName, gitRepo.Name, testBranchDevelopment)
 				Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+				controlPolicyByStrategy(ctx, ps, typeNamespacedName)
 				older := &promoterv1alpha1.RestoreActiveCommit{
 					Name: name + "-revert-old", Namespace: "default",
 					Spec: promoterv1alpha1.RestoreActiveCommitSpec{
@@ -1808,9 +1813,9 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					Expect(legacyName).NotTo(Equal(prName))
 					legacyKey := types.NamespacedName{Name: legacyName, Namespace: "default"}
 					Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
-					policyUID := changeTransferPolicy.UID
-					legacyPullRequestNamePolicies.Store(policyUID, struct{}{})
-					DeferCleanup(func() { legacyPullRequestNamePolicies.Delete(policyUID) })
+					policyKey := ctrlclient.ObjectKeyFromObject(changeTransferPolicy)
+					legacyPullRequestNamePolicies.Store(policyKey, struct{}{})
+					DeferCleanup(func() { legacyPullRequestNamePolicies.Delete(policyKey) })
 					enqueueCTP(changeTransferPolicy.Namespace, changeTransferPolicy.Name)
 
 					By("Checking the policy creates a second PullRequest that adopts the same SCM pull request and gets stuck")
@@ -3881,7 +3886,7 @@ var _ = Describe("emitPromotionLifecycleEvents", func() {
 				createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 
 				ctpNamespacedName = types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchDevelopment)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchDevelopment),
 					Namespace: testNamespace,
 				}
 
@@ -4212,7 +4217,7 @@ var _ = Describe("emitPromotionLifecycleEvents", func() {
 				createDependentsSuccessfulCommitStatus(ctx, promotionStrategy)
 
 				ctpNamespacedName = types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchDevelopment)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchDevelopment),
 					Namespace: testNamespace,
 				}
 			})
@@ -4250,12 +4255,24 @@ func liveRestoreActiveCommitsForPolicy(ctx context.Context, g Gomega, ctp *promo
 	matched := make([]promoterv1alpha1.RestoreActiveCommit, 0, len(racList.Items))
 	for i := range racList.Items {
 		rc := &racList.Items[i]
-		if changeTransferPolicyNameForRevert(rc) != ctp.Name || !rc.DeletionTimestamp.IsZero() {
+		if !restoreActiveCommitSelectsPolicy(rc, ctp) || !rc.DeletionTimestamp.IsZero() {
 			continue
 		}
 		matched = append(matched, *rc)
 	}
 	return matched
+}
+
+// promotionStrategyControllerRef returns the controller owner reference a PromotionStrategy named name puts
+// on its ChangeTransferPolicies. A RestoreActiveCommit selects only a policy its strategy controls.
+func promotionStrategyControllerRef(name string) []metav1.OwnerReference {
+	return []metav1.OwnerReference{{
+		APIVersion: promoterv1alpha1.GroupVersion.String(),
+		Kind:       "PromotionStrategy",
+		Name:       name,
+		UID:        types.UID(name + "-uid"),
+		Controller: new(true),
+	}}
 }
 
 // deleteRestoreActiveCommitsForPolicy deletes every RestoreActiveCommit that selects ctpName, including
@@ -4268,7 +4285,7 @@ func deleteRestoreActiveCommitsForPolicy(ctx context.Context, ctpName, namespace
 	}
 	for i := range racList.Items {
 		rc := &racList.Items[i]
-		if changeTransferPolicyNameForRevert(rc) != ctpName {
+		if !slices.Contains(changeTransferPolicyNamesForRevert(rc), ctpName) {
 			continue
 		}
 		_ = k8sClient.Delete(ctx, rc)
@@ -5298,9 +5315,10 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 	It("blocks without touching git while a RestoreActiveCommit's restore is still pending", func() {
 		ctx := context.Background()
 		ctp := &promoterv1alpha1.ChangeTransferPolicy{
-			Name:      utils.ChangeTransferPolicyNameForEnvironment("skip-ps", "environment/dev"),
-			Namespace: "default",
-			Spec:      promoterv1alpha1.ChangeTransferPolicySpec{ActiveBranch: "environment/dev"},
+			Name:            utils.ChangeTransferPolicyNameForEnvironment("skip-ps", "environment/dev"),
+			Namespace:       "default",
+			OwnerReferences: promotionStrategyControllerRef("skip-ps"),
+			Spec:            promoterv1alpha1.ChangeTransferPolicySpec{ActiveBranch: "environment/dev"},
 		}
 		ctp.Status.Proposed.Dry.Sha = proposedDry
 		// Never cloned. Reaching CommitIsAncestor or RestoreBlockState would fail this call.
@@ -5406,9 +5424,10 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			Expect(gitOps.FetchNotes(ctx)).To(Succeed())
 
 			ctp = &promoterv1alpha1.ChangeTransferPolicy{
-				Name:      utils.ChangeTransferPolicyNameForEnvironment("skip-ps", branch),
-				Namespace: "default",
-				Spec:      promoterv1alpha1.ChangeTransferPolicySpec{ActiveBranch: branch},
+				Name:            utils.ChangeTransferPolicyNameForEnvironment("skip-ps", branch),
+				Namespace:       "default",
+				OwnerReferences: promotionStrategyControllerRef("skip-ps"),
+				Spec:            promoterv1alpha1.ChangeTransferPolicySpec{ActiveBranch: branch},
 			}
 			ctp.Status.Active.Hydrated.Sha = activeSha
 			ctp.Status.Proposed.Hydrated.Sha = parentSha

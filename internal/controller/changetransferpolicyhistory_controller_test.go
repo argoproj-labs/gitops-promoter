@@ -94,7 +94,7 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 				for _, environment := range promotionStrategy.Spec.Environments {
 					var ctp promoterv1alpha1.ChangeTransferPolicy
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, environment.Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, environment.Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctp)
 					g.Expect(err).To(Succeed())
@@ -123,7 +123,7 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 
 			By("Removing an environment from the PromotionStrategy")
 			removedBranch := promotionStrategy.Spec.Environments[2].Branch
-			orphanedCTPName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, removedBranch))
+			orphanedCTPName := utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, removedBranch)
 			orphanedName := utils.GetChangeTransferPolicyHistoryName(orphanedCTPName)
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, typeNamespacedName, promotionStrategy)).To(Succeed())
@@ -143,7 +143,7 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 		})
 
 		It("recreates a ChangeTransferPolicyHistory deleted out from under its ChangeTransferPolicy", func() {
-			ctpName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch))
+			ctpName := utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)
 			ctphKey := types.NamespacedName{
 				Name:      utils.GetChangeTransferPolicyHistoryName(ctpName),
 				Namespace: typeNamespacedName.Namespace,
@@ -284,16 +284,17 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 	Describe("mapRestoreActiveCommitToChangeTransferPolicyHistories", func() {
 		r := &ChangeTransferPolicyHistoryReconciler{}
 
-		It("maps a revert to the history object for its strategy and branch", func() {
+		It("maps a revert to the history objects for its strategy and branch under the current and legacy names", func() {
 			rc := &promoterv1alpha1.RestoreActiveCommit{}
 			rc.Namespace = "dev"
 			rc.Spec.PromotionStrategyRef.Name = "my-strategy"
 			rc.Spec.Branch = "environment/prod"
 			ctpName := utils.ChangeTransferPolicyNameForEnvironment("my-strategy", "environment/prod")
-			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, rc)).To(Equal([]reconcile.Request{{
-				Namespace: "dev",
-				Name:      utils.GetChangeTransferPolicyHistoryName(ctpName),
-			}}))
+			legacyName := utils.LegacyChangeTransferPolicyName("my-strategy", "environment/prod")
+			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, rc)).To(Equal([]reconcile.Request{
+				{NamespacedName: types.NamespacedName{Namespace: "dev", Name: utils.GetChangeTransferPolicyHistoryName(ctpName)}},
+				{NamespacedName: types.NamespacedName{Namespace: "dev", Name: utils.GetChangeTransferPolicyHistoryName(legacyName)}},
+			}))
 		})
 
 		It("maps nothing when the strategy or branch is empty", func() {

@@ -822,7 +822,7 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 				}
 			}, constants.EventuallyTimeout).Should(Succeed())
 
-			stagingCTPName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(name, testBranchStaging))
+			stagingCTPName := utils.ChangeTransferPolicyNameForEnvironment(name, testBranchStaging)
 			// This Ordered suite shares one PromotionStrategy. Prior specs may have left staging
 			// mid-promotion, and switching the proposed commit status key above can trigger another
 			// reconcile. Wait until staging is idle before we push a revert commit to its active
@@ -1243,7 +1243,7 @@ var _ = Describe("GitCommitStatus Controller", Ordered, func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 
 			By("Verifying ChangeTransferPolicy for production has failing commit status")
-			ctpProdName := utils.KubeSafeUniqueName(gatingName + "-" + testBranchProduction)
+			ctpProdName := utils.ChangeTransferPolicyNameForEnvironment(gatingName, testBranchProduction)
 			Eventually(func(g Gomega) {
 				var ctp promoterv1alpha1.ChangeTransferPolicy
 				err := k8sClient.Get(ctx, types.NamespacedName{

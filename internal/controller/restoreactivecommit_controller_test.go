@@ -35,6 +35,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	"github.com/argoproj-labs/gitops-promoter/internal/git"
@@ -235,6 +236,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			ps := promotionStrategyForRestore(strategyName, gitRepo.Name, testBranchDevelopment)
 			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+			controlPolicyByStrategy(ctx, ps, types.NamespacedName{Name: ctp.Name, Namespace: ctp.Namespace})
 
 			rcName := name + "-rc"
 			rc := &promoterv1alpha1.RestoreActiveCommit{
@@ -357,6 +359,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			ps := promotionStrategyForRestore(strategyName, gitRepo.Name, testBranchDevelopment)
 			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+			controlPolicyByStrategy(ctx, ps, types.NamespacedName{Name: ctp.Name, Namespace: ctp.Namespace})
 
 			rcName := name + "-rc"
 			rc := &promoterv1alpha1.RestoreActiveCommit{
@@ -533,7 +536,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 					var list promoterv1alpha1.RestoreActiveCommitList
 					g.Expect(k8sClient.List(ctx, &list, ctrlclient.InNamespace("default"))).To(Succeed())
 					for i := range list.Items {
-						g.Expect(changeTransferPolicyNameForRevert(&list.Items[i])).NotTo(Equal(ctp.Name))
+						g.Expect(restoreActiveCommitSelectsPolicy(&list.Items[i], &ctp)).To(BeFalse())
 					}
 				}, 3*time.Second, 100*time.Millisecond).Should(Succeed())
 			}, constants.EventuallyTimeout).Should(Succeed())
@@ -588,6 +591,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			ps := promotionStrategyForRestore(strategyName, gitRepo.Name, testBranchDevelopment)
 			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+			controlPolicyByStrategy(ctx, ps, types.NamespacedName{Name: ctp.Name, Namespace: ctp.Namespace})
 
 			rc := &promoterv1alpha1.RestoreActiveCommit{
 				Name: name + "-rc", Namespace: "default",
@@ -984,6 +988,25 @@ func clearRevertBlockEnvironment(ctx context.Context, key types.NamespacedName) 
 	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
+// controlPolicyByStrategy makes ps the controller owner of the ChangeTransferPolicy at key, as the
+// PromotionStrategy controller would. promotionStrategyForRestore stops that controller before it upserts the
+// policy, and a RestoreActiveCommit selects only a policy its strategy controls.
+func controlPolicyByStrategy(ctx context.Context, ps *promoterv1alpha1.PromotionStrategy, key types.NamespacedName) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		var ctp promoterv1alpha1.ChangeTransferPolicy
+		g.Expect(k8sClient.Get(ctx, key, &ctp)).To(Succeed())
+		ctp.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: promoterv1alpha1.GroupVersion.String(),
+			Kind:       "PromotionStrategy",
+			Name:       ps.Name,
+			UID:        ps.UID,
+			Controller: new(true),
+		}}
+		g.Expect(k8sClient.Update(ctx, &ctp)).To(Succeed())
+	}, constants.EventuallyTimeout).Should(Succeed())
+}
+
 // promotionStrategyForRestore is a PromotionStrategy the RestoreActiveCommit controller can resolve, whose
 // orderCommitStatusRef does not exist. The PromotionStrategy controller stops before it upserts a
 // ChangeTransferPolicy, so a test can own that policy itself.
@@ -1001,3 +1024,59 @@ func promotionStrategyForRestore(name, repoName, branch string) *promoterv1alpha
 		},
 	}
 }
+
+var _ = Describe("changeTransferPolicyForRestore", func() {
+	const (
+		namespace = "default"
+		branch    = "environment/dev"
+	)
+	rc := &promoterv1alpha1.RestoreActiveCommit{
+		Name:      "restore",
+		Namespace: namespace,
+		Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+			PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: "app"},
+			Branch:               branch,
+		},
+	}
+	policy := func(name, strategy, activeBranch string) *promoterv1alpha1.ChangeTransferPolicy {
+		return &promoterv1alpha1.ChangeTransferPolicy{
+			Name:            name,
+			Namespace:       namespace,
+			OwnerReferences: promotionStrategyControllerRef(strategy),
+			Spec:            promoterv1alpha1.ChangeTransferPolicySpec{ActiveBranch: activeBranch},
+		}
+	}
+	resolve := func(objs ...ctrlclient.Object) (*promoterv1alpha1.ChangeTransferPolicy, error) {
+		c := ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(objs...).Build()
+		return changeTransferPolicyForRestore(context.Background(), c, rc)
+	}
+	newName := utils.ChangeTransferPolicyNameForEnvironment("app", branch)
+	legacyName := utils.LegacyChangeTransferPolicyName("app", branch)
+
+	It("finds the policy under its new name", func() {
+		got, err := resolve(policy(newName, "app", branch))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Name).To(Equal(newName))
+	})
+
+	It("finds the policy under its legacy name", func() {
+		got, err := resolve(policy(legacyName, "app", branch))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Name).To(Equal(legacyName))
+	})
+
+	It("prefers the new name while both exist", func() {
+		got, err := resolve(policy(newName, "app", branch), policy(legacyName, "app", branch))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Name).To(Equal(newName))
+	})
+
+	DescribeTable("does not select a legacy-named policy of another environment",
+		func(strategy, activeBranch string) {
+			_, err := resolve(policy(legacyName, strategy, activeBranch))
+			Expect(errors.IsNotFound(err)).To(BeTrue(), "got %v", err)
+		},
+		Entry("a policy another strategy controls", "app.v2", branch),
+		Entry("another branch of the same strategy whose name collides", "app", "environment-dev"),
+	)
+})

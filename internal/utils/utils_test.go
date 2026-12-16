@@ -873,7 +873,7 @@ var _ = Describe("KubeSafeLabel", func() {
 
 var _ = Describe("GetChangeTransferPolicyHistoryName", func() {
 	It("appends -history to the CTP name without hashing", func() {
-		ctpName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "environment/dev"))
+		ctpName := utils.ChangeTransferPolicyNameForEnvironment("my-strategy", "environment/dev")
 		Expect(utils.GetChangeTransferPolicyHistoryName(ctpName)).To(Equal(ctpName + "-history"))
 	})
 
@@ -883,6 +883,46 @@ var _ = Describe("GetChangeTransferPolicyHistoryName", func() {
 		Expect(len(name)).To(BeNumerically("<=", 253))
 		Expect(name).To(HaveSuffix("-history"))
 		Expect(name).To(ContainSubstring(ctpName[len(ctpName)-8:]))
+	})
+})
+
+var _ = Describe("ChangeTransferPolicyNameForEnvironment", func() {
+	type environment struct{ strategy, branch string }
+
+	DescribeTable("gives environments that legacy names conflated different names",
+		func(a, b environment) {
+			Expect(utils.LegacyChangeTransferPolicyName(a.strategy, a.branch)).To(Equal(utils.LegacyChangeTransferPolicyName(b.strategy, b.branch)),
+				"the pair should collide under legacy names")
+			Expect(utils.ChangeTransferPolicyNameForEnvironment(a.strategy, a.branch)).NotTo(Equal(utils.ChangeTransferPolicyNameForEnvironment(b.strategy, b.branch)))
+		},
+		Entry("strategies that differ only by '.' and '-'",
+			environment{"app.v2", "environment/dev"}, environment{"app-v2", "environment/dev"}),
+		Entry("strategy and branch whose boundary shifts",
+			environment{"a", "b/c"}, environment{"a-b", "c"}),
+		Entry("branches of one strategy that differ only by '/' and '-'",
+			environment{"app", "env/dev"}, environment{"app", "env-dev"}),
+		Entry("branches of one strategy that differ only by case",
+			environment{"app", "env/dev"}, environment{"app", "Env/Dev"}),
+	)
+
+	It("keeps the legacy readable stem and changes only the hash", func() {
+		got := utils.ChangeTransferPolicyNameForEnvironment("my-strategy", "environment/dev")
+		legacy := utils.LegacyChangeTransferPolicyName("my-strategy", "environment/dev")
+		Expect(got[:strings.LastIndex(got, "-")]).To(Equal("my-strategy-environment-dev"))
+		Expect(got[:strings.LastIndex(got, "-")]).To(Equal(legacy[:strings.LastIndex(legacy, "-")]))
+		Expect(got).NotTo(Equal(legacy))
+	})
+
+	It("matches the name ChangeTransferPolicies were given before this change", func() {
+		Expect(utils.LegacyChangeTransferPolicyName("my-strategy", "environment/dev")).To(Equal(
+			utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName("my-strategy", "environment/dev"))))
+	})
+
+	It("returns a DNS-1123 subdomain that keeps its hash for long inputs", func() {
+		long := strings.Repeat("environment/", 30) + "dev"
+		got := utils.ChangeTransferPolicyNameForEnvironment("my-strategy", long)
+		Expect(validation.IsDNS1123Subdomain(got)).To(BeEmpty())
+		Expect(got).NotTo(Equal(utils.ChangeTransferPolicyNameForEnvironment("my-strategy", long+"x")))
 	})
 })
 

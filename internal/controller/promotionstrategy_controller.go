@@ -106,6 +106,13 @@ type PromotionStrategyReconciler struct {
 	// EnqueueCTP is a function to enqueue CTP reconcile requests without modifying the CTP object.
 	EnqueueCTP CTPEnqueueFunc
 
+	// legacyChangeTransferPolicyNameOnly, when set and true for a strategy, makes the strategy name its
+	// ChangeTransferPolicies only the way releases before 0.52 did. Tests set it to run rollback recovery
+	// against that behavior.
+	//
+	// TODO(1.0): remove with the legacy ChangeTransferPolicy name fallback.
+	legacyChangeTransferPolicyNameOnly func(*promoterv1alpha1.PromotionStrategy) bool
+
 	// enqueueStates tracks rate limiting state for out-of-sync CTP enqueues.
 	// Key is client.ObjectKey of the CTP. Protected by enqueueStateMutex.
 	enqueueStates map[client.ObjectKey]*ctpEnqueueState
@@ -128,6 +135,8 @@ type PromotionStrategyReconciler struct {
 //+kubebuilder:rbac:groups=promoter.argoproj.io,resources=promotionstrategies/finalizers,verbs=update
 //+kubebuilder:rbac:groups=promoter.argoproj.io,resources=changetransferpolicies,verbs=get;list;watch;patch;create;delete
 //+kubebuilder:rbac:groups=promoter.argoproj.io,resources=commitstatuses,verbs=get;list;watch;patch;create
+//+kubebuilder:rbac:groups=promoter.argoproj.io,resources=pullrequests,verbs=get;list;watch
+//+kubebuilder:rbac:groups=promoter.argoproj.io,resources=restoreactivecommits,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -270,7 +279,10 @@ func (r *PromotionStrategyReconciler) SetupWithManager(ctx context.Context, mgr 
 func (r *PromotionStrategyReconciler) upsertChangeTransferPolicy(ctx context.Context, ps *promoterv1alpha1.PromotionStrategy, environment promoterv1alpha1.Environment, orderGateKey string) (*promoterv1alpha1.ChangeTransferPolicy, error) {
 	logger := log.FromContext(ctx)
 
-	ctpName := utils.ChangeTransferPolicyNameForEnvironment(ps.Name, environment.Branch)
+	ctpName, err := r.changeTransferPolicyName(ctx, ps, environment.Branch)
+	if err != nil {
+		return nil, err
+	}
 
 	// Build owner reference
 	kind := reflect.TypeFor[promoterv1alpha1.PromotionStrategy]().Name()
@@ -361,6 +373,72 @@ func (r *PromotionStrategyReconciler) upsertChangeTransferPolicy(ctx context.Con
 	logger.V(4).Info("Applied ChangeTransferPolicy")
 
 	return ctp, nil
+}
+
+// changeTransferPolicyName returns the name of ps's ChangeTransferPolicy for branch:
+// utils.ChangeTransferPolicyNameForEnvironment, unless ps still controls a busy ChangeTransferPolicy for
+// branch under its legacy name. That policy keeps its name until it has no PullRequest and no
+// RestoreActiveCommit. Switching then lets cleanupOrphanedChangeTransferPolicies delete it with nothing in
+// flight: deleting a policy deletes its PullRequests, which closes their SCM pull requests, and its
+// RestoreActiveCommits.
+//
+// TODO(1.0): remove the legacy name fallback and use utils.ChangeTransferPolicyNameForEnvironment directly.
+// Before then, a release must move any remaining busy policies to their new names.
+func (r *PromotionStrategyReconciler) changeTransferPolicyName(ctx context.Context, ps *promoterv1alpha1.PromotionStrategy, branch string) (string, error) {
+	name := utils.ChangeTransferPolicyNameForEnvironment(ps.Name, branch)
+	legacyName := utils.LegacyChangeTransferPolicyName(ps.Name, branch)
+	if r.legacyChangeTransferPolicyNameOnly != nil && r.legacyChangeTransferPolicyNameOnly(ps) {
+		return legacyName, nil
+	}
+	if legacyName == name {
+		return name, nil
+	}
+
+	existing := &promoterv1alpha1.ChangeTransferPolicy{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: ps.Namespace, Name: name}, existing)
+	if err == nil {
+		return name, nil
+	}
+	if !k8serrors.IsNotFound(err) {
+		return "", fmt.Errorf("failed to get ChangeTransferPolicy %q: %w", name, err)
+	}
+
+	err = r.Get(ctx, client.ObjectKey{Namespace: ps.Namespace, Name: legacyName}, existing)
+	if k8serrors.IsNotFound(err) {
+		return name, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to get ChangeTransferPolicy %q: %w", legacyName, err)
+	}
+	// Legacy names could collide, so the policy under one may belong to another strategy or branch.
+	if !metav1.IsControlledBy(existing, ps) || existing.Spec.ActiveBranch != branch || !existing.DeletionTimestamp.IsZero() {
+		return name, nil
+	}
+	busy, err := changeTransferPolicyBusy(ctx, r.Client, existing)
+	if err != nil {
+		return "", err
+	}
+	if busy {
+		return legacyName, nil
+	}
+	return name, nil
+}
+
+// changeTransferPolicyBusy reports whether ctp has a PullRequest or a RestoreActiveCommit, including ones
+// being deleted, which deleting ctp would disrupt.
+func changeTransferPolicyBusy(ctx context.Context, reader client.Reader, ctp *promoterv1alpha1.ChangeTransferPolicy) (bool, error) {
+	var prs promoterv1alpha1.PullRequestList
+	if err := reader.List(ctx, &prs, ctpPullRequestListOptions(ctp)); err != nil {
+		return false, fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %q: %w", ctp.Name, err)
+	}
+	if len(prs.Items) > 0 {
+		return true, nil
+	}
+	restores, err := restoreActiveCommitsSelectingPolicy(ctx, reader, ctp, true)
+	if err != nil {
+		return false, err
+	}
+	return len(restores) > 0, nil
 }
 
 // cleanupOrphanedChangeTransferPolicies deletes ChangeTransferPolicies that are owned by this PromotionStrategy
