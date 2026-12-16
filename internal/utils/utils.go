@@ -205,6 +205,59 @@ func GetPullRequestName(repoOwner, repoName, pcProposedBranch, pcActiveBranch st
 	return fmt.Sprintf("%s-%s-%s-%s", repoOwner, repoName, pcProposedBranch, pcActiveBranch)
 }
 
+// PullRequestName returns the name of the PullRequest that promotes proposedBranch into activeBranch in
+// gitRepo.
+//
+// The readable stem is the same as before: the sanitized "<owner>-<repo>-<proposed>-<active>". The hash is over
+// "<GitRepository name>:<proposed>:<active>" with the branches unsanitized, so names differ whenever the
+// GitRepository object or either branch differs, including branches that differ only in punctuation or case.
+// ':' cannot appear in any part: GitRepository names are DNS-1123 subdomains, and the ChangeTransferPolicy CRD
+// rejects ':' in proposedBranch and activeBranch (git refs cannot contain it either).
+func PullRequestName(gitRepo *promoterv1alpha1.GitRepository, proposedBranch, activeBranch string) (string, error) {
+	owner, repo, err := pullRequestRepoOwnerName(gitRepo)
+	if err != nil {
+		return "", err
+	}
+	stem := kubeSafeStem(GetPullRequestName(owner, repo, proposedBranch, activeBranch))
+	return kubeSafeNameWithHash(stem, gitRepo.Name+":"+proposedBranch+":"+activeBranch), nil
+}
+
+// LegacyPullRequestName returns the PullRequest name used before PullRequestName, which hashed the sanitized
+// "<owner>-<repo>-<proposed>-<active>" and so could give different promotions the same name.
+//
+// TODO(1.0): remove LegacyPullRequestName once PullRequests created under legacy names no longer need adopting.
+func LegacyPullRequestName(gitRepo *promoterv1alpha1.GitRepository, proposedBranch, activeBranch string) (string, error) {
+	owner, repo, err := pullRequestRepoOwnerName(gitRepo)
+	if err != nil {
+		return "", err
+	}
+	return KubeSafeUniqueName(GetPullRequestName(owner, repo, proposedBranch, activeBranch)), nil
+}
+
+// pullRequestRepoOwnerName returns the SCM owner (or namespace or project) and repository name of gitRepo.
+func pullRequestRepoOwnerName(gitRepo *promoterv1alpha1.GitRepository) (string, string, error) {
+	switch spec := gitRepo.Spec; {
+	case spec.GitHub != nil:
+		return spec.GitHub.Owner, spec.GitHub.Name, nil
+	case spec.GitLab != nil:
+		return spec.GitLab.Namespace, spec.GitLab.Name, nil
+	case spec.Forgejo != nil:
+		return spec.Forgejo.Owner, spec.Forgejo.Name, nil
+	case spec.Gitea != nil:
+		return spec.Gitea.Owner, spec.Gitea.Name, nil
+	case spec.Fake != nil:
+		return spec.Fake.Owner, spec.Fake.Name, nil
+	case spec.BitbucketCloud != nil:
+		return spec.BitbucketCloud.Owner, spec.BitbucketCloud.Name, nil
+	case spec.BitbucketDataCenter != nil:
+		return spec.BitbucketDataCenter.Project, spec.BitbucketDataCenter.Name, nil
+	case spec.AzureDevOps != nil:
+		return spec.AzureDevOps.Project, spec.AzureDevOps.Name, nil
+	default:
+		return "", "", errors.New("unsupported git repository type")
+	}
+}
+
 // GetChangeTransferPolicyName returns a name for the ChangeTransferPolicy based on the promotion strategy name and environment branch.
 func GetChangeTransferPolicyName(promotionStrategyName, environmentBranch string) string {
 	return fmt.Sprintf("%s-%s", promotionStrategyName, environmentBranch)
@@ -236,39 +289,6 @@ func GetChangeTransferPolicyHistoryName(ctpName string) string {
 	return stem + changeTransferPolicyHistoryNameSuffix
 }
 
-// EnqueueChangeTransferPolicies triggers reconciliation of the ChangeTransferPolicies for each
-// environment branch in transitionedBranches. enqueueCTP may be nil (it is nil-checked before
-// calling). logReason describes why the transition occurred and is included in the log message
-// (e.g. "validation transition", "time gate transition").
-func EnqueueChangeTransferPolicies(
-	ctx context.Context,
-	enqueueCTP func(namespace, name string),
-	ps *promoterv1alpha1.PromotionStrategy,
-	transitionedBranches []string,
-	logReason string,
-) {
-	logger := log.FromContext(ctx)
-
-	for _, envBranch := range transitionedBranches {
-		ctpName := KubeSafeUniqueName(GetChangeTransferPolicyName(ps.Name, envBranch))
-
-		if enqueueCTP == nil {
-			logger.Info("Skipping ChangeTransferPolicy reconciliation enqueue because enqueue function is nil",
-				"changeTransferPolicy", ctpName,
-				"branch", envBranch,
-				"reason", logReason)
-			continue
-		}
-
-		logger.Info("Triggering ChangeTransferPolicy reconciliation",
-			"changeTransferPolicy", ctpName,
-			"branch", envBranch,
-			"reason", logReason)
-
-		enqueueCTP(ps.Namespace, ctpName)
-	}
-}
-
 // KubeSafeUniqueName returns a DNS-1123 subdomain-safe unique name: lowercase, non-alphanumerics become '-',
 // then a rune budget is reserved for "-"+FNV hash (hash of the full sanitized string) under DNS1123 max length.
 //
@@ -277,9 +297,20 @@ func EnqueueChangeTransferPolicies(
 // which would violate DNS1123 (names must start and end with an alphanumeric character). The same fallback
 // applies if the stem would end up empty after TruncateString + TrimRight.
 func KubeSafeUniqueName(name string) string {
-	s := strings.ToLower(m1.ReplaceAllString(name, "-"))
+	s := kubeSafeStem(name)
+	return kubeSafeNameWithHash(s, s)
+}
+
+// kubeSafeStem lowercases name and replaces each run of non-alphanumeric characters with '-'.
+func kubeSafeStem(name string) string {
+	return strings.ToLower(m1.ReplaceAllString(name, "-"))
+}
+
+// kubeSafeNameWithHash returns "<stem>-<FNV-1a hash of hashInput>", with the stem trimmed and truncated so the
+// result is a DNS-1123 subdomain. stem must already be sanitized by kubeSafeStem.
+func kubeSafeNameWithHash(stem, hashInput string) string {
 	h := fnv.New32a()
-	if _, err := h.Write([]byte(s)); err != nil {
+	if _, err := h.Write([]byte(hashInput)); err != nil {
 		// hash.Hash.Write is documented to never return an error; this panic should never be reached.
 		panic(fmt.Sprintf("KubeSafeUniqueName: unexpected error writing to FNV hash: %v", err))
 	}
@@ -289,7 +320,7 @@ func KubeSafeUniqueName(name string) string {
 		return TruncateString(hash, limit)
 	}
 	budget := limit - len(hash) - 1 // runes for stem before the final "-<hash>"
-	stem := strings.Trim(s, "-")
+	stem = strings.Trim(stem, "-")
 	if stem == "" {
 		stem = "x"
 	}
@@ -301,7 +332,8 @@ func KubeSafeUniqueName(name string) string {
 	return stem + "-" + hash
 }
 
-// KubeSafeLabel Creates a safe label buy truncating from the beginning of 'name' to a max of 63 characters, if the name starts with a hyphen it will be removed.
+// KubeSafeLabel Creates a safe label buy truncating from the beginning of 'name' to a max of 63 characters. Leading and
+// trailing hyphens are removed, since a label value must begin and end with an alphanumeric character.
 // We truncate from beginning so that we can keep the unique hash at the end of the name.
 func KubeSafeLabel(name string) string {
 	if name == "" {
@@ -309,14 +341,12 @@ func KubeSafeLabel(name string) string {
 	}
 	name = m1.ReplaceAllString(name, "-")
 	name = TruncateStringFromBeginning(name, 63)
-	for len(name) > 0 && name[0] == '-' {
-		name = name[1:]
-	}
-	return name
+	// A label value must begin and end with an alphanumeric character.
+	return strings.Trim(name, "-")
 }
 
 // GetEnvironmentByBranch returns the index and the Environment object for a given branch in the PromotionStrategy.
-func GetEnvironmentByBranch(promotionStrategy promoterv1alpha1.PromotionStrategy, branch string) (int, *promoterv1alpha1.Environment) {
+func GetEnvironmentByBranch(promotionStrategy *promoterv1alpha1.PromotionStrategy, branch string) (int, *promoterv1alpha1.Environment) {
 	for i, environment := range promotionStrategy.Spec.Environments {
 		if environment.Branch == branch {
 			return i, &environment
@@ -383,6 +413,25 @@ func RemoveReadyCondition(obj PromoterResource) *metav1.Condition {
 	}
 	meta.RemoveStatusCondition(conditions, string(promoterConditions.Ready))
 	return prev
+}
+
+// withPreservedTransitionTime returns current with previous's lastTransitionTime when the Ready status did
+// not change, so the timestamp records the last transition rather than the last reconcile. A nil or
+// zero-timed previous condition leaves current untouched.
+func withPreservedTransitionTime(current metav1.Condition, previous *metav1.Condition) *metav1.Condition {
+	if previous != nil && previous.Status == current.Status && !previous.LastTransitionTime.IsZero() {
+		current.LastTransitionTime = previous.LastTransitionTime
+	}
+	return &current
+}
+
+// setReadyCondition replaces the Ready condition with cond exactly as given. meta.SetStatusCondition keeps
+// an existing entry's lastTransitionTime when the status matches, which would discard the time chosen by
+// withPreservedTransitionTime whenever a caller such as InheritNotReadyConditionFromObjects already set a
+// Ready condition during this reconcile.
+func setReadyCondition(conditions *[]metav1.Condition, cond metav1.Condition) {
+	meta.RemoveStatusCondition(conditions, string(promoterConditions.Ready))
+	meta.SetStatusCondition(conditions, cond)
 }
 
 // readyConditionTransitioned reports whether the Ready condition changed status or reason compared
@@ -483,7 +532,17 @@ func HandleReconciliationResult(
 			ObservedGeneration: obj.GetGeneration(),
 		}
 	}
-	meta.SetStatusCondition(conditions, *readyCondition)
+
+	var prevReadyCondition *metav1.Condition
+	if previousReady != nil {
+		prevReadyCondition = *previousReady
+	}
+	// RemoveReadyCondition cleared the previous condition at the top of the reconcile, so
+	// meta.SetStatusCondition cannot carry its lastTransitionTime forward on its own; left alone, every
+	// reconcile stamps the current time, and a status write that changes nothing else still bumps the
+	// resourceVersion and wakes every watcher of this object.
+	readyCondition = withPreservedTransitionTime(*readyCondition, prevReadyCondition)
+	setReadyCondition(conditions, *readyCondition)
 
 	// Ready-condition events are emitted only when the condition transitions relative to the
 	// previous reconcile's condition (captured by RemoveReadyCondition); emitting on every
@@ -499,10 +558,6 @@ func HandleReconciliationResult(
 	// computed in memory. persistedReady is set only on the paths where a status patch
 	// succeeded; when nothing was persisted (object deleted, both applies failed) no event is
 	// emitted and the next reconcile, still seeing the old persisted condition, retries.
-	var prevReadyCondition *metav1.Condition
-	if previousReady != nil {
-		prevReadyCondition = *previousReady
-	}
 	var persistedReady *metav1.Condition
 	defer func() {
 		if persistedReady == nil {
@@ -594,7 +649,8 @@ func HandleReconciliationResult(
 	} else {
 		fallbackCondition.Message = fmt.Sprintf("Reconciliation succeeded but failed to apply status: %s", patchErr)
 	}
-	meta.SetStatusCondition(conditions, fallbackCondition)
+	fallbackCondition = *withPreservedTransitionTime(fallbackCondition, prevReadyCondition)
+	setReadyCondition(conditions, fallbackCondition)
 
 	condCfg, buildErr := statusApplyConfig(obj, true)
 	if buildErr != nil {

@@ -173,7 +173,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -181,7 +181,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -189,7 +189,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -309,7 +309,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Checking that the pull request for the development, staging, and production environments are closed")
 				Eventually(func(g Gomega) {
 					// The PRs should eventually close because of no commit status checks configured
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -317,7 +317,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -325,7 +325,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -476,7 +476,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -484,7 +484,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -492,7 +492,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -596,7 +596,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Checking that the pull request for the development, staging, and production environments are closed")
 				Eventually(func(g Gomega) {
 					// The PRs should eventually close because of no commit status checks configured
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -604,7 +604,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -612,7 +612,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -687,7 +687,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -695,7 +695,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -703,7 +703,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -810,7 +810,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				// With automatic webhooks, PRs may be created and auto-merged too fast to observe in open state
 				Eventually(func(g Gomega) {
 					// The PRs should eventually close because of no commit status checks configured
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -818,7 +818,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -826,7 +826,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -926,7 +926,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -934,7 +934,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -942,7 +942,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -1114,7 +1114,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Now check PR states based on CTP reconciliation state
 					// Dev PR should exist (auto-merge is disabled)
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -1122,7 +1122,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed(), "Dev PR should exist before auto-merge is re-enabled")
 
 					// Staging PR should exist (yaml changes require PR)
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -1130,7 +1130,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed(), "Staging PR should exist")
 
 					// Production PR should exist (yaml changes require PR)
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -1156,7 +1156,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Checking that the pull request for the development, staging, and production environments are closed")
 				Eventually(func(g Gomega) {
 					// The PRs should eventually close because of no commit status checks configured
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -1164,7 +1164,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -1172,7 +1172,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -1890,7 +1890,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 
 			By("Verifying app-one sits at steady state: no promotion, no new proposed change, no open PR, content untouched")
-			appOnePRName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, path.Join(testBranchDevelopmentNext, activePathOne), testBranchDevelopment))
+			appOnePRName := scmTarget.prName(gitRepo, path.Join(testBranchDevelopmentNext, activePathOne), testBranchDevelopment)
 			Consistently(func(g Gomega) {
 				// Keep app-one reconciling; a well-behaved unchanged app must stay put even when nudged.
 				enqueueCTP(promotionStrategyOne.Namespace, ctpOneName)
@@ -2005,7 +2005,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					// Dev PR should be closed because it is the lowest level environment
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2013,14 +2013,14 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2066,7 +2066,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the staging pull request has been merged and the production pull request is still open")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2074,7 +2074,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2125,7 +2125,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the production pull request has been merged")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2196,7 +2196,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					)).To(Succeed())
 
 					Eventually(func(g Gomega) {
-						prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+						prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prName,
 							Namespace: typeNamespacedName.Namespace,
@@ -2204,14 +2204,14 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						g.Expect(err).To(HaveOccurred())
 						g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-						prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+						prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prName,
 							Namespace: typeNamespacedName.Namespace,
 						}, &pullRequestStaging)
 						g.Expect(err).To(Succeed())
 
-						prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+						prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prName,
 							Namespace: typeNamespacedName.Namespace,
@@ -2234,14 +2234,14 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					By("Verifying staging and production stay open and unpromoted while dev's commit status is not yet success " + iterLabel)
 					Consistently(func(g Gomega) {
-						stagingPRName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+						stagingPRName := scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      stagingPRName,
 							Namespace: typeNamespacedName.Namespace,
 						}, &pullRequestStaging)
 						g.Expect(err).To(Succeed(), "staging PR should still exist while dev is not yet healthy")
 
-						prodPRName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+						prodPRName := scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prodPRName,
 							Namespace: typeNamespacedName.Namespace,
@@ -2292,7 +2292,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					By("By checking that the staging pull request has been merged and the production pull request is still open " + iterLabel)
 					Eventually(func(g Gomega) {
-						prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+						prName := scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prName,
 							Namespace: typeNamespacedName.Namespace,
@@ -2300,7 +2300,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						g.Expect(err).To(HaveOccurred())
 						g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-						prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+						prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prName,
 							Namespace: typeNamespacedName.Namespace,
@@ -2313,7 +2313,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					By("Verifying production stays open and unpromoted while staging's commit status is not yet success " + iterLabel)
 					Consistently(func(g Gomega) {
-						prodPRName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+						prodPRName := scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prodPRName,
 							Namespace: typeNamespacedName.Namespace,
@@ -2355,7 +2355,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					By("By checking that the production pull request has been merged " + iterLabel)
 					Eventually(func(g Gomega) {
-						prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+						prName := scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 						err = k8sClient.Get(ctx, types.NamespacedName{
 							Name:      prName,
 							Namespace: typeNamespacedName.Namespace,
@@ -2467,7 +2467,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					// Dev PR should be closed because it is the lowest level environment
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2483,14 +2483,14 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha))
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2521,7 +2521,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the staging pull request has been merged and the production pull request is still open")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2529,7 +2529,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2580,7 +2580,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the production pull request has been merged")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2691,21 +2691,21 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpProd.Status.PullRequest.Url).To(ContainSubstring("localhost"))
 
 					// Dev PR should stay open because it has a proposed commit
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestDev)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2745,7 +2745,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the development pull request has been merged and that staging, production pull request are still open")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2761,7 +2761,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpDev.Status.PullRequest).ToNot(BeNil(), "CTP should preserve PR status")
 					g.Expect(ctpDev.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestMerged), "PR state should be merged")
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2775,7 +2775,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 					g.Expect(ctpStaging.Status.PullRequest).To(Not(BeNil()))
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2934,21 +2934,21 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 
 					// Dev PR should stay open because it has a proposed commit
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestDev)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2985,7 +2985,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the development pull request has been merged and that staging, production pull request are still open")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -2993,14 +2993,14 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3156,7 +3156,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				pullRequestProd := promoterv1alpha1.PullRequest{}
 				Eventually(func(g Gomega) {
 					// Dev PR should be closed because it is the lowest level environment
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3164,14 +3164,14 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3210,7 +3210,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						Expect(err).To(Succeed())
 					}
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3218,7 +3218,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred(), "Staging PR should be closed since the dev app is healthy")
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3259,7 +3259,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						Expect(err).To(Succeed())
 					}
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3414,7 +3414,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				pullRequestProd := promoterv1alpha1.PullRequest{}
 				Eventually(func(g Gomega) {
 					// Dev PR should be closed because it is the lowest level environment
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3422,14 +3422,14 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3468,7 +3468,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						Expect(err).To(Succeed())
 					}
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3476,7 +3476,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(HaveOccurred())
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3517,7 +3517,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						Expect(err).To(Succeed())
 					}
 
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3631,21 +3631,21 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpProd.Status.PullRequest.Url).To(ContainSubstring("localhost"))
 
 					// Dev PR should stay open because it has a proposed commit
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestDev)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
 					}, &pullRequestStaging)
 					g.Expect(err).To(Succeed())
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3694,7 +3694,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the development pull request has been merged and that staging, production pull request are still open")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3710,7 +3710,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpDev.Status.PullRequest).ToNot(BeNil(), "CTP should preserve PR status")
 					g.Expect(ctpDev.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestMerged), "PR state should be merged")
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3724,7 +3724,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 					g.Expect(ctpStaging.Status.PullRequest).To(Not(BeNil()))
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3770,7 +3770,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				By("By checking that the development and staging pull requests are closed and production pull request are still open")
 				Eventually(func(g Gomega) {
-					prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+					prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3786,7 +3786,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpDev.Status.PullRequest).ToNot(BeNil(), "CTP should preserve PR status")
 					g.Expect(ctpDev.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestMerged), "PR state should be merged")
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -3802,7 +3802,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpStaging.Status.PullRequest).ToNot(BeNil(), "CTP should preserve PR status")
 					g.Expect(ctpStaging.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestMerged), "PR state should be merged")
 
-					prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+					prName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      prName,
 						Namespace: typeNamespacedName.Namespace,
@@ -4034,6 +4034,53 @@ func argocdApplications(namespace, appLabel, repoOwner, repoName string) (argocd
 	}
 	return apps[0], apps[1], apps[2]
 }
+
+var _ = Describe("PromotionStrategy commit status key validation", func() {
+	// Keys must be valid label values as a whole, because ChangeTransferPolicies select
+	// CommitStatuses by the promoter.argoproj.io/commit-status label using the key as is.
+	promotionStrategyWithKey := func(key string) *promoterv1alpha1.PromotionStrategy {
+		return &promoterv1alpha1.PromotionStrategy{
+			Name:      "key-validation",
+			Namespace: "default",
+			Spec: promoterv1alpha1.PromotionStrategySpec{
+				RepositoryReference: promoterv1alpha1.ObjectReference{Name: "key-validation"},
+				OrderCommitStatusRef: promoterv1alpha1.OrderCommitStatusRef{
+					Group: promoterv1alpha1.SchemeGroupVersion.Group,
+					Kind:  "DependentsSuccessfulCommitStatus",
+					Name:  "key-validation",
+				},
+				ActiveCommitStatuses: []promoterv1alpha1.CommitStatusSelector{{Key: key}},
+				Environments:         []promoterv1alpha1.Environment{{Branch: testBranchDevelopment}},
+			},
+		}
+	}
+
+	DescribeTable("accepts keys that are valid label values",
+		func(key string) {
+			Expect(k8sClient.Create(ctx, promotionStrategyWithKey(key), client.DryRunAll)).To(Succeed())
+		},
+		Entry("hyphenated", "argocd-health"),
+		Entry("with a dot", "soak.time"),
+		Entry("with an underscore", "my_check"),
+		Entry("with consecutive hyphens", "a--b"),
+		Entry("mixed case", "Deploy.Freeze"),
+		Entry("single character", "x"),
+	)
+
+	DescribeTable("rejects keys that are not valid label values",
+		func(key string) {
+			err := k8sClient.Create(ctx, promotionStrategyWithKey(key), client.DryRunAll)
+			Expect(errors.IsInvalid(err)).To(BeTrue(), "expected an Invalid error, got %v", err)
+			Expect(err).To(MatchError(ContainSubstring("spec.activeCommitStatuses[0].key")))
+		},
+		Entry("trailing underscore", "env_"),
+		Entry("trailing hyphen", "env-"),
+		Entry("leading hyphen", "-env"),
+		Entry("leading dot", ".env"),
+		Entry("space", "my key"),
+		Entry("slash", "team/check"),
+	)
+})
 
 var _ = Describe("PromotionStrategy orderCommitStatusRef resolution", func() {
 	var (
@@ -4668,14 +4715,14 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				g.Expect(ctpProd.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestOpen))
 				g.Expect(ctpProd.Status.PullRequest.ID).ToNot(BeZero())
 
-				prName := utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch))
+				prName := scmTarget.prName(gitRepo, ctpDev.Spec.ProposedBranch, ctpDev.Spec.ActiveBranch)
 				err = k8sClient.Get(ctx, types.NamespacedName{
 					Name:      prName,
 					Namespace: typeNamespacedName.Namespace,
 				}, &pullRequestDev)
 				g.Expect(err).To(Succeed())
 
-				prName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch))
+				prName = scmTarget.prName(gitRepo, ctpStaging.Spec.ProposedBranch, ctpStaging.Spec.ActiveBranch)
 				err = k8sClient.Get(ctx, types.NamespacedName{
 					Name:      prName,
 					Namespace: typeNamespacedName.Namespace,
@@ -4683,7 +4730,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				g.Expect(err).To(Succeed())
 
 				ctpProdName = utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchProduction))
-				prProdName = utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch))
+				prProdName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 				err = k8sClient.Get(ctx, types.NamespacedName{
 					Name:      prProdName,
 					Namespace: typeNamespacedName.Namespace,
@@ -5468,6 +5515,266 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 			Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha))
 			// And it should be different from the initial SHA
 			Expect(ctpDev.Status.Active.Dry.Sha).NotTo(Equal(initialDevActiveSha))
+		})
+
+		// A hydrator may push a new hydrated commit whose hydrator.metadata still names the dry SHA
+		// it already hydrated (re-hydration: for example the Argo CD 3.7+ source hydrator after an
+		// upgrade or a remote Helm chart change), and then, for later dry commits that do not change
+		// this environment's manifests, advance only the git note while hydrator.metadata keeps the
+		// old dry SHA. GitOps Promoter's stance (docs/advanced-usage/custom-hydrator.md): promotions
+		// are driven by the dry SHA in hydrator.metadata, so neither event opens a PR. The
+		// re-hydrated manifests wait on the proposed branch until a dry commit changes this
+		// environment's manifests, and that PR carries them out. These specs lock that in.
+		Context("re-hydration without a new dry SHA", func() {
+			const rehydratedPath = "rehydrated.yaml"
+			const rehydratedContent = "rendered-by: hydrator-v2"
+
+			refreshCTP := func(g Gomega, ctp *promoterv1alpha1.ChangeTransferPolicy) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ctp), ctp)).To(Succeed())
+			}
+
+			pullRequestKey := func(ctp *promoterv1alpha1.ChangeTransferPolicy) types.NamespacedName {
+				return types.NamespacedName{
+					Name:      scmTarget.prName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch),
+					Namespace: ctp.Namespace,
+				}
+			}
+
+			expectNoPullRequest := func(g Gomega, ctp *promoterv1alpha1.ChangeTransferPolicy) {
+				err := k8sClient.Get(ctx, pullRequestKey(ctp), &promoterv1alpha1.PullRequest{})
+				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "expected no PullRequest for %s, got err=%v", ctp.Spec.ActiveBranch, err)
+			}
+
+			waitForCTPs := func() {
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Namespace: typeNamespacedName.Namespace,
+					}, &ctpDev)).To(Succeed())
+					g.Expect(ctpDev.Status.Active.Dry.Sha).NotTo(BeEmpty())
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Namespace: typeNamespacedName.Namespace,
+					}, &ctpStaging)).To(Succeed())
+					g.Expect(ctpStaging.Status.Active.Dry.Sha).NotTo(BeEmpty())
+				}, constants.EventuallyTimeout).Should(Succeed())
+			}
+
+			// markActiveHealthy reports the health check as successful on the active branch tip.
+			markActiveHealthy := func(gitPath string, cs *promoterv1alpha1.CommitStatus, activeBranch string) {
+				GinkgoHelper()
+				_, err := runGitCmd(ctx, gitPath, "fetch", "origin")
+				Expect(err).NotTo(HaveOccurred())
+				activeSha, err := runGitCmd(ctx, gitPath, "rev-parse", "origin/"+activeBranch)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = controllerutil.CreateOrUpdate(ctx, k8sClient, cs, func() error {
+					cs.Spec.Sha = strings.TrimSpace(activeSha)
+					cs.Spec.Phase = promoterv1alpha1.CommitPhaseSuccess
+					return nil
+				})
+				Expect(err).To(Succeed())
+			}
+
+			expectActiveBranchHasRehydratedManifests := func(gitPath, activeBranch string) {
+				GinkgoHelper()
+				_, err := runGitCmd(ctx, gitPath, "fetch", "origin")
+				Expect(err).NotTo(HaveOccurred())
+				content, err := gitShowPathAtRef(ctx, gitPath, "origin/"+activeBranch, rehydratedPath)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(content).To(ContainSubstring(rehydratedContent))
+			}
+
+			It("should hold re-hydrated manifests and note-only advances on the proposed branch until a manifest-changing dry commit promotes them", func() {
+				waitForCTPs()
+				gitPath, err := cloneTestRepo(ctx, gitRepo)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = os.RemoveAll(gitPath) }()
+
+				By("Promoting dry commit A to dev normally")
+				drySha1, err := makeDryCommit(ctx, gitPath, "dry commit A")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchDevelopmentNext, drySha1, "hydrate dev for A")).To(Succeed())
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha1))
+					g.Expect(ctpDev.Status.Proposed.Dry.Sha).To(Equal(drySha1))
+					expectNoPullRequest(g, &ctpDev)
+				}, constants.EventuallyTimeout).Should(Succeed())
+				activeHydratedSha := ctpDev.Status.Active.Hydrated.Sha
+
+				By("Re-hydrating dev for the same dry commit A with changed manifests")
+				rehydratedSha, err := rehydrateEnvironmentWithoutDryChange(ctx, gitPath, testBranchDevelopmentNext, rehydratedPath, rehydratedContent)
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Proposed.Hydrated.Sha).To(Equal(rehydratedSha))
+					g.Expect(ctpDev.Status.Proposed.Dry.Sha).To(Equal(drySha1))
+					g.Expect(ctpDev.Status.Proposed.Note).NotTo(BeNil())
+					g.Expect(ctpDev.Status.Proposed.Note.DrySha).To(Equal(drySha1))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Verifying the re-hydration opens no PR and leaves the active branch alone")
+				Consistently(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Active.Hydrated.Sha).To(Equal(activeHydratedSha))
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha1))
+					expectNoPullRequest(g, &ctpDev)
+				}, "3s", "500ms").Should(Succeed())
+
+				By("Advancing only dev's git note for dry commit B, which does not change dev's manifests")
+				drySha2, err := makeDryCommit(ctx, gitPath, "dry commit B")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(addNoteToEnvironment(ctx, gitPath, testBranchDevelopmentNext, drySha2)).To(Succeed())
+				// SCMs don't send webhooks for git notes.
+				enqueueCTP(ctpDev.Namespace, ctpDev.Name)
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Proposed.Note).NotTo(BeNil())
+					g.Expect(ctpDev.Status.Proposed.Note.DrySha).To(Equal(drySha2))
+					g.Expect(ctpDev.Status.Proposed.Dry.Sha).To(Equal(drySha1), "hydrator.metadata keeps the re-hydrated dry SHA")
+					g.Expect(ctpDev.Status.Proposed.Hydrated.Sha).To(Equal(rehydratedSha))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Verifying the note-only advance opens no PR either")
+				Consistently(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Active.Hydrated.Sha).To(Equal(activeHydratedSha))
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha1))
+					expectNoPullRequest(g, &ctpDev)
+				}, "3s", "500ms").Should(Succeed())
+
+				By("Pushing dry commit C that changes dev's manifests (e.g. a bumped kustomize commonLabel)")
+				drySha3, err := makeDryCommit(ctx, gitPath, "dry commit C: bump commonLabel")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchDevelopmentNext, drySha3, "hydrate dev for C")).To(Succeed())
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha3))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Verifying the promotion carried the held re-hydrated manifests to dev's active branch")
+				expectActiveBranchHasRehydratedManifests(gitPath, testBranchDevelopment)
+			})
+
+			It("should not block downstream environments while an upstream holds re-hydrated manifests", func() {
+				waitForCTPs()
+				gitPath, err := cloneTestRepo(ctx, gitRepo)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = os.RemoveAll(gitPath) }()
+
+				By("Promoting dry commit A to dev and staging")
+				drySha1, err := makeDryCommit(ctx, gitPath, "dry commit A")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchDevelopmentNext, drySha1, "hydrate dev for A")).To(Succeed())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchStagingNext, drySha1, "hydrate staging for A")).To(Succeed())
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha1))
+				}, constants.EventuallyTimeout).Should(Succeed())
+				markActiveHealthy(gitPath, activeCommitStatusDevelopment, testBranchDevelopment)
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpStaging)
+					g.Expect(ctpStaging.Status.Active.Dry.Sha).To(Equal(drySha1))
+				}, constants.EventuallyTimeout).Should(Succeed())
+				refreshCTP(Default, &ctpDev)
+				devActiveHydratedSha := ctpDev.Status.Active.Hydrated.Sha
+
+				By("Re-hydrating dev for the same dry commit A with changed manifests")
+				rehydratedSha, err := rehydrateEnvironmentWithoutDryChange(ctx, gitPath, testBranchDevelopmentNext, rehydratedPath, rehydratedContent)
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Proposed.Hydrated.Sha).To(Equal(rehydratedSha))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Pushing dry commit B that changes staging's manifests but only advances dev's git note")
+				drySha2, err := makeDryCommit(ctx, gitPath, "dry commit B: staging only")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(addNoteToEnvironment(ctx, gitPath, testBranchDevelopmentNext, drySha2)).To(Succeed())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchStagingNext, drySha2, "hydrate staging for B")).To(Succeed())
+				enqueueCTP(ctpDev.Namespace, ctpDev.Name)
+
+				By("Verifying staging promotes B: dev's held re-hydration is not a pending promotion")
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpStaging)
+					g.Expect(ctpStaging.Status.Active.Dry.Sha).To(Equal(drySha2))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Verifying dev still holds its re-hydrated manifests without a PR")
+				Consistently(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Proposed.Hydrated.Sha).To(Equal(rehydratedSha))
+					g.Expect(ctpDev.Status.Proposed.Dry.Sha).To(Equal(drySha1))
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha1))
+					g.Expect(ctpDev.Status.Active.Hydrated.Sha).To(Equal(devActiveHydratedSha))
+					expectNoPullRequest(g, &ctpDev)
+				}, "3s", "500ms").Should(Succeed())
+			})
+
+			It("should carry a re-hydration of an in-flight dry SHA in the already-open PR", func() {
+				waitForCTPs()
+				gitPath, err := cloneTestRepo(ctx, gitRepo)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = os.RemoveAll(gitPath) }()
+
+				By("Promoting dry commit A to dev and staging")
+				drySha1, err := makeDryCommit(ctx, gitPath, "dry commit A")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchDevelopmentNext, drySha1, "hydrate dev for A")).To(Succeed())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchStagingNext, drySha1, "hydrate staging for A")).To(Succeed())
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha1))
+				}, constants.EventuallyTimeout).Should(Succeed())
+				markActiveHealthy(gitPath, activeCommitStatusDevelopment, testBranchDevelopment)
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpStaging)
+					g.Expect(ctpStaging.Status.Active.Dry.Sha).To(Equal(drySha1))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Hydrating dry commit B for dev and staging; staging's PR waits on dev's health")
+				drySha2, err := makeDryCommit(ctx, gitPath, "dry commit B")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchDevelopmentNext, drySha2, "hydrate dev for B")).To(Succeed())
+				Expect(hydrateEnvironment(ctx, gitPath, testBranchStagingNext, drySha2, "hydrate staging for B")).To(Succeed())
+				// The PR for B has the same name as the PR that merged A, which lingers (merged, possibly
+				// mid-deletion) until the PullRequest controller removes it. Only capture the PR once it
+				// is open and targets B's hydrated commit, so a lingering A PR isn't mistaken for it.
+				var stagingPR promoterv1alpha1.PullRequest
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpDev)
+					g.Expect(ctpDev.Status.Active.Dry.Sha).To(Equal(drySha2))
+					refreshCTP(g, &ctpStaging)
+					g.Expect(ctpStaging.Status.Proposed.Dry.Sha).To(Equal(drySha2))
+					g.Expect(k8sClient.Get(ctx, pullRequestKey(&ctpStaging), &stagingPR)).To(Succeed())
+					g.Expect(stagingPR.DeletionTimestamp).To(BeNil())
+					g.Expect(stagingPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+					g.Expect(stagingPR.Spec.MergeSha).To(Equal(ctpStaging.Status.Proposed.Hydrated.Sha))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Re-hydrating staging for the in-flight dry commit B")
+				rehydratedSha, err := rehydrateEnvironmentWithoutDryChange(ctx, gitPath, testBranchStagingNext, rehydratedPath, rehydratedContent)
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpStaging)
+					g.Expect(ctpStaging.Status.Proposed.Hydrated.Sha).To(Equal(rehydratedSha))
+					g.Expect(ctpStaging.Status.Proposed.Dry.Sha).To(Equal(drySha2))
+					g.Expect(ctpStaging.Status.Active.Dry.Sha).To(Equal(drySha1))
+					var pr promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, pullRequestKey(&ctpStaging), &pr)).To(Succeed())
+					g.Expect(pr.UID).To(Equal(stagingPR.UID), "the open PR should be reused, not replaced")
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Marking dev healthy so staging's PR merges")
+				markActiveHealthy(gitPath, activeCommitStatusDevelopment, testBranchDevelopment)
+				Eventually(func(g Gomega) {
+					refreshCTP(g, &ctpStaging)
+					g.Expect(ctpStaging.Status.Active.Dry.Sha).To(Equal(drySha2))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Verifying the merge included the re-hydrated manifests")
+				expectActiveBranchHasRehydratedManifests(gitPath, testBranchStaging)
+			})
 		})
 	})
 

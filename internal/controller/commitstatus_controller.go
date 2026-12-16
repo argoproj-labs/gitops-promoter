@@ -37,11 +37,12 @@ import (
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/azuredevops"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/github"
 	"github.com/argoproj-labs/gitops-promoter/internal/scms/gitlab"
+	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -55,9 +56,6 @@ type CommitStatusReconciler struct {
 	Scheme      *runtime.Scheme
 	Recorder    events.EventRecorder
 	SettingsMgr *settings.Manager
-
-	// EnqueueCTP is a function to enqueue CTP reconcile requests without modifying the CTP object.
-	EnqueueCTP CTPEnqueueFunc
 }
 
 //+kubebuilder:rbac:groups=promoter.argoproj.io,resources=commitstatuses,verbs=get;list;watch
@@ -99,6 +97,8 @@ func (r *CommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	// Remove any existing Ready condition. We want to start fresh.
+	// Read before RemoveReadyCondition clears the Ready condition this check relies on.
+	alreadyPublished := commitStatusAlreadyPublished(&cs)
 	previousReady = utils.RemoveReadyCondition(&cs)
 
 	if err := ensureControllerInstanceIDStable(ctx, r.SettingsMgr); err != nil {
@@ -111,15 +111,15 @@ func (r *CommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, nil
 	}
 
-	// We need the old sha to trigger the reconcile of the change transfer policy
-	oldSha := cs.Status.Sha
-
-	if !promoterv1alpha1.PublishesToSCM(cs.Spec.PublishTo) {
+	switch {
+	case alreadyPublished:
+		logger.V(4).Info("CommitStatus already published for this generation, not publishing again")
+	case !promoterv1alpha1.PublishesToSCM(cs.Spec.PublishTo):
 		// No scm destination: do not post to the SCM. Record the state in status only, and clear any SCM id from an earlier post.
 		cs.Status.Sha = cs.Spec.Sha
 		cs.Status.Phase = cs.Spec.Phase
 		cs.Status.Id = ""
-	} else {
+	default:
 		commitStatusProvider, err := r.getCommitStatusProvider(ctx, cs)
 		if err != nil || commitStatusProvider == nil {
 			return ctrl.Result{}, fmt.Errorf("failed to get CommitStatus provider: %w", err)
@@ -131,12 +131,13 @@ func (r *CommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	err = r.triggerReconcileChangeTransferPolicy(ctx, cs, oldSha, cs.Spec.Sha)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to trigger reconcile of ChangeTransferPolicy via CommitStatus: %w", err)
-	}
+	// ChangeTransferPolicies are not woken from here: they watch CommitStatus spec changes directly
+	// (see commitStatusPhaseChangedPredicate), so a policy sees a new phase without waiting
+	// for the SCM publish above.
 
-	r.Recorder.Eventf(&cs, nil, "Normal", constants.CommitStatusSetReason, "SettingCommitStatus", "Commit status %s set to %s for hash %s", cs.Name, cs.Spec.Phase, cs.Spec.Sha)
+	if !alreadyPublished {
+		r.Recorder.Eventf(&cs, nil, "Normal", constants.CommitStatusSetReason, "SettingCommitStatus", "Commit status %s set to %s for hash %s", cs.Name, cs.Spec.Phase, cs.Spec.Sha)
+	}
 
 	return ctrl.Result{}, nil
 }
@@ -234,62 +235,19 @@ func (r *CommitStatusReconciler) getCommitStatusProvider(ctx context.Context, co
 	}
 }
 
-func (r *CommitStatusReconciler) triggerReconcileChangeTransferPolicy(ctx context.Context, cs promoterv1alpha1.CommitStatus, oldSha, newSha string) error {
-	logger := log.FromContext(ctx)
-	// Get list of CTPs that have the oldSha
-	ctpListActiveOldSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err := r.List(ctx, ctpListActiveOldSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.active.hydrated.sha": oldSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with old sha %q: %w", oldSha, err)
+// commitStatusAlreadyPublished reports whether the last successful reconcile already published exactly this
+// spec: the status was written from the current generation, it records the current SHA and phase, and the
+// reconcile ended Ready. Any spec edit bumps the generation, so description or URL changes are not missed.
+//
+// A CommitStatus is reconciled on create, on spec change, and on every controller start, because the
+// informer's initial list is a create event. Without this check a restart re-sent every CommitStatus to the
+// SCM, hundreds of write calls that changed nothing. Skipping also means a status the SCM no longer has, because it was deleted there
+// or because the GitRepository was repointed at another repository, is not restored by a restart: the
+// controller never resynced on a timer either, and a spec edit republishes.
+func commitStatusAlreadyPublished(cs *promoterv1alpha1.CommitStatus) bool {
+	if cs.Status.ObservedGeneration != cs.Generation || cs.Status.Sha != cs.Spec.Sha || cs.Status.Phase != cs.Spec.Phase {
+		return false
 	}
-
-	// Get list of CTPs that have the newSha
-	ctpListActiveNewSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err = r.List(ctx, ctpListActiveNewSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.active.hydrated.sha": newSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with new sha %q: %w", newSha, err)
-	}
-
-	ctpListProposedOldSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err = r.List(ctx, ctpListProposedOldSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.proposed.hydrated.sha": oldSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with old sha %q: %w", oldSha, err)
-	}
-
-	// Get list of CTPs that have the newSha
-	ctpListProposedNewSha := &promoterv1alpha1.ChangeTransferPolicyList{}
-	err = r.List(ctx, ctpListProposedNewSha, &client.ListOptions{
-		FieldSelector: fields.SelectorFromSet(map[string]string{
-			".status.proposed.hydrated.sha": newSha,
-		}),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to list ChangeTransferPolicy with new sha %q: %w", newSha, err)
-	}
-
-	ctpList := utils.UpsertChangeTransferPolicyList(ctpListActiveOldSha.Items, ctpListActiveNewSha.Items, ctpListProposedOldSha.Items, ctpListProposedNewSha.Items)
-
-	logger.Info("ChangeTransferPolicy list", "count", len(ctpList), "oldSha", oldSha, "newSha", newSha)
-	for _, ctp := range ctpList {
-		// Use the enqueue function to trigger reconciliation
-		if r.EnqueueCTP != nil {
-			r.EnqueueCTP(ctp.Namespace, ctp.Name)
-		}
-		logger.Info("Reconcile of ChangeTransferPolicy triggered", "ChangeTransferPolicy", ctp.Name,
-			"sha", cs.Spec.Sha, "phase", cs.Spec.Phase, "proposedHydratedSha", ctp.Status.Proposed.Hydrated.Sha, "activeHydratedSha", ctp.Status.Active.Hydrated.Sha)
-	}
-
-	return nil
+	ready := meta.FindStatusCondition(cs.Status.Conditions, string(promoterConditions.Ready))
+	return ready != nil && ready.Status == metav1.ConditionTrue
 }

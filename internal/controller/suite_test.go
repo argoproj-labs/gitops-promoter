@@ -32,6 +32,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,9 +106,15 @@ var (
 	webhookReceiverPort int
 	scheme              = utils.GetScheme()
 	enqueueCTP          CTPEnqueueFunc // Function to enqueue CTP reconciliation requests
+	// legacyPullRequestNamePolicies holds the UIDs of ChangeTransferPolicies that name their PullRequest the
+	// way releases before 0.52 did, to test recovery from a rollback.
+	legacyPullRequestNamePolicies sync.Map
 	// settingsMgr is the manager the suite's reconcilers use. It reads
 	// ControllerConfiguration from the informer cache, not the API.
 	settingsMgr *settings.Manager
+	// managerClient is the suite manager's cache-backed client, with the field indexes the reconcilers
+	// register. Use it to call a reconciler directly from a spec.
+	managerClient client.Client
 	// faultsInjected is true when K8S_FAULT_PROBABILITY or PROMOTER_TEST_SCM_FAULT_PROBABILITY is
 	// enabled. Specs then stop asserting best-effort side effects (see expectEventEmitted).
 	faultsInjected bool
@@ -200,6 +207,7 @@ var _ = SynchronizedBeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	k8sManager := multiClusterManager.GetLocalManager()
+	managerClient = k8sManager.GetClient()
 
 	if _, ok := scmFaultProbabilityFromEnv(); ok {
 		faultsInjected = true
@@ -239,6 +247,10 @@ var _ = SynchronizedBeforeSuite(func() {
 		SettingsMgr: settingsMgr,
 		EnqueuePR:   prReconciler.GetEnqueueFunc(),
 		EnqueueCTPH: ctphReconciler.GetEnqueueFunc(),
+		legacyPullRequestNameOnly: func(ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
+			_, ok := legacyPullRequestNamePolicies.Load(ctp.UID)
+			return ok
+		},
 	}
 	err = ctpReconciler.SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
@@ -251,7 +263,6 @@ var _ = SynchronizedBeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("CommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -260,7 +271,6 @@ var _ = SynchronizedBeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("TimedCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -327,7 +337,6 @@ var _ = SynchronizedBeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("GitCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -336,7 +345,6 @@ var _ = SynchronizedBeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("WebRequestCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -345,7 +353,6 @@ var _ = SynchronizedBeforeSuite(func() {
 		Scheme:      k8sManager.GetScheme(),
 		Recorder:    k8sManager.GetEventRecorder("ScheduledCommitStatus"),
 		SettingsMgr: settingsMgr,
-		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -685,7 +692,9 @@ func setupInitialTestGitRepoForActivePath(ctx context.Context, repo *promoterv1a
 	GinkgoLogr.Info("Git repository initialized for activePath", "path", gitPath)
 }
 
-func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitRepository, dryCommitMessage string, hydratedCommitMessage string) (string, string) {
+// makeChangeAndHydrateRepoWithReferences clones the repo, pushes a dry commit to the default branch,
+// then for each proposed branch writes hydrator.metadata with the given references, commits, and pushes.
+func makeChangeAndHydrateRepoWithReferences(gitPath string, repo *promoterv1alpha1.GitRepository, dryCommitMessage string, hydratedCommitMessage string, references []promoterv1alpha1.RevisionReference) (string, string) {
 	repoURL := testGitRepoCloneURL(repo)
 	_, err := runGitCmd(ctx, gitPath, "clone", "--verbose", "--progress", "--filter=blob:none", repoURL, ".")
 	Expect(err).NotTo(HaveOccurred())
@@ -711,7 +720,6 @@ func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitReposito
 	_, err = runGitCmd(ctx, gitPath, "checkout", defaultBranch)
 	Expect(err).NotTo(HaveOccurred())
 
-	// Get the SHA before we make changes - this is the "before" SHA for the webhook
 	beforeSha, err := runGitCmd(ctx, gitPath, "rev-parse", defaultBranch)
 	Expect(err).NotTo(HaveOccurred())
 	beforeSha = strings.TrimSpace(beforeSha)
@@ -733,7 +741,6 @@ func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitReposito
 	_, err = runGitCmd(ctx, gitPath, "push", "-u", "origin", defaultBranch)
 	Expect(err).NotTo(HaveOccurred())
 
-	// Send webhook after push with the "before" SHA that the CTP knows about
 	sendWebhookForPush(ctx, beforeSha, defaultBranch)
 
 	sha, err := runGitCmd(ctx, gitPath, "rev-parse", defaultBranch)
@@ -743,42 +750,30 @@ func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitReposito
 	// lengthens the prefix when 5 characters are ambiguous in this clone.
 	shortSha := sha[:5]
 
+	var subject string
+	var body string
+	parts := strings.SplitN(dryCommitMessage, "\n\n", 2)
+	subject = parts[0]
+	if len(parts) > 1 {
+		body = parts[1]
+	}
+
 	for _, environment := range []string{"environment/development-next", "environment/staging-next", "environment/production-next"} {
 		_, err = runGitCmd(ctx, gitPath, "checkout", "-B", environment, "origin/"+environment)
 		Expect(err).NotTo(HaveOccurred())
 
-		// Get the SHA before we make changes - this is the "before" SHA for the webhook
 		beforeBranchSha, err := runGitCmd(ctx, gitPath, "rev-parse", environment)
 		Expect(err).NotTo(HaveOccurred())
 		beforeBranchSha = strings.TrimSpace(beforeBranchSha)
 
-		var subject string
-		var body string
-		parts := strings.SplitN(dryCommitMessage, "\n\n", 2)
-		subject = parts[0]
-		if len(parts) > 1 {
-			body = parts[1]
-		}
-
 		metadata := git.HydratorMetadata{
-			RepoURL: "", // This is not used anywhere, we use the SCM provider's HTTPS URL instead
-			DrySha:  sha,
-			Author:  "testuser <testmail@test.com>",
-			Date:    metav1.Now(),
-			Subject: subject,
-			Body:    body,
-			References: []promoterv1alpha1.RevisionReference{
-				{
-					Commit: &promoterv1alpha1.CommitMetadata{
-						Author:  "upstream <upstream@example.com>",
-						Date:    new(metav1.Now()),
-						Subject: "This is a fix for an upstream issue",
-						Body:    "This is a body of the commit",
-						Sha:     "c4c862564afe56abf8cc8ac683eee3dc8bf96108",
-						RepoURL: "https://github.com/upstream/repo",
-					},
-				},
-			},
+			RepoURL:    "", // Not used; SCM provider's HTTPS URL is used instead
+			DrySha:     sha,
+			Author:     "testuser <testmail@test.com>",
+			Date:       metav1.Now(),
+			Subject:    subject,
+			Body:       body,
+			References: references,
 		}
 		m, err := json.MarshalIndent(metadata, "", "\t")
 		Expect(err).NotTo(HaveOccurred())
@@ -794,7 +789,7 @@ func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitReposito
 
 		f, err = os.Create(path.Join(gitPath, "manifests-fake.yaml"))
 		Expect(err).NotTo(HaveOccurred())
-		str := fmt.Sprintf("{\"time\": \"%s\"}", time.Now().Format(time.RFC3339Nano))
+		str = fmt.Sprintf("{\"time\": \"%s\"}", time.Now().Format(time.RFC3339Nano))
 		_, err = f.WriteString(str)
 		Expect(err).NotTo(HaveOccurred())
 		err = f.Close()
@@ -810,11 +805,45 @@ func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitReposito
 		_, err = runGitCmd(ctx, gitPath, "push", "-u", "origin", environment)
 		Expect(err).NotTo(HaveOccurred())
 
-		// Send webhook after push with the "before" SHA that the CTP knows about
 		sendWebhookForPush(ctx, beforeBranchSha, environment)
 	}
 
 	return sha, shortSha
+}
+
+func defaultHydratorReferences() []promoterv1alpha1.RevisionReference {
+	return []promoterv1alpha1.RevisionReference{
+		{
+			Commit: &promoterv1alpha1.CommitMetadata{
+				Author:  "upstream <upstream@example.com>",
+				Date:    new(metav1.Now()),
+				Subject: "This is a fix for an upstream issue",
+				Body:    "This is a body of the commit",
+				Sha:     "c4c862564afe56abf8cc8ac683eee3dc8bf96108",
+				RepoURL: "https://github.com/upstream/repo",
+			},
+		},
+	}
+}
+
+func badHydratorReferences() []promoterv1alpha1.RevisionReference {
+	return []promoterv1alpha1.RevisionReference{
+		{
+			Commit: &promoterv1alpha1.CommitMetadata{
+				Sha:     "not-a-valid-sha",
+				RepoURL: "ftp://invalid.example.com/repo",
+				Subject: "Bad ref",
+			},
+		},
+	}
+}
+
+func makeChangeAndHydrateRepo(gitPath string, repo *promoterv1alpha1.GitRepository, dryCommitMessage string, hydratedCommitMessage string) (string, string) {
+	return makeChangeAndHydrateRepoWithReferences(gitPath, repo, dryCommitMessage, hydratedCommitMessage, defaultHydratorReferences())
+}
+
+func makeChangeAndHydrateRepoWithBadHydratorReferences(gitPath string, repo *promoterv1alpha1.GitRepository, dryCommitMessage string, hydratedCommitMessage string) (string, string) {
+	return makeChangeAndHydrateRepoWithReferences(gitPath, repo, dryCommitMessage, hydratedCommitMessage, badHydratorReferences())
 }
 
 // controllerConfigurationForTests returns the shipped ControllerConfiguration for a test environment's controllers.
@@ -1587,6 +1616,58 @@ func addNoteToEnvironment(ctx context.Context, gitPath, branch, drySha string) (
 	return pushGitNote(ctx, gitPath, hydratedSha, drySha)
 }
 
+// rehydrateEnvironmentWithoutDryChange simulates a hydrator re-rendering the DRY commit it already
+// hydrated (for example, Argo CD 3.7+ after an upgrade or a remote chart change): it pushes a new
+// hydrated commit that changes manifests (writes relPath with content) but leaves hydrator.metadata
+// untouched, so the commit still names the old dry SHA. The new commit gets a git note for that
+// same dry SHA and a branch-push webhook. Returns the new hydrated commit SHA.
+func rehydrateEnvironmentWithoutDryChange(ctx context.Context, gitPath, branch, relPath, content string) (hydratedSha string, err error) {
+	if _, err = runGitCmd(ctx, gitPath, "fetch", "origin"); err != nil {
+		return "", fmt.Errorf("failed to fetch: %w", err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "checkout", "-B", branch, "origin/"+branch); err != nil {
+		return "", fmt.Errorf("failed to checkout branch %s: %w", branch, err)
+	}
+	beforeSha, err := runGitCmd(ctx, gitPath, "rev-parse", branch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get before SHA: %w", err)
+	}
+	beforeSha = strings.TrimSpace(beforeSha)
+
+	rawMetadata, err := os.ReadFile(path.Join(gitPath, "hydrator.metadata"))
+	if err != nil {
+		return "", fmt.Errorf("failed to read hydrator.metadata: %w", err)
+	}
+	var metadata git.HydratorMetadata
+	if err = json.Unmarshal(rawMetadata, &metadata); err != nil {
+		return "", fmt.Errorf("failed to parse hydrator.metadata: %w", err)
+	}
+
+	if err = os.WriteFile(path.Join(gitPath, relPath), []byte(content), 0o644); err != nil {
+		return "", fmt.Errorf("failed to write %s: %w", relPath, err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "add", relPath); err != nil {
+		return "", fmt.Errorf("failed to add %s: %w", relPath, err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "commit", "-m", "re-hydrate "+branch+" for unchanged dry sha "+metadata.DrySha); err != nil {
+		return "", fmt.Errorf("failed to commit: %w", err)
+	}
+	if _, err = runGitCmd(ctx, gitPath, "push", "origin", branch); err != nil {
+		return "", fmt.Errorf("failed to push: %w", err)
+	}
+	hydratedSha, err = runGitCmd(ctx, gitPath, "rev-parse", branch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get hydrated SHA: %w", err)
+	}
+	hydratedSha = strings.TrimSpace(hydratedSha)
+
+	if err = pushGitNote(ctx, gitPath, hydratedSha, metadata.DrySha); err != nil {
+		return "", err
+	}
+	sendWebhookForPush(ctx, beforeSha, branch)
+	return hydratedSha, nil
+}
+
 func createKubeConfig(cfg *rest.Config) ([]byte, error) {
 	name := "cluster"
 	apiConfig := api.Config{
@@ -1642,34 +1723,60 @@ func createKubeconfigSecret(ctx context.Context, name string, namespace string, 
 }
 
 func createAndStartTestEnv() (*envtest.Environment, *rest.Config, client.Client) {
-	env := &envtest.Environment{
-		UseExistingCluster: new(false),
-		CRDDirectoryPaths: []string{
-			filepath.Join("..", "..", "config", "crd", "bases"),
-			filepath.Join("..", "..", "test", "external_crds"),
-		},
-		ErrorIfCRDPathMissing:    true,
-		ControlPlaneStopTimeout:  1 * time.Minute,
-		AttachControlPlaneOutput: false,
-
-		// The BinaryAssetsDirectory is only required if you want to run the tests directly
-		// without call the makefile target test. If not informed it will look for the
-		// default path defined in controller-runtime which is /usr/local/kubebuilder/.
-		// Note that you must have the required binaries setup under the bin directory to perform
-		// the tests directly. When we run make test it will be setup and used automatically.
-		BinaryAssetsDirectory: filepath.Join("..", "..", "bin", "k8s",
-			fmt.Sprintf("1.31.0-%s-%s", goruntime.GOOS, goruntime.GOARCH)),
-	}
-
-	cfg, err := env.Start()
-	Expect(err).NotTo(HaveOccurred())
-	Expect(cfg).NotTo(BeNil())
+	env, cfg := startTestEnv(
+		filepath.Join("..", "..", "config", "crd", "bases"),
+		filepath.Join("..", "..", "test", "external_crds"),
+	)
 
 	cl, err := client.New(cfg, client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(cl).NotTo(BeNil())
 
 	return env, cfg, cl
+}
+
+// envtestStartAttempts is how many fresh control planes startTestEnv tries before failing the spec.
+const envtestStartAttempts = 3
+
+// startTestEnv starts an envtest control plane with the CRDs in crdPaths installed.
+//
+// envtest gives a new API server a fixed 5s to create the default namespace, and that limit is not
+// configurable. On a loaded runner (several Ginkgo processes, each with its own control planes, plus
+// the scmserver) a control plane started mid-suite can miss it. A failed Start may leave etcd and
+// kube-apiserver running and leaves state on the Environment, so each retry stops the failed one and
+// builds a fresh one.
+func startTestEnv(crdPaths ...string) (*envtest.Environment, *rest.Config) {
+	var err error
+	for attempt := 1; attempt <= envtestStartAttempts; attempt++ {
+		env := &envtest.Environment{
+			UseExistingCluster:       new(false),
+			CRDDirectoryPaths:        crdPaths,
+			ErrorIfCRDPathMissing:    true,
+			ControlPlaneStopTimeout:  1 * time.Minute,
+			AttachControlPlaneOutput: false,
+
+			// The BinaryAssetsDirectory is only required if you want to run the tests directly
+			// without call the makefile target test. If not informed it will look for the
+			// default path defined in controller-runtime which is /usr/local/kubebuilder/.
+			// Note that you must have the required binaries setup under the bin directory to perform
+			// the tests directly. When we run make test it will be setup and used automatically.
+			BinaryAssetsDirectory: filepath.Join("..", "..", "bin", "k8s",
+				fmt.Sprintf("1.31.0-%s-%s", goruntime.GOOS, goruntime.GOARCH)),
+		}
+
+		var cfg *rest.Config
+		cfg, err = env.Start()
+		if err == nil {
+			Expect(cfg).NotTo(BeNil())
+			return env, cfg
+		}
+		GinkgoWriter.Printf("envtest start attempt %d/%d failed: %v\n", attempt, envtestStartAttempts, err)
+		if stopErr := env.Stop(); stopErr != nil {
+			GinkgoWriter.Printf("stopping the failed envtest control plane: %v\n", stopErr)
+		}
+	}
+	Expect(err).NotTo(HaveOccurred(), "envtest failed to start after %d attempts", envtestStartAttempts)
+	return nil, nil
 }
 
 // unmarshalYaml unmarshals a YAML string into the target struct using JSON decoding. It disallows unknown fields. Using

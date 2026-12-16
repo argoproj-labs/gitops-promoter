@@ -68,9 +68,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,6 +123,14 @@ type HydratorMetadata = v1alpha1.HydratorMetadata
 
 // HydratorNotesRef is the git notes reference used by hydrators to store metadata about hydrated commits.
 const HydratorNotesRef = "refs/notes/hydrator.metadata"
+
+// CommitMetadata validation matches api/v1alpha1 CommitMetadata CRD rules so status updates do not fail API validation.
+var (
+	// shaValidPattern: 40 or 64 lowercase hex chars (SHA-1 or SHA-256).
+	shaValidPattern = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)
+	// repoURLValidPattern: empty or http(s) URL.
+	repoURLValidPattern = regexp.MustCompile(`^(https?://.*)?$`)
+)
 
 // PromoterHistoryNotesRef is the git notes reference used by the ChangeTransferPolicy controller to store
 // promotion-history metadata (the commit message trailers) on merge commits at pull request finalization.
@@ -348,7 +358,7 @@ func (g *EnvironmentOperations) SnapshotRemoteRefs(ctx context.Context, branches
 	if g.ClonePath() != "" {
 		localRefs := make([]string, 0, len(refs))
 		for _, branch := range branches {
-			localRefs = append(localRefs, trackingRef(branch))
+			localRefs = append(localRefs, TrackingRef(branch))
 		}
 		localRefs = append(localRefs, HydratorNotesRef, PromoterHistoryNotesRef)
 		if _, err := g.localRefShas(ctx, localRefs...); err != nil {
@@ -374,7 +384,11 @@ func branchRef(branch string) string {
 	return "refs/heads/" + branch
 }
 
-func trackingRef(branch string) string {
+// TrackingRef returns the full name of the clone's remote-tracking ref for branch,
+// refs/remotes/origin/<branch>, which GetBranchSha and FetchBranch keep up to date. Read a branch by
+// this name, not by origin/<branch>: git resolves the short name to a tag refs/tags/origin/<branch>
+// before the remote-tracking ref.
+func TrackingRef(branch string) string {
 	return "refs/remotes/origin/" + branch
 }
 
@@ -504,7 +518,7 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 	}
 
 	if remoteSha != "" {
-		tracking := trackingRef(branch)
+		tracking := TrackingRef(branch)
 		local, err := g.localRefShas(ctx, tracking)
 		if err != nil {
 			return "", err
@@ -520,7 +534,7 @@ func (g *EnvironmentOperations) GetBranchSha(ctx context.Context, branch, lastKn
 	}
 
 	// Get the SHA of the remote branch
-	stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", "origin/"+branch)
+	stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-parse", "--verify", TrackingRef(branch))
 	if err != nil {
 		logger.Error(err, "could not get branch sha", "gitError", stderr)
 		return "", fmt.Errorf("failed to get SHA for branch %q: %w", branch, err)
@@ -544,9 +558,11 @@ func (g *EnvironmentOperations) FetchBranch(ctx context.Context, branch string) 
 	start := time.Now()
 	// The destination is explicit because the clone has no remote.origin.fetch wildcard.
 	// `git fetch origin <branch>` would store FETCH_HEAD only and leave origin/<branch> unset.
-	refspec := "+" + branchRef(branch) + ":" + trackingRef(branch)
-	_, stderr, err := g.runCmd(ctx, gitPath, "fetch", "origin", refspec)
-	g.forgetLocalRef(trackingRef(branch))
+	// --no-tags: with a destination, git also fetches every tag that points into the branch, and
+	// nothing here reads tags.
+	refspec := "+" + branchRef(branch) + ":" + TrackingRef(branch)
+	_, stderr, err := g.runCmd(ctx, gitPath, "fetch", "--no-tags", "origin", refspec)
+	g.forgetLocalRef(TrackingRef(branch))
 	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationFetch, metrics.GitOperationResultFromError(err), time.Since(start))
 	if err != nil {
 		logger.Error(err, "could not fetch branch", "gitError", stderr)
@@ -555,6 +571,46 @@ func (g *EnvironmentOperations) FetchBranch(ctx context.Context, branch string) 
 	logger.V(4).Info("Fetched branch", "branch", branch)
 
 	return nil
+}
+
+// SanitizeReferences clears only the fields that fail API validation (Sha, RepoURL) so status updates succeed. Reference items are kept.
+func SanitizeReferences(ctx context.Context, refs []v1alpha1.RevisionReference) []v1alpha1.RevisionReference {
+	logger := log.FromContext(ctx)
+	for i := range refs {
+		c := refs[i].Commit
+		if c == nil {
+			continue
+		}
+		if c.Sha != "" && !shaValidPattern.MatchString(c.Sha) {
+			truncatedSha := c.Sha
+			if len(truncatedSha) > 64 {
+				// Truncate to avoid untrusted input blowing up logs.
+				truncatedSha = truncatedSha[:64]
+			}
+			logger.Info("Discarding invalid Sha in hydrator.metadata references", "index", i, "truncatedSha", truncatedSha)
+			c.Sha = ""
+		}
+		if c.RepoURL == "" {
+			continue
+		}
+		validURL := repoURLValidPattern.MatchString(c.RepoURL)
+		if validURL {
+			// ParseRequestURI is what k8s CEL validation uses: https://github.com/kubernetes/apiextensions-apiserver/blob/ab2ddc498e31f2701200bff261e89120b3d929c3/pkg/apiserver/schema/cel/library/urls.go#L233
+			u, err := url.ParseRequestURI(c.RepoURL)
+			validURL = err == nil && u != nil && (u.Scheme == "http" || u.Scheme == "https")
+		}
+		if validURL {
+			continue
+		}
+		truncatedRepoURL := c.RepoURL
+		if len(truncatedRepoURL) > 100 {
+			// Truncate to avoid untrusted input blowing up logs.
+			truncatedRepoURL = truncatedRepoURL[:100]
+		}
+		logger.Info("Discarding invalid RepoURL in hydrator.metadata references", "index", i, "truncatedRepoURL", truncatedRepoURL)
+		c.RepoURL = ""
+	}
+	return refs
 }
 
 // GetShaMetadataFromFile retrieves commit metadata from the hydrator.metadata file for a given SHA.
@@ -604,6 +660,9 @@ func (g *EnvironmentOperations) GetShaMetadataFromFile(ctx context.Context, sha,
 	// Strip the .git suffix as the UI appends /commit/{sha} directly.
 	httpsRepoURL := strings.TrimSuffix(g.gap.GetGitHttpsRepoUrl(*g.gitRepo), ".git")
 
+	// Sanitize references so status updates do not fail CRD validation; clear only invalid fields.
+	references := SanitizeReferences(ctx, hydratorFile.References)
+
 	commitState := v1alpha1.CommitShaState{
 		Sha:        hydratorFile.DrySha,
 		CommitTime: hydratorFile.Date,
@@ -611,7 +670,7 @@ func (g *EnvironmentOperations) GetShaMetadataFromFile(ctx context.Context, sha,
 		Author:     hydratorFile.Author,
 		Subject:    hydratorFile.Subject,
 		Body:       hydratorFile.Body,
-		References: hydratorFile.References,
+		References: references,
 	}
 
 	return commitState, nil
@@ -634,52 +693,37 @@ func (g *EnvironmentOperations) GetShaMetadataFromGit(ctx context.Context, sha s
 }
 
 // LsRemote returns a map of branch names to SHAs for the given branches using git ls-remote.
+// Every requested branch must exist on the remote, or LsRemote returns an error naming the missing ones.
+//
+// Each branch is asked for by its full ref name and only exact matches are kept. ls-remote matches a
+// pattern against the tail of each ref name, so a bare branch name would also select every branch
+// whose name ends with it (environment/production would select team/environment/production).
 //
 // LsRemote is concurrency-safe: it queries the remote directly and uses no on-disk clone or other shared state.
 func LsRemote(ctx context.Context, gap scms.GitOperationsProvider, gitRepo *v1alpha1.GitRepository, branches ...string) (map[string]string, error) {
 	logger := log.FromContext(ctx)
 
-	start := time.Now()
-	args := make([]string, 0, 3+len(branches))
-	args = append(args, "ls-remote", "--heads", gap.GetGitHttpsRepoUrl(*gitRepo))
-	args = append(args, branches...)
-	stdout, stderr, err := runCmd(ctx, gap, "", args...)
-	metrics.RecordGitOperation(gitRepo, metrics.GitOperationLsRemote, metrics.GitOperationResultFromError(err), time.Since(start))
+	refs := make([]string, len(branches))
+	for i, branch := range branches {
+		refs[i] = branchRef(branch)
+	}
+	remoteRefs, err := lsRemoteRefs(ctx, gap, gitRepo, refs...)
 	if err != nil {
-		logger.Error(err, "could not git ls-remote", "gitError", stderr)
 		return nil, err
 	}
-	stdout = strings.TrimSpace(stdout)
-	lines := strings.Split(stdout, "\n")
-	if len(lines) != len(branches) {
-		// Determine which branches are missing
-		foundBranches := make(map[string]bool)
-		for _, line := range lines {
-			if line == "" {
-				continue
-			}
-			_, ref, found := strings.Cut(line, "\t")
-			if found {
-				branch := strings.TrimPrefix(ref, "refs/heads/")
-				foundBranches[branch] = true
-			}
-		}
-		missingBranches := make([]string, 0)
-		for _, branch := range branches {
-			if !foundBranches[branch] {
-				missingBranches = append(missingBranches, branch)
-			}
-		}
-		return nil, fmt.Errorf("missing branches: [%s] (these branches may not exist yet - check your PromotionStrategy to verify the environment branches have been created)", strings.Join(missingBranches, ", "))
-	}
+
 	shas := make(map[string]string, len(branches))
-	for i := range lines {
-		sha, ref, found := strings.Cut(lines[i], "\t")
-		if !found {
-			return nil, fmt.Errorf("could not parse line %q from ls-remote output", lines[i])
+	missingBranches := make([]string, 0)
+	for _, branch := range branches {
+		sha := remoteRefs[branchRef(branch)]
+		if sha == "" {
+			missingBranches = append(missingBranches, branch)
+			continue
 		}
-		branch := strings.TrimPrefix(ref, "refs/heads/")
 		shas[branch] = sha
+	}
+	if len(missingBranches) > 0 {
+		return nil, fmt.Errorf("missing branches: [%s] (these branches may not exist yet - check your PromotionStrategy to verify the environment branches have been created)", strings.Join(missingBranches, ", "))
 	}
 
 	logger.Info("ls-remote called", "repoUrl", gap.GetGitHttpsRepoUrl(*gitRepo), "branches", branches, "shas", shas)
@@ -817,11 +861,11 @@ func (g *EnvironmentOperations) HasConflict(ctx context.Context, proposedBranch,
 	// synced envs never get here (the controller skips when the SHAs are equal). Tips come from
 	// the local ref cache and are passed to merge-tree as SHAs so the cached answer is for exactly
 	// the commits that were checked.
-	activeRev, proposedRev := "origin/"+activeBranch, "origin/"+proposedBranch
+	activeRev, proposedRev := TrackingRef(activeBranch), TrackingRef(proposedBranch)
 	var key conflictKey
-	if tips, err := g.localRefShas(ctx, trackingRef(activeBranch), trackingRef(proposedBranch)); err == nil &&
-		tips[trackingRef(activeBranch)] != "" && tips[trackingRef(proposedBranch)] != "" {
-		activeRev, proposedRev = tips[trackingRef(activeBranch)], tips[trackingRef(proposedBranch)]
+	if tips, err := g.localRefShas(ctx, TrackingRef(activeBranch), TrackingRef(proposedBranch)); err == nil &&
+		tips[TrackingRef(activeBranch)] != "" && tips[TrackingRef(proposedBranch)] != "" {
+		activeRev, proposedRev = tips[TrackingRef(activeBranch)], tips[TrackingRef(proposedBranch)]
 		key = conflictKey{repoURL: g.gap.GetGitHttpsRepoUrl(*g.gitRepo), activeSha: activeRev, proposedSha: proposedRev}
 		if conflict, ok := conflicts.get(key); ok {
 			logger.V(4).Info("Using cached merge-tree result", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "conflict", conflict)
@@ -917,8 +961,8 @@ func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, propo
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 
-	proposedRef := "origin/" + proposedBranch
-	activeRef := "origin/" + activeBranch
+	proposedRef := TrackingRef(proposedBranch)
+	activeRef := TrackingRef(activeBranch)
 
 	// The "ours" strategy keeps proposed's tree wholesale and records active as a second parent. We
 	// build that commit directly from the already-fetched refs, so nothing is checked out and the
@@ -942,7 +986,7 @@ func (g *EnvironmentOperations) MergeWithOursStrategy(ctx context.Context, propo
 	// refspec, so git push does not move that remote-tracking ref.
 	_, stderr, err = g.runCmd(ctx, gitPath, "push", "origin", commitSha+":refs/heads/"+proposedBranch)
 	g.forgetRemoteRef(branchRef(proposedBranch))
-	g.forgetLocalRef(trackingRef(proposedBranch))
+	g.forgetLocalRef(TrackingRef(proposedBranch))
 	if err != nil {
 		logger.Error(err, "Failed to push merged branch", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "stderr", stderr)
 		return fmt.Errorf("failed to push merged branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
@@ -964,8 +1008,8 @@ func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context
 	logger := log.FromContext(ctx)
 	gitPath := g.ClonePath()
 
-	proposedRef := "origin/" + proposedBranch
-	activeRef := "origin/" + activeBranch
+	proposedRef := TrackingRef(proposedBranch)
+	activeRef := TrackingRef(activeBranch)
 
 	// Active wins outside activePath, proposed wins inside it (including deletions).
 	treeSha, err := g.overlayPathTree(ctx, activeRef, proposedRef, activePath)
@@ -987,7 +1031,7 @@ func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context
 	// refspec, so git push does not move that remote-tracking ref.
 	_, stderr, err := g.runCmd(ctx, gitPath, "push", "origin", commitSha+":refs/heads/"+proposedBranch)
 	g.forgetRemoteRef(branchRef(proposedBranch))
-	g.forgetLocalRef(trackingRef(proposedBranch))
+	g.forgetLocalRef(TrackingRef(proposedBranch))
 	if err != nil {
 		logger.Error(err, "Failed to push merged branch", "proposedBranch", proposedBranch, "activeBranch", activeBranch, "stderr", stderr)
 		return fmt.Errorf("failed to push merged branch %q: %w (stderr: %s)", proposedBranch, err, stderr)
@@ -1157,7 +1201,7 @@ func (g *EnvironmentOperations) fetchNotesRef(ctx context.Context, ref string) e
 
 	// Fetch the notes ref from origin. We use + to force update in case of divergence.
 	start := time.Now()
-	_, stderr, err := g.runCmd(ctx, gitPath, "fetch", "origin", "+"+ref+":"+ref)
+	_, stderr, err := g.runCmd(ctx, gitPath, "fetch", "--no-tags", "origin", "+"+ref+":"+ref)
 	g.forgetLocalRef(ref)
 	if err != nil {
 		// Notes ref might not exist yet, which is fine
@@ -1704,7 +1748,7 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 		return RestoreResult{}, fmt.Errorf("failed to prefetch history notes: %w", err)
 	}
 
-	wantTree, err := g.restoreTree(ctx, "origin/"+activeBranch, targetSha, activePath)
+	wantTree, err := g.restoreTree(ctx, TrackingRef(activeBranch), targetSha, activePath)
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -2146,7 +2190,7 @@ func (g *EnvironmentOperations) pushCommitWithLease(ctx context.Context, commitS
 	refspec := commitSha + ":refs/heads/" + branch
 	_, stderr, err := g.runCmd(ctx, g.ClonePath(), "push", "--force-with-lease="+lease, "origin", refspec)
 	g.forgetRemoteRef(branchRef(branch))
-	g.forgetLocalRef(trackingRef(branch))
+	g.forgetLocalRef(TrackingRef(branch))
 	if err != nil {
 		return fmt.Errorf("failed to push %s to %q: %w (stderr: %s)", commitSha, branch, err, stderr)
 	}

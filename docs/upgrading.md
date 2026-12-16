@@ -2,6 +2,103 @@
 
 This page documents breaking changes and migration steps between releases.
 
+## 0.52 — Commit status keys must be valid label values and are matched exactly
+
+`activeCommitStatuses[].key` and `proposedCommitStatuses[].key` in a `PromotionStrategy` must now be a valid
+Kubernetes label value: 1 to 63 characters, starting and ending with a letter or digit, with only letters,
+digits, `-`, `_` and `.` in between. The pattern was meant to enforce this before, but it was not anchored, so
+any key containing a letter or digit was accepted (for example `env_`, `-env` or `my key`).
+
+A ChangeTransferPolicy now selects CommitStatuses whose `promoter.argoproj.io/commit-status` label equals the
+key exactly. It used to sanitize the key first, replacing each run of characters other than letters and digits
+with `-`.
+
+Who is affected:
+
+- **Keys that are not valid label values.** New PromotionStrategies with such keys, and edits that set one, are
+  rejected. Kubernetes 1.30+ lets existing objects keep an unchanged invalid key on update (validation
+  ratcheting), but those keys still have to be renamed for the promotion to work. Rename the key in the
+  PromotionStrategy and in the label your CommitStatus controller sets.
+- **Keys that contain `_`, `.` or consecutive `-`, served by a controller that labeled its CommitStatuses with
+  the sanitized form** (for example key `my_check` with label `my-check`). Set the label to the key itself.
+  Built-in gates already set the label to their `spec.key`, so they need no change. A built-in gate with
+  consecutive hyphens in its key (for example `a--b`) did not match before and now does.
+
+Keys made only of letters, digits and single hyphens behave as before.
+
+## 0.52 — PullRequest object names use a new hash
+
+PullRequest object names keep the same readable prefix (`<owner>-<repo>-<proposed>-<active>`, sanitized), but
+the hash suffix now covers the GitRepository object name and the exact proposed and active branches. Before,
+it covered only the sanitized prefix, so different promotions could get the same PullRequest name: branches
+that differ only in punctuation or case (`env/dev` and `env-dev`), owner and repository names whose `-`
+boundary shifts, or the same owner and repository on two SCMs.
+
+No action is needed on upgrade. A ChangeTransferPolicy keeps using a PullRequest it already controls under
+the old name until that PullRequest is merged or closed and removed; its next PullRequest gets a new name.
+
+A PullRequest that stays open keeps its old name indefinitely. Before 1.0, a release will close and reopen
+any PullRequests still under old names, so that 1.0 can stop looking for them.
+
+### Rolling back
+
+An earlier release looks for a PullRequest only under its old name. After a rollback, it creates a second
+PullRequest object for any promotion whose PullRequest has a new-style name, and the PullRequest controller
+adopts the same SCM pull request into that object. The ChangeTransferPolicy then has two PullRequests and
+stops promoting, with a Ready condition like `found more than one open PullRequest: <name-a>, <name-b>`.
+
+To recover, for each affected ChangeTransferPolicy:
+
+1. Confirm both PullRequests track the same SCM pull request:
+
+    ```shell
+    kubectl get pullrequest -n <namespace> <name-a> <name-b> \
+      -o custom-columns=NAME:.metadata.name,ID:.status.id
+    ```
+
+    If the IDs differ, this is a different problem; don't continue.
+
+2. Close the pull request in the SCM. The PullRequest controller notices, on the SCM's webhook or its next
+   poll, and starts deleting both PullRequests. Each then waits on the ChangeTransferPolicy's finalizer,
+   which the policy releases only when it has exactly one PullRequest.
+
+3. Once both show a deletion timestamp, clear the finalizers of the older one, which is the one the newer
+   release created:
+
+    ```shell
+    kubectl get pullrequest -n <namespace> <name-a> <name-b> \
+      -o custom-columns=NAME:.metadata.name,CREATED:.metadata.creationTimestamp,DELETING:.metadata.deletionTimestamp
+    kubectl patch pullrequest -n <namespace> <older-name> --type=merge -p '{"metadata":{"finalizers":null}}'
+    ```
+
+    Clear only that one. If you clear the other, the earlier release opens a new PullRequest under its name
+    before the older one is released, and the ChangeTransferPolicy is stuck again.
+
+The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
+pending promotion. Upgrading again later needs no action.
+
+## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
+
+`lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from
+`status.promotionStrategyContext`. Those values, plus the HTTP method and the rendered URL, are now
+fields of `lastRequest`:
+
+| Before | After |
+| --- | --- |
+| `lastRequestTime` | `lastRequest.time` |
+| `lastResponseStatusCode` | `lastRequest.responseStatusCode` |
+
+No spec change is required. Update anything that reads the old status fields (scripts, dashboards, other
+controllers) to use `lastRequest`.
+
+On the first reconcile after upgrade, the controller reads `lastRequest.time`. That field is empty on
+existing resources, so each polling WebRequestCommitStatus sends one request even when its interval has
+not elapsed. The status write from that request stores `lastRequest`, and later reconciles follow the
+configured interval. Trigger mode still decides whether to fire from its trigger expression.
+
+Headers and body are not stored. See
+[Last Request](gating-promotions/built-in-gates/web-request-commit-status/index.md#last-request-lastrequest).
+
 ## 0.49 — Controller-only install bundles are removed
 
 > [!IMPORTANT]
@@ -56,7 +153,6 @@ the mistake surfaces at `kubectl apply` instead of as a crash loop.
 The shipped ControllerConfiguration sets a strategy for every controller, so an install that uses it is unaffected. A
 custom configuration with an empty rate limiter was already failing to start and needs a strategy added; there is no
 in-code default, by design.
-
 
 ## 0.46 — WebRequestCommitStatus authentication Secrets must be labeled
 

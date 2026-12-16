@@ -26,6 +26,7 @@ import (
 	promoterConditions "github.com/argoproj-labs/gitops-promoter/internal/types/conditions"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
+	"k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -44,7 +46,6 @@ type TimedCommitStatusReconciler struct {
 	Scheme      *runtime.Scheme
 	Recorder    events.EventRecorder
 	SettingsMgr *settings.Manager
-	EnqueueCTP  CTPEnqueueFunc
 }
 
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=timedcommitstatuses,verbs=get;list;watch
@@ -109,8 +110,7 @@ func (r *TimedCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	// 3. Process each environment defined in the TimedCommitStatus
-	// Returns the list of environments that transitioned to success and the CommitStatus objects
-	transitionedEnvironments, commitStatuses, err := r.processEnvironments(ctx, &tcs, &ps)
+	commitStatuses, err := r.processEnvironments(ctx, &tcs, &ps)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to process environments: %w", err)
 	}
@@ -124,9 +124,6 @@ func (r *TimedCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	// 5. Inherit conditions from CommitStatus objects
 	utils.InheritNotReadyConditionFromObjects(&tcs, promoterConditions.CommitStatusesNotReady, commitStatuses...)
 
-	// 6. If any time gates transitioned to success, enqueue the corresponding ChangeTransferPolicies to trigger reconciliation
-	utils.EnqueueChangeTransferPolicies(ctx, r.EnqueueCTP, &ps, transitionedEnvironments, "time gate transition")
-
 	// Requeue based on the shortest duration or default requeue duration
 	requeueDuration := r.calculateRequeueDuration(ctx, &tcs)
 
@@ -137,6 +134,11 @@ func (r *TimedCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *TimedCommitStatusReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
+	// CleanupOrphanedCommitStatuses lists CommitStatuses by their controller owner.
+	if err := utils.RegisterControllerOwnerUIDFieldIndex(ctx, mgr.GetFieldIndexer(), &promoterv1alpha1.CommitStatus{}); err != nil {
+		return fmt.Errorf("TimedCommitStatus controller: %w", err)
+	}
+
 	// Use Direct methods to read configuration from the API server without cache during setup.
 	// The cache is not started during SetupWithManager, so we must use the non-cached API reader.
 	rateLimiter, err := settings.GetRateLimiterDirect[promoterv1alpha1.TimedCommitStatusConfiguration, ctrl.Request](ctx, r.SettingsMgr)
@@ -151,7 +153,8 @@ func (r *TimedCommitStatusReconciler) SetupWithManager(ctx context.Context, mgr 
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		For(&promoterv1alpha1.TimedCommitStatus{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.TimedCommitStatusList](r.Client)).
+		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.TimedCommitStatusList](r.Client),
+			builder.WithPredicates(timedCommitStatusPromotionStrategyPredicate())).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Complete(r)
 	if err != nil {
@@ -166,16 +169,14 @@ func (r *TimedCommitStatusReconciler) SetupWithManager(ctx context.Context, mgr 
 // has been running for the required duration. If so, report success for the current environment's active SHA.
 // This allows using the timed commit status as an active commit status gate to block promotions
 // when the current environment hasn't been stable for the required duration.
-// Returns a list of environment branches that transitioned from pending to success and the CommitStatus objects created/updated.
-func (r *TimedCommitStatusReconciler) processEnvironments(ctx context.Context, tcs *promoterv1alpha1.TimedCommitStatus, ps *promoterv1alpha1.PromotionStrategy) ([]string, []*promoterv1alpha1.CommitStatus, error) {
+// Returns the CommitStatus objects created/updated.
+func (r *TimedCommitStatusReconciler) processEnvironments(ctx context.Context, tcs *promoterv1alpha1.TimedCommitStatus, ps *promoterv1alpha1.PromotionStrategy) ([]*promoterv1alpha1.CommitStatus, error) {
 	logger := log.FromContext(ctx)
 
-	// Track which environments transitioned to success
-	transitionedEnvironments := []string{}
 	// Track all CommitStatus objects created/updated
 	commitStatuses := make([]*promoterv1alpha1.CommitStatus, 0, len(tcs.Spec.Environments))
 
-	// Save the previous status before clearing it, so we can detect transitions
+	// Save the previous status before clearing it, so phase-change events stay transition-only
 	var previousStatus promoterv1alpha1.TimedCommitStatusStatus
 	tcs.Status.DeepCopyInto(&previousStatus)
 
@@ -220,20 +221,13 @@ func (r *TimedCommitStatusReconciler) processEnvironments(ctx context.Context, t
 		// which naturally resets the timer to 0 and reports pending until the duration is met
 		phase, message := r.calculateCommitStatusPhase(envConfig.Duration.Duration, elapsed, envConfig.Branch)
 
-		// Check if this time gate transitioned to success
-		// Find the previous status for this environment
+		// Find the previous phase for this environment
 		var previousPhase string
 		for _, prevEnv := range previousStatus.Environments {
 			if prevEnv.Branch == envConfig.Branch {
 				previousPhase = prevEnv.Phase
 				break
 			}
-		}
-		if previousPhase == string(promoterv1alpha1.CommitPhasePending) && phase == promoterv1alpha1.CommitPhaseSuccess {
-			transitionedEnvironments = append(transitionedEnvironments, envConfig.Branch)
-			logger.Info("Time gate transitioned to success",
-				"branch", envConfig.Branch,
-				"sha", currentActiveSha)
 		}
 
 		// Update status for this environment
@@ -262,7 +256,7 @@ func (r *TimedCommitStatusReconciler) processEnvironments(ctx context.Context, t
 			FieldOwner:  constants.TimedCommitStatusControllerFieldOwner,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to upsert CommitStatus for environment %q: %w", envConfig.Branch, err)
+			return nil, fmt.Errorf("failed to upsert CommitStatus for environment %q: %w", envConfig.Branch, err)
 		}
 		commitStatuses = append(commitStatuses, cs)
 
@@ -277,7 +271,7 @@ func (r *TimedCommitStatusReconciler) processEnvironments(ctx context.Context, t
 			"required", envConfig.Duration.Duration)
 	}
 
-	return transitionedEnvironments, commitStatuses, nil
+	return commitStatuses, nil
 }
 
 // calculateCommitStatusPhase determines the commit status phase based on time elapsed since deployment
@@ -325,4 +319,38 @@ func (r *TimedCommitStatusReconciler) calculateRequeueDuration(ctx context.Conte
 	}
 
 	return defaultDuration
+}
+
+// timedCommitStatusPromotionStrategyPredicate limits the PromotionStrategy watch to updates this gate can act on. The
+// reconciler reads the strategy's spec (covered by the generation) and status.environments[].active.hydrated, to measure how long the active commit has been in place.
+// Everything else in the strategy's status, such as pull request state, health history and conditions,
+// changes far more often and is irrelevant here, and without this filter every such write reconciled every
+// TimedCommitStatus referencing the strategy. Creates, deletes and generic events pass unchanged.
+//
+//nolint:dupl // Each gate keeps its own copy so the fields it depends on are visible where it is wired (see #2013).
+func timedCommitStatusPromotionStrategyPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldPS, okOld := e.ObjectOld.(*promoterv1alpha1.PromotionStrategy)
+			newPS, okNew := e.ObjectNew.(*promoterv1alpha1.PromotionStrategy)
+			if !okOld || !okNew || oldPS.Generation != newPS.Generation {
+				return true
+			}
+			oldEnvs, newEnvs := oldPS.Status.Environments, newPS.Status.Environments
+			if len(oldEnvs) != len(newEnvs) {
+				return true
+			}
+			oldByBranch := make(map[string]promoterv1alpha1.EnvironmentStatus, len(oldEnvs))
+			for _, env := range oldEnvs {
+				oldByBranch[env.Branch] = env
+			}
+			for _, env := range newEnvs {
+				oldEnv, ok := oldByBranch[env.Branch]
+				if !ok || !equality.Semantic.DeepEqual(oldEnv.Active.Hydrated, env.Active.Hydrated) {
+					return true
+				}
+			}
+			return false
+		},
+	}
 }
