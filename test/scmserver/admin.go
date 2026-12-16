@@ -797,7 +797,7 @@ func (s *Server) adminSetArchived(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch rp.provider {
-	case GitHub, Gitea, Forgejo, BitbucketDataCenter:
+	case GitHub, GitLab, Gitea, Forgejo, BitbucketDataCenter:
 	default:
 		adminError(w, http.StatusBadRequest, fmt.Errorf("archiving is not modelled for %s", rp.provider))
 		return

@@ -24,7 +24,7 @@ No separate finalizer constant is defined for `PromotionStrategy`; RBAC may stil
 
 ## Archived repositories
 
-An archived repository is read-only, so the promoter cannot close its pull requests. On GitHub and GitHub Enterprise, the promoter treats an open pull request in an archived repository as closed when its `PullRequest` is deleted: it sets `status.state=closed` and releases `pullrequest.promoter.argoproj.io/finalizer`, but the pull request stays open on GitHub. If you later unarchive the repository, close that pull request yourself if you no longer want it.
+GitHub (including GitHub Enterprise) and GitLab refuse to close a pull request in an archived repository. On these SCMs, the promoter treats an open pull request in an archived repository as closed when its `PullRequest` is deleted: it sets `status.state=closed` and releases `pullrequest.promoter.argoproj.io/finalizer`, but the pull request stays open on the SCM. If you later unarchive the repository, close that pull request yourself if you no longer want it.
 
 Labels the promoter added also stay on the pull request. If a bot such as Tide merges on those labels, it may merge the pull request as soon as the repository is unarchived. A merge that happens while no `PullRequest` resource tracks the pull request gets no [promotion-history note](#promotion-history-git-notes).
 

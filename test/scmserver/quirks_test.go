@@ -781,24 +781,30 @@ var _ = Describe("provider quirks", func() {
 		})
 	})
 
-	It("GitHub refuses to close a pull request in an archived repository, so the provider reports it closed", func(ctx SpecContext) {
-		f := newFixture(ctx, scmserver.GitHub)
-		prObj := f.createPR(ctx, "archived")
-		Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(Succeed())
+	DescribeTable("GitHub and GitLab refuse to close a pull request in an archived repository, so the providers report it closed",
+		func(ctx SpecContext, p scmserver.Provider, closeError string) {
+			f := newFixture(ctx, p)
+			prObj := f.createPR(ctx, "archived")
+			Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(Succeed())
 
-		Expect(f.prs.Close(ctx, prObj)).To(MatchError(ContainSubstring("Repository was archived so is read-only")))
-		got, err := f.prs.Get(ctx, prObj)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(got.Found).To(BeTrue())
-		Expect(got.State).To(Equal(v1alpha1.PullRequestClosed))
-		Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("open"))
+			Expect(f.prs.Close(ctx, prObj)).To(MatchError(ContainSubstring(closeError)))
+			_, err := f.prs.Merge(ctx, prObj)
+			Expect(err).To(HaveOccurred())
+			got, err := f.prs.Get(ctx, prObj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Found).To(BeTrue())
+			Expect(got.State).To(Equal(v1alpha1.PullRequestClosed))
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("open"))
 
-		By("reporting the pull request as open again once the repository is unarchived")
-		Expect(admin.SetArchived(ctx, f.repo.ID, false)).To(Succeed())
-		got, err = f.prs.Get(ctx, prObj)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(got.State).To(Equal(v1alpha1.PullRequestOpen))
-	})
+			By("reporting the pull request as open again once the repository is unarchived")
+			Expect(admin.SetArchived(ctx, f.repo.ID, false)).To(Succeed())
+			got, err = f.prs.Get(ctx, prObj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.State).To(Equal(v1alpha1.PullRequestOpen))
+		},
+		Entry("GitHub", scmserver.GitHub, "Repository was archived so is read-only"),
+		Entry("GitLab", scmserver.GitLab, "403"),
+	)
 
 	DescribeTable("Gitea and Forgejo close a pull request in an archived repository, so the providers report it open until then",
 		func(ctx SpecContext, p scmserver.Provider) {
@@ -842,6 +848,7 @@ var _ = Describe("provider quirks", func() {
 			Expect(out).To(ContainSubstring("403"))
 		},
 		Entry("GitHub", scmserver.GitHub),
+		Entry("GitLab", scmserver.GitLab),
 		Entry("Gitea", scmserver.Gitea),
 		Entry("Forgejo", scmserver.Forgejo),
 		Entry("Bitbucket Data Center", scmserver.BitbucketDataCenter),
