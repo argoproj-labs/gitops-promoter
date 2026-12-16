@@ -81,6 +81,17 @@ var _ = Describe("OptionsForInstanceID", func() {
 		}
 	})
 
+	It("strips managedFields from every type without its own transform", func() {
+		opts := promotercache.OptionsForInstanceID(nil, testControllerNamespace)
+		Expect(opts.DefaultTransform).NotTo(BeNil())
+
+		out, err := opts.DefaultTransform(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: "kept", ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubectl"}},
+		}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(Equal(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kept"}}))
+	})
+
 	It("scopes ControllerConfiguration to the install namespace and shipped name", func() {
 		opts := promotercache.OptionsForInstanceID(nil, testControllerNamespace)
 		byObj, ok := opts.ByObject[promotercache.PartitionedControllerConfigurationObject()]
