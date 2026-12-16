@@ -106,6 +106,7 @@ var (
 	webhookReceiverPort int
 	scheme              = utils.GetScheme()
 	enqueueCTP          CTPEnqueueFunc // Function to enqueue CTP reconciliation requests
+	enqueuePR           PREnqueueFunc  // Function to enqueue PullRequest reconciliation requests
 	// legacyPullRequestNamePolicies holds the UIDs of ChangeTransferPolicies that name their PullRequest the
 	// way releases before 0.52 did, to test recovery from a rollback.
 	legacyPullRequestNamePolicies sync.Map
@@ -257,6 +258,7 @@ var _ = SynchronizedBeforeSuite(func() {
 
 	// Store the enqueue function globally so tests can trigger CTP reconciliation
 	enqueueCTP = ctpReconciler.GetEnqueueFunc()
+	enqueuePR = prReconciler.GetEnqueueFunc()
 
 	err = (&CommitStatusReconciler{
 		Client:      k8sManager.GetClient(),
