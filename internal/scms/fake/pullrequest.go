@@ -73,6 +73,7 @@ type pullRequestProviderState struct {
 	mergedTargetSha  string
 	labels           []string
 	hideFromFindOpen bool
+	archived         bool
 }
 
 // PullRequest implements the scms.PullRequestProvider interface for testing purposes.
@@ -198,6 +199,9 @@ func (pr *PullRequest) Close(ctx context.Context, pullRequest v1alpha1.PullReque
 		return errors.New("pull request not found")
 	}
 	prev := pullRequests[prKey]
+	if prev.archived {
+		return errors.New("repository was archived so is read-only")
+	}
 	pullRequests[prKey] = pullRequestProviderState{
 		id:        prev.id,
 		state:     v1alpha1.PullRequestClosed,
@@ -417,8 +421,9 @@ func (pr *PullRequest) Get(ctx context.Context, pullRequest v1alpha1.PullRequest
 	}
 
 	result := scms.GetPullRequestResult{
-		Found: true,
-		State: st.state,
+		Found:              true,
+		State:              st.state,
+		RepositoryArchived: st.archived,
 	}
 	if st.state == v1alpha1.PullRequestMerged {
 		result.MergedTargetSHA = st.mergedTargetSha
@@ -470,6 +475,25 @@ func (pr *PullRequest) SetHideFromFindOpen(ctx context.Context, pullRequest v1al
 		return errors.New("pull request not found")
 	}
 	prev.hideFromFindOpen = hide
+	pullRequests[prKey] = prev
+	return nil
+}
+
+// SetRepositoryArchived makes Get report the pull request's repository as archived and Close fail, as on a real SCM.
+func (pr *PullRequest) SetRepositoryArchived(ctx context.Context, pullRequest v1alpha1.PullRequest) error {
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	if err != nil {
+		return fmt.Errorf("failed to get GitRepository: %w", err)
+	}
+
+	mutexPR.Lock()
+	defer mutexPR.Unlock()
+	prKey := pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
+	prev, ok := pullRequests[prKey]
+	if !ok {
+		return errors.New("pull request not found")
+	}
+	prev.archived = true
 	pullRequests[prKey] = prev
 	return nil
 }

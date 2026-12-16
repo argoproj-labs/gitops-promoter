@@ -11,7 +11,7 @@ All promoter-defined finalizer strings live in the API package as constants (see
 
 | Finalizer string | Kind(s) | Purpose |
 | ---------------- | ------- | ------- |
-| `pullrequest.promoter.argoproj.io/finalizer` | `PullRequest` | Blocks removal of the `PullRequest` CR until the SCM pull request has reached a terminal outcome, when a real SCM ID exists: either the controller closed it, or the SCM reported it merged/closed (recording `status.mergedTargetSha` for a merge). |
+| `pullrequest.promoter.argoproj.io/finalizer` | `PullRequest` | Blocks removal of the `PullRequest` CR until the SCM pull request has reached a terminal outcome, when a real SCM ID exists: either the controller closed it, or the SCM reported it merged/closed (recording `status.mergedTargetSha` for a merge). On GitHub, an [archived repository](#archived-repositories) also releases it. |
 | `changetransferpolicy.promoter.argoproj.io/pullrequest-finalizer` | `PullRequest` | Ensures the owning `ChangeTransferPolicy` can observe pull request status (for example ID and state) on the CR and record the promotion-history git note for the merge commit before the `PullRequest` is deleted, so promotion state and history stay consistent. |
 | `changetransferpolicy.promoter.argoproj.io/finalizer` | `ChangeTransferPolicy` | On policy deletion, forces a reconcile pass that strips the CTP-owned finalizer from related `PullRequest`s (and related cleanup) before the policy object can finish deleting. |
 | `gitrepository.promoter.argoproj.io/finalizer` | `GitRepository` | Prevents deleting a `GitRepository` while non-deleting `PullRequest`s still reference that repository. |
@@ -21,6 +21,12 @@ All promoter-defined finalizer strings live in the API package as constants (see
 | `clusterscmprovider.promoter.argoproj.io/secret-finalizer` | `Secret` | Same pattern for secrets referenced by a `ClusterScmProvider`. |
 
 No separate finalizer constant is defined for `PromotionStrategy`; RBAC may still mention `promotionstrategies/finalizers` for generic metadata updates. Behavior you care about for promotions is mostly on `ChangeTransferPolicy` and `PullRequest` as in the table above.
+
+## Archived repositories
+
+An archived repository is read-only, so the promoter cannot close its pull requests. On GitHub and GitHub Enterprise, when a `PullRequest` is deleted while its pull request is open in an archived repository, the controller sets `status.state=unknown`, releases `pullrequest.promoter.argoproj.io/finalizer`, and leaves the pull request open on GitHub. If you later unarchive the repository, close that pull request yourself if you no longer want it.
+
+On other SCMs the `PullRequest` stays in `Terminating` until the repository is unarchived or the pull request is closed.
 
 ## Promotion history git notes
 

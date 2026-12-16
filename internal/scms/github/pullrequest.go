@@ -363,7 +363,10 @@ func (pr *PullRequest) Get(ctx context.Context, pullRequest v1alpha1.PullRequest
 		return scms.GetPullRequestResult{}, nil
 	}
 
-	result := scms.GetPullRequestResult{Found: true}
+	result := scms.GetPullRequestResult{
+		Found:              true,
+		RepositoryArchived: githubPR.GetBase().GetRepo().GetArchived(),
+	}
 	if githubPR.GetMerged() {
 		result.State = v1alpha1.PullRequestMerged
 		result.MergedTargetSHA = githubPR.GetMergeCommitSHA()

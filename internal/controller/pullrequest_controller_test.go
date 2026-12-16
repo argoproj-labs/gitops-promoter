@@ -1369,6 +1369,36 @@ var _ = Describe("PullRequest Controller", func() {
 			expectPullRequestHeldWithReconciliationError(typeNamespacedName)
 		})
 
+		It("should finish deleting the PullRequest and its GitRepository when the repository is archived", Label(fakeSCMOnlyLabel), func() {
+			fakeProvider := fake.NewFakePullRequestProvider(k8sClient)
+			// Retain the resource so the status finalization left can be checked.
+			release := retainPullRequest(ctx, typeNamespacedName)
+
+			By("Archiving the repository")
+			Expect(fakeProvider.SetRepositoryArchived(ctx, *pullRequest)).To(Succeed())
+
+			By("Deleting the PullRequest and the GitRepository")
+			Expect(k8sClient.Delete(ctx, pullRequest)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, gitRepo)).To(Succeed())
+
+			By("Verifying the promoter finalizer is released without claiming the PR was closed")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, typeNamespacedName, pullRequest)).To(Succeed())
+				g.Expect(pullRequest.Finalizers).NotTo(ContainElement(promoterv1alpha1.PullRequestFinalizer))
+				g.Expect(pullRequest.Status.State).To(Equal(promoterv1alpha1.PullRequestUnknown))
+			}, constants.EventuallyTimeout).Should(Succeed())
+			_, state, _, err := fakeProvider.GetRecordedState(ctx, *pullRequest)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(state).To(Equal(promoterv1alpha1.PullRequestOpen))
+			release()
+
+			By("Verifying both resources are gone")
+			Eventually(func(g Gomega) {
+				g.Expect(k8serrors.IsNotFound(k8sClient.Get(ctx, typeNamespacedName, pullRequest))).To(BeTrue())
+				g.Expect(k8serrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(gitRepo), gitRepo))).To(BeTrue())
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+
 		It("should set state merged and mergedTargetSha when externally merged on provider", Label(fakeSCMOnlyLabel), func() {
 			mergedTargetSha := pullRequest.Spec.MergeSha
 
