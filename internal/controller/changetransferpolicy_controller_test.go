@@ -880,7 +880,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Expect(k8sClient.Create(ctx, changeTransferPolicy)).To(Succeed())
 
 				prKey = types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)),
+					Name:      scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch),
 					Namespace: "default",
 				}
 
@@ -1048,7 +1048,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Eventually(func(g Gomega) {
 					pr := promoterv1alpha1.PullRequest{}
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(prName),
+						Name:      prName,
 						Namespace: "default",
 					}, &pr)
 					g.Expect(err).To(Succeed())
