@@ -63,7 +63,7 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 |------------|--------------|-------------|
 | Normal     | Restored     | The active branch was restored to `spec.sha`. The message names the branch and the new restore commit. |
 | Normal     | AlreadyRestored | The active branch already had `spec.sha`'s content, so no commit was written and no dry SHA is blocked. |
-| Normal     | RestoreAlreadyReleased | The rollback in force (the active tip, or with an `activePath` the latest commit that changed it) already restores `spec.sha` and its promotion-history note already carries `Promoter-restore-unblocked-at`. Nothing was written, so the release is kept. |
+| Normal     | RestoreAlreadyReleased | The rollback in force (the active tip, or with an `activePath` usually the latest commit that changed it, but a marked restore above that commit which left the path alone is the one in force) already restores `spec.sha` and its promotion-history note already carries `Promoter-restore-unblocked-at`. Nothing was written, so the release is kept. |
 
 ## TimedCommitStatus
 
