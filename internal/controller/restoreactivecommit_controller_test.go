@@ -252,18 +252,9 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
 
-			By("Seeing both finalizers and the owner reference before the restore is pushed or recorded")
-			Eventually(func(g Gomega) {
-				var live promoterv1alpha1.RestoreActiveCommit
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rcName, Namespace: "default"}, &live)).To(Succeed())
-				g.Expect(live.Finalizers).To(ContainElements(
-					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
-				g.Expect(live.OwnerReferences).To(HaveLen(1))
-				g.Expect(live.OwnerReferences[0].Name).To(Equal(ctp.Name))
-				g.Expect(live.OwnerReferences[0].UID).To(Equal(ctp.UID))
-				g.Expect(live.OwnerReferences[0].Controller).To(HaveValue(BeTrue()))
-			}, constants.EventuallyTimeout).Should(Succeed())
-
+			// The finalizers and the owner reference are not checked here: the object restores and deletes
+			// itself, so a poll can miss it. See "has both finalizers and the owner reference before any
+			// git work".
 			waitRestoreActiveCommitGone(ctx, types.NamespacedName{Name: rcName, Namespace: "default"})
 
 			mustRun("fetch", "origin", testBranchDevelopment, testBranchDevelopmentNext)
@@ -602,6 +593,53 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
 				g.Expect(rc.Finalizers).To(ContainElements(
 					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Deleting the RestoreActiveCommit, which the live policy releases without git")
+			Expect(k8sClient.Delete(ctx, rc)).To(Succeed())
+			waitRestoreActiveCommitGone(ctx, rcKey)
+		})
+
+		It("has both finalizers and the owner reference before any git work", func() {
+			ctx := context.Background()
+			name, _, _, gitRepo, _, ctp := changeTransferPolicyResources(ctx, "restore-before-git", "default")
+			strategyName := name + "-ps"
+			ctp.Name = utils.ChangeTransferPolicyNameForEnvironment(strategyName, testBranchDevelopment)
+			ctp.Spec.ActiveBranch = testBranchDevelopment
+			ctp.Spec.ProposedBranch = testBranchDevelopmentNext
+			ctp.Spec.AutoMerge = new(false)
+
+			// The PromotionStrategy and the policy exist, so the RestoreActiveCommit resolves its policy.
+			// Their GitRepository is never created, so the restore stops before it clones: the object
+			// stays as it was when git work would have started.
+			Expect(k8sClient.Create(ctx, ctp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ctp) })
+			ps := promotionStrategyForRestore(strategyName, gitRepo.Name, testBranchDevelopment)
+			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+
+			rc := &promoterv1alpha1.RestoreActiveCommit{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-rc", Namespace: "default"},
+				Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: strategyName},
+					Branch:               testBranchDevelopment,
+					Sha:                  strings.Repeat("a", 40),
+				},
+			}
+			rcKey := types.NamespacedName{Name: rc.Name, Namespace: "default"}
+			Expect(k8sClient.Create(ctx, rc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
+
+			By("Seeing both finalizers and the owner reference while nothing has been restored")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, rcKey, rc)).To(Succeed())
+				g.Expect(rc.Finalizers).To(ContainElements(
+					promoterv1alpha1.RestoreActiveCommitFinalizer, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer))
+				g.Expect(rc.OwnerReferences).To(HaveLen(1))
+				g.Expect(rc.OwnerReferences[0].Name).To(Equal(ctp.Name))
+				g.Expect(rc.OwnerReferences[0].UID).To(Equal(ctp.UID))
+				g.Expect(rc.OwnerReferences[0].Controller).To(HaveValue(BeTrue()))
+				g.Expect(rc.Status.ActiveSha).To(BeEmpty())
 			}, constants.EventuallyTimeout).Should(Succeed())
 
 			By("Deleting the RestoreActiveCommit, which the live policy releases without git")
