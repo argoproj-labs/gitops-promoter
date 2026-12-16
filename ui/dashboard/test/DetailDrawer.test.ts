@@ -529,7 +529,12 @@ describe('DetailDrawer restore command', () => {
         isLive: true,
         hydrated: { sha: HYDRATED_SHA },
       }),
-      [{ ...envs[0]!, restore: { state: 'restored', restoreSha: HYDRATED_SHA, blockedDryShas: [] } }],
+      [
+        {
+          ...envs[0]!,
+          restore: { state: 'restored', restoreSha: HYDRATED_SHA, blockedDryShas: [] },
+        },
+      ],
     );
     expect(container.textContent).toContain('Release the rollback on production');
     const command = container.querySelector('.hp-drawer__command')?.textContent ?? '';
