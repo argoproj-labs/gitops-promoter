@@ -68,10 +68,10 @@ status:
     # prMergeTime: set when merged
     # mergedTargetSha: set once the merge is observed on the SCM; the commit the active branch points at afterwards
     # externallyMergedOrClosed: deprecated; use status.state merged-or-closed or unknown instead
-  restore: # set while a rollback of activePath is in force, or while a RestoreActiveCommit holds the policy (then only held is set)
+  restore: # set while a rollback of activePath is in force, or while a RestoreActiveCommit holds the policy (then only state is set)
     restoreSha: 3f1c2b4a5d6e7f8091a2b3c4d5e6f708192a3b4c # the rollback commit in force for activePath; the commit to stamp to release it
     restoredFrom: 9ab2c3d4e5f60718293a4b5c6d7e8f9012345678 # the earlier hydrated commit whose content it put back
     blockedDryShas: # dry SHAs the rollback moved off of, newest first; never proposed while the rollback is in force
       - 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432
-    held: false # true until Promoter-restore-unblocked-at is stamped (pushed by hand)
+    state: released # restoring, restored, or released; released once Promoter-restore-unblocked-at is stamped (pushed by hand)
     releasedAt: "2026-12-14T18:03:00Z" # Promoter-restore-unblocked-at from the rollback's promotion-history note

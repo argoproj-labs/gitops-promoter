@@ -71,20 +71,20 @@ describe('getEnvironmentStatus', () => {
   it('is promoted when the differing proposed commit is one a rollback blocked', () => {
     const blocked = env({ activeSha: 'abc', proposedSha: 'def', proposedPhases: ['failure'] });
     blocked.restoreActiveCommit = { name: 'restore-staging' };
-    blocked.restore = { blockedDryShas: ['def'], held: true };
+    blocked.restore = { blockedDryShas: ['def'], state: 'restored' };
     expect(getEnvironmentStatus(blocked)).toBe('promoted');
   });
 
   it('is still promoted for the blocked dry SHA after the rollback is released', () => {
     const blocked = env({ activeSha: 'abc', proposedSha: 'def' });
-    blocked.restore = { blockedDryShas: ['def'], held: false };
+    blocked.restore = { blockedDryShas: ['def'], state: 'released' };
     expect(getEnvironmentStatus(blocked)).toBe('promoted');
   });
 
   it('is still pending when a rollback holds a newer proposed commit', () => {
     const blockedEnv = env({ activeSha: 'abc', proposedSha: 'ghi' });
     blockedEnv.restoreActiveCommit = { name: 'restore-staging' };
-    blockedEnv.restore = { blockedDryShas: ['def'], held: true };
+    blockedEnv.restore = { blockedDryShas: ['def'], state: 'restored' };
     expect(getEnvironmentStatus(blockedEnv)).toBe('pending');
   });
 

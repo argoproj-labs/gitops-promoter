@@ -358,7 +358,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 						RestoreSha:     restoreSha,
 						RestoredFrom:   restoreTo,
 						BlockedDryShas: []string{blockedDrySha},
-						Held:           true,
+						State:          promoterv1alpha1.RestoreStateRestored,
 					}))
 				}, constants.EventuallyTimeout).Should(Succeed())
 				Expect(liveRestoreActiveCommitsForPolicy(ctx, Default, changeTransferPolicy)).To(BeEmpty())
@@ -635,7 +635,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 						RestoreSha:     copied,
 						RestoredFrom:   firstMerge,
 						BlockedDryShas: []string{secondDry},
-						Held:           true,
+						State:          promoterv1alpha1.RestoreStateRestored,
 					}))
 				}, constants.EventuallyTimeout).Should(Succeed())
 			})
@@ -686,7 +686,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
 					g.Expect(changeTransferPolicy.Status.Restore).NotTo(BeNil())
-					g.Expect(changeTransferPolicy.Status.Restore.Held).To(BeTrue())
+					g.Expect(changeTransferPolicy.Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Leaving no pull request open for the dry SHA the restore moved off")
@@ -922,7 +922,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
 					g.Expect(changeTransferPolicy.Status.Restore).NotTo(BeNil())
 					g.Expect(changeTransferPolicy.Status.Restore.RestoredFrom).To(Equal(initialActive))
-					g.Expect(changeTransferPolicy.Status.Restore.Held).To(BeTrue())
+					g.Expect(changeTransferPolicy.Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 					secondRestore = changeTransferPolicy.Status.Restore.RestoreSha
 					g.Expect(secondRestore).NotTo(Equal(firstRestore))
 				}, constants.EventuallyTimeout).Should(Succeed())
@@ -6034,7 +6034,7 @@ var _ = Describe("restore decisions under later commits that leave activePath al
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate.isRestore).To(BeTrue())
 		Expect(gate.restoreStatus().RestoreSha).To(Equal(rollbackSha))
-		Expect(gate.restoreStatus().Held).To(BeTrue())
+		Expect(gate.restoreStatus().State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 
 		r.markRollbackInForce(ctx, ctp, gate, gitOps)
 		mustRunGit(workDir, "fetch", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
@@ -6070,7 +6070,7 @@ var _ = Describe("restore decisions under later commits that leave activePath al
 		Expect(gitOps.FetchNotes(ctx)).To(Succeed())
 		gate, err = evaluateRevertGate(ctx, ctp, nil, nil, gitOps)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(gate.restoreStatus().Held).To(BeTrue())
+		Expect(gate.restoreStatus().State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 		Expect(gate.state.Marked).To(BeFalse())
 	})
 

@@ -186,7 +186,7 @@ type ChangeTransferPolicyStatus struct {
 
 	// Restore is the rollback state of this environment's activePath, read from git on every reconcile.
 	// Nil when no rollback is in force and no RestoreActiveCommit is pending. While a
-	// RestoreActiveCommit is pending, only held is set (true).
+	// RestoreActiveCommit is pending, only state is set (restoring).
 	// +optional
 	Restore *ChangeTransferPolicyRestoreStatus `json:"restore,omitempty"`
 
@@ -211,6 +211,7 @@ type ChangeTransferPolicyStatus struct {
 // (promotion-history notes and hydrator.metadata), never this struct, so it can be stale after a failed
 // reconcile and is rebuilt on the next one.
 // +kubebuilder:validation:XValidation:rule="!has(self.releasedAt) || has(self.restoreSha)",message="releasedAt needs restoreSha"
+// +kubebuilder:validation:XValidation:rule="!has(self.releasedAt) || self.state == 'released'",message="releasedAt needs state released"
 type ChangeTransferPolicyRestoreStatus struct {
 	// RestoreSha is the commit on the active branch that rolled activePath back and that the hold is read
 	// from. It is the tip when activePath is empty. With an activePath it is not always the latest commit
@@ -238,16 +239,31 @@ type ChangeTransferPolicyRestoreStatus struct {
 	// +kubebuilder:validation:items:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
 
-	// Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is
-	// pending, and while the rollback is in force and not released.
+	// State is where the rollback is: restoring while a RestoreActiveCommit is pending, restored while
+	// the rollback is in force and not released, released once it is. Nothing auto-merges in this
+	// environment unless it is released; pull requests still open, except for BlockedDryShas.
 	// +required
-	Held bool `json:"held"`
+	// +kubebuilder:validation:Enum=restoring;restored;released
+	State RestoreState `json:"state"`
 
 	// ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by
 	// hand. Nil while the rollback is not released.
 	// +optional
 	ReleasedAt *metav1.Time `json:"releasedAt,omitempty"`
 }
+
+// RestoreState is where an environment's rollback is, from a pending RestoreActiveCommit to release.
+type RestoreState string
+
+const (
+	// RestoreStateRestoring indicates that a RestoreActiveCommit is pending and has not written its commit.
+	RestoreStateRestoring RestoreState = "restoring"
+	// RestoreStateRestored indicates that the rollback is in force and not released, so nothing auto-merges.
+	RestoreStateRestored RestoreState = "restored"
+	// RestoreStateReleased indicates that the rollback is released, so auto-merge resumes except for the
+	// blocked dry SHAs.
+	RestoreStateReleased RestoreState = "released"
+)
 
 const (
 	// MaxEnvironments is the maximum number of environments on a PromotionStrategy spec and status.

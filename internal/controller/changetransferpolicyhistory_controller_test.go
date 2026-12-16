@@ -236,17 +236,17 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 		),
 		Entry("fires when status.restore changes, such as a release",
 			promoterv1alpha1.ChangeTransferPolicyStatus{
-				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", Held: true},
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", State: promoterv1alpha1.RestoreStateRestored},
 			},
 			promoterv1alpha1.ChangeTransferPolicyStatus{
-				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", Held: false},
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", State: promoterv1alpha1.RestoreStateReleased},
 			},
 			true,
 		),
 		Entry("fires when a rollback is first recorded in status.restore",
 			promoterv1alpha1.ChangeTransferPolicyStatus{},
 			promoterv1alpha1.ChangeTransferPolicyStatus{
-				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", Held: true},
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", State: promoterv1alpha1.RestoreStateRestored},
 			},
 			true,
 		),

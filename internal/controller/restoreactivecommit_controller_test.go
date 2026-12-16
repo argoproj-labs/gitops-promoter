@@ -286,7 +286,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 				g.Expect(live.Status.Restore.RestoreSha).To(Equal(activeSha))
 				g.Expect(live.Status.Restore.RestoredFrom).To(Equal(v1Sha))
 				g.Expect(live.Status.Restore.BlockedDryShas).To(ContainElement(activeDry))
-				g.Expect(live.Status.Restore.Held).To(BeTrue())
+				g.Expect(live.Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 				g.Expect(live.Status.Restore.ReleasedAt).To(BeNil())
 			}, constants.EventuallyTimeout).Should(Succeed())
 
@@ -305,7 +305,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 				var live promoterv1alpha1.ChangeTransferPolicy
 				g.Expect(k8sClient.Get(ctx, ctpKey, &live)).To(Succeed())
 				g.Expect(live.Status.Restore).NotTo(BeNil())
-				g.Expect(live.Status.Restore.Held).To(BeFalse())
+				g.Expect(live.Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateReleased))
 				g.Expect(live.Status.Restore.ReleasedAt).NotTo(BeNil())
 				g.Expect(live.Status.Restore.BlockedDryShas).To(ContainElement(activeDry), "a release does not unblock the rolled-back dry SHA (G2)")
 			}, constants.EventuallyTimeout).Should(Succeed())
@@ -774,7 +774,7 @@ var _ = Describe("RestoreActiveCommit Controller", func() {
 					RestoreSha:     againSha,
 					RestoredFrom:   s.rolledOff,
 					BlockedDryShas: []string{s.drySha1},
-					Held:           true,
+					State:          promoterv1alpha1.RestoreStateRestored,
 				}))
 			}, constants.EventuallyTimeout).Should(Succeed())
 
@@ -982,7 +982,7 @@ func setupRestoredPromotionStrategy() restoredPromotionStrategy {
 		g.Expect(ctpDev.Status.Restore).NotTo(BeNil())
 		g.Expect(ctpDev.Status.Restore.RestoredFrom).To(Equal(restoreTo))
 		g.Expect(ctpDev.Status.Restore.BlockedDryShas).To(Equal([]string{drySha2}))
-		g.Expect(ctpDev.Status.Restore.Held).To(BeTrue())
+		g.Expect(ctpDev.Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 		restoreSha = ctpDev.Status.Restore.RestoreSha
 		g.Expect(ctpDev.Status.Active.Hydrated.Sha).To(Equal(restoreSha))
 
@@ -1072,7 +1072,7 @@ func releaseRestore(ctx context.Context, strategy string) {
 	Eventually(func(g Gomega) {
 		enqueueCTP(ctpKey.Namespace, ctpKey.Name)
 		g.Expect(k8sClient.Get(ctx, ctpKey, &ctp)).To(Succeed())
-		g.Expect(ctp.Status.Restore == nil || !ctp.Status.Restore.Held).To(BeTrue(), "status.restore: %+v", ctp.Status.Restore)
+		g.Expect(ctp.Status.Restore == nil || ctp.Status.Restore.State == promoterv1alpha1.RestoreStateReleased).To(BeTrue(), "status.restore: %+v", ctp.Status.Restore)
 	}, constants.EventuallyTimeout).Should(Succeed())
 }
 
@@ -1256,7 +1256,7 @@ var _ = Describe("Restore on a shared active branch", func() {
 			restore := getCTP(g, &promotionStrategyOne).Status.Restore
 			g.Expect(restore).NotTo(BeNil())
 			g.Expect(restore.RestoredFrom).To(Equal(firstActive))
-			g.Expect(restore.Held).To(BeTrue())
+			g.Expect(restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 			restoreSha = restore.RestoreSha
 			g.Expect(restoreSha).NotTo(BeEmpty())
 		}, constants.EventuallyTimeout).Should(Succeed())
@@ -1270,7 +1270,7 @@ var _ = Describe("Restore on a shared active branch", func() {
 			g.Expect(manifestAt(g, gitPath, tip, activePathTwo)).To(ContainSubstring(dryTwoV2),
 				"application two was rolled back on the active branch by commit %s", tip)
 			g.Expect(getCTP(g, &promotionStrategyTwo).Status.Restore).To(BeNil())
-			g.Expect(getCTP(g, &promotionStrategyOne).Status.Restore.Held).To(BeTrue())
+			g.Expect(getCTP(g, &promotionStrategyOne).Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
 		}, 5*time.Second, 500*time.Millisecond).Should(Succeed())
 
 		By("Promoting application two: application one's restore does not hold it")
@@ -1495,6 +1495,6 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		gate, err := evaluateRevertGate(localCtx, policy("app-one", activePathOne, restoreSha), []promoterv1alpha1.RestoreActiveCommit{pending}, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate.pendingRevert).To(Equal("app-one-pending"))
-		Expect(gate.restoreStatus()).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{Held: true}))
+		Expect(gate.restoreStatus()).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{State: promoterv1alpha1.RestoreStateRestoring}))
 	})
 })

@@ -254,7 +254,7 @@ describe('buildMatrix restore rows', () => {
     };
     env.pullRequest = pullRequest;
     env.restoreActiveCommit = { name: 'restore-staging' };
-    env.restore = { blockedDryShas: [blockedDrySha], held: true };
+    env.restore = { blockedDryShas: [blockedDrySha], state: 'restored' };
     return strategy;
   };
 
@@ -325,7 +325,7 @@ describe('buildMatrix restore rows', () => {
       state: 'merged',
     };
     // No live RestoreActiveCommit; the ChangeTransferPolicy still reports the blocked dry SHA.
-    env.restore = { blockedDryShas: [NEW_DRY], held: false };
+    env.restore = { blockedDryShas: [NEW_DRY], state: 'released' };
     expect(env.restoreActiveCommit).toBeUndefined();
 
     const { rows } = buildMatrix(strategy);
@@ -348,7 +348,7 @@ describe('buildMatrix rollback hold without a RestoreActiveCommit', () => {
       commitStatuses: [],
     };
     env.pullRequest = { id: '3020', url: 'https://github.com/org/repo/pull/3020', state: 'open' };
-    env.restore = { restoreSha: 'dddddddddddddddddddddddddddddddddddddddd', held: true };
+    env.restore = { restoreSha: 'dddddddddddddddddddddddddddddddddddddddd', state: 'restored' };
     expect(env.restoreActiveCommit).toBeUndefined();
 
     const { rows, envs } = buildMatrix(strategy);
@@ -356,7 +356,7 @@ describe('buildMatrix rollback hold without a RestoreActiveCommit', () => {
     expect(cell.restoreActiveCommit).toBe('Rollback ddddddd');
     expect(cell.blockedByRestoreActiveCommit).toBeFalsy();
     expect(cell.pullRequest?.id).toBe('3020');
-    expect(envs[0]!.restore?.held).toBe(true);
+    expect(envs[0]!.restore?.state).toBe('restored');
   });
 });
 

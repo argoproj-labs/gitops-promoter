@@ -39,12 +39,12 @@ status:
     restoredFrom: 9ab2...     # the earlier version it put back
     blockedDryShas:           # dry SHAs that stay blocked while the rollback is in force, newest first
       - c0ffee...
-    held: false               # true while nothing auto-merges
+    state: released           # restoring, restored, or released; nothing auto-merges until released
     releasedAt: "2026-12-14T18:03:00Z"
 ```
 
-`status.restore` is only `held: true` while a RestoreActiveCommit is still being processed, and is absent when no
-rollback is in force. It is rebuilt from git on every reconcile, so it can lag behind git briefly after a failed
+`status.restore` only has `state: restoring` while a RestoreActiveCommit is still being processed, and is absent when
+no rollback is in force. It is rebuilt from git on every reconcile, so it can lag behind git briefly after a failed
 reconcile.
 
 > [!IMPORTANT]

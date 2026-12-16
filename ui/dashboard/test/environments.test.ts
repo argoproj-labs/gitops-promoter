@@ -26,7 +26,7 @@ const ctps = [
       active: { dry: { sha: 'prod-active' }, hydrated: { sha: 'prod-hydrated' } },
       proposed: { dry: { sha: 'prod-proposed' }, hydrated: {} },
       pullRequest: { id: '42' },
-      restore: { blockedDryShas: ['prod-proposed'], held: true },
+      restore: { blockedDryShas: ['prod-proposed'], state: 'restored' },
     },
   },
   {
@@ -68,7 +68,7 @@ describe('environmentsFromBundle', () => {
     expect(envs[1].active.dry?.sha).toBe('prod-active');
     expect(envs[1].pullRequest?.id).toBe('42');
     expect(envs[1].restoreActiveCommit).toEqual({ name: 'revert-prod' });
-    expect(envs[1].restore).toEqual({ blockedDryShas: ['prod-proposed'], held: true });
+    expect(envs[1].restore).toEqual({ blockedDryShas: ['prod-proposed'], state: 'restored' });
     expect(envs[0].restore).toBeUndefined();
     expect(envs[0].restoreActiveCommit).toBeUndefined();
     expect(proposedIsBlocked(envs[1])).toBe(true);
@@ -145,21 +145,21 @@ describe('proposedIsBlocked', () => {
     }) as never;
 
   it('is true for a dry SHA in status.restore.blockedDryShas while the rollback is held', () => {
-    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], held: true }))).toBe(true);
+    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], state: 'restored' }))).toBe(true);
   });
 
   it('stays true after the rollback is released and its RestoreActiveCommit is gone', () => {
-    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], held: false }))).toBe(true);
+    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], state: 'released' }))).toBe(true);
   });
 
   it('covers every version rolled back over when the environment was rolled back twice', () => {
-    const restore = { blockedDryShas: ['b', 'c'], held: true };
+    const restore = { blockedDryShas: ['b', 'c'], state: 'restored' };
     expect(proposedIsBlocked(env('b', restore))).toBe(true);
     expect(proposedIsBlocked(env('c', restore))).toBe(true);
   });
 
   it('is false for a newer proposed dry SHA', () => {
-    expect(proposedIsBlocked(env('ghi', { blockedDryShas: ['def'], held: true }))).toBe(false);
+    expect(proposedIsBlocked(env('ghi', { blockedDryShas: ['def'], state: 'restored' }))).toBe(false);
   });
 
   it('is false when the active tip is not a rollback', () => {
@@ -167,25 +167,25 @@ describe('proposedIsBlocked', () => {
   });
 
   it('is false while a restore is pending and nothing has been moved off yet', () => {
-    expect(proposedIsBlocked(env('def', { held: true }))).toBe(false);
+    expect(proposedIsBlocked(env('def', { state: 'restoring' }))).toBe(false);
   });
 });
 
 describe('restoreHoldLabel', () => {
   it('names a RestoreActiveCommit that is still restoring', () => {
     expect(
-      restoreHoldLabel({ restoreActiveCommit: { name: 'restore-prod' }, restore: { held: true } }),
+      restoreHoldLabel({ restoreActiveCommit: { name: 'restore-prod' }, restore: { state: 'restoring' } }),
     ).toBe('RestoreActiveCommit restore-prod');
   });
 
   it('names the unreleased rollback in force once the RestoreActiveCommit is gone', () => {
-    expect(restoreHoldLabel({ restore: { held: true, restoreSha: 'abcdef0123456789' } })).toBe(
+    expect(restoreHoldLabel({ restore: { state: 'restored', restoreSha: 'abcdef0123456789' } })).toBe(
       'Rollback abcdef0',
     );
   });
 
   it('is undefined when the rollback is released or nothing holds', () => {
-    expect(restoreHoldLabel({ restore: { held: false, restoreSha: 'abcdef0' } })).toBeUndefined();
+    expect(restoreHoldLabel({ restore: { state: 'released', restoreSha: 'abcdef0' } })).toBeUndefined();
     expect(restoreHoldLabel({})).toBeUndefined();
   });
 });

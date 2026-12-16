@@ -39,7 +39,7 @@ type ChangeTransferPolicyStatusApplyConfiguration struct {
 	PullRequest *PullRequestCommonStatusApplyConfiguration `json:"pullRequest,omitempty"`
 	// Restore is the rollback state of this environment's activePath, read from git on every reconcile.
 	// Nil when no rollback is in force and no RestoreActiveCommit is pending. While a
-	// RestoreActiveCommit is pending, only held is set (true).
+	// RestoreActiveCommit is pending, only state is set (restoring).
 	Restore *ChangeTransferPolicyRestoreStatusApplyConfiguration `json:"restore,omitempty"`
 	// Conditions Represents the observations of the current state.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`

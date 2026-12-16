@@ -276,17 +276,17 @@ export type components = {
         ChangeTransferPolicyRestoreStatus: {
             /** @description BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was rolled back more than once in a row, every version rolled back over is listed. While the rollback is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has been released. Dry SHAs whose hydrator.metadata could not be read are left out. */
             blockedDryShas?: string[];
-            /**
-             * @description Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is pending, and while the rollback is in force and not released.
-             * @default false
-             */
-            held: boolean;
             /** @description ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by hand. Nil while the rollback is not released. */
             releasedAt?: components["schemas"]["Time"];
             /** @description RestoreSha is the commit on the active branch that rolled activePath back and that the hold is read from. It is the tip when activePath is empty. With an activePath it is not always the latest commit that changed the path: it can be the second parent of a merge, or a restore that changed nothing. It is either a Promoter restore commit or a rollback pushed outside Promoter (for example git revert) that was detected by content. Empty while a RestoreActiveCommit is pending. */
             restoreSha?: string;
             /** @description RestoredFrom is the earlier hydrated commit whose activePath content RestoreSha put back. It is read from Promoter-restored-from when the commit is marked, otherwise from content detection. */
             restoredFrom?: string;
+            /**
+             * @description State is where the rollback is: restoring while a RestoreActiveCommit is pending, restored while the rollback is in force and not released, released once it is. Nothing auto-merges in this environment unless it is released; pull requests still open, except for BlockedDryShas.
+             * @default
+             */
+            state: string;
         };
         /** @description ChangeTransferPolicySpec defines the desired state of ChangeTransferPolicy */
         ChangeTransferPolicySpec: {
@@ -338,7 +338,7 @@ export type components = {
             proposed?: components["schemas"]["CommitBranchState"];
             /** @description PullRequest is the state of the pull request that was created for this ChangeTransferPolicy. */
             pullRequest?: components["schemas"]["PullRequestCommonStatus"];
-            /** @description Restore is the rollback state of this environment's activePath, read from git on every reconcile. Nil when no rollback is in force and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only held is set (true). */
+            /** @description Restore is the rollback state of this environment's activePath, read from git on every reconcile. Nil when no rollback is in force and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only state is set (restoring). */
             restore?: components["schemas"]["ChangeTransferPolicyRestoreStatus"];
         };
         /** @description ClusterAzureDevOps is the Azure DevOps configuration of a ClusterScmProvider. It extends AzureDevOps with authentication that is only safe on a cluster-scoped resource, which only cluster admins can create. */
