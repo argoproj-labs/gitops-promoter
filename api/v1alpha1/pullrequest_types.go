@@ -66,6 +66,12 @@ type PullRequestSpec struct {
 	Description string `json:"description,omitempty"`
 	// Commit contains configuration for how we will merge/squash/etc the pull request.
 	Commit CommitConfiguration `json:"commit,omitempty"`
+	// Merge configures how the pull request is merged. When unset, the pull request is merged without squashing.
+	// +kubebuilder:validation:Optional
+	Merge *PullRequestMergeSpec `json:"merge,omitempty"`
+
+	// TODO(v1): move mergeSha under merge.
+
 	// MergeSha is the commit SHA that the head branch must match before the PR can be merged.
 	// This prevents a race condition where a PR is merged with a different commit than intended.
 	// Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats.

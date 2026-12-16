@@ -77,7 +77,9 @@ The restore also shows up in the environment's promotion history, marked by `res
 > Deleting the RestoreActiveCommit does **not** by itself put the blocked dry SHA back, and usually does not open a pull
 > request for it at all. The restore commit sits on top of the blocked dry SHA, so when promotions use merge commits the
 > active branch already contains the proposed commit, and no pull request opens for the blocked dry SHA until a new
-> commit lands on the proposed branch. Plan to fix forward.
+> commit lands on the proposed branch. Plan to fix forward. With
+> [squash merges](pull-request-merge-method.md) the active branch does not contain the proposed commit, so a pull
+> request for the blocked dry SHA can open once the environment is unblocked.
 
 1. Fix forward: get a new dry commit hydrated onto the environment's proposed branch.
 2. Set `spec.blockEnvironment` to `false` on the RestoreActiveCommit. The controller stamps
