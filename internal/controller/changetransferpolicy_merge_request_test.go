@@ -313,7 +313,7 @@ var _ = Describe("ChangeTransferPolicy merge requests", Serial, func() {
 		Expect(k8sClient.Create(ctx, changeTransferPolicy)).To(Succeed())
 
 		prKey = types.NamespacedName{
-			Name:      utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, testBranchDevelopmentNext, testBranchDevelopment)),
+			Name:      scmTarget.prName(gitRepo, testBranchDevelopmentNext, testBranchDevelopment),
 			Namespace: "default",
 		}
 	})
