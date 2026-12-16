@@ -11,8 +11,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 )
 
@@ -162,5 +164,61 @@ var _ = Describe("Partitioned promoter CRDs", func() {
 		Expect(gotKinds).NotTo(HaveKey(kinds.ControllerConfigurationKind),
 			"ControllerConfiguration must not be instance-id partitioned; it is scoped by install namespace. "+
 				"Keep excluding it in PartitionedObjects")
+	})
+})
+
+// countingRESTMapper counts the RESTMapping calls that reach it and fails while missing is set.
+type countingRESTMapper struct {
+	meta.RESTMapper
+	calls   int
+	missing bool
+}
+
+func (m *countingRESTMapper) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	m.calls++
+	if m.missing {
+		return nil, &meta.NoKindMatchError{GroupKind: gk, SearchedVersions: versions}
+	}
+	return m.RESTMapper.RESTMapping(gk, versions...) //nolint:wrapcheck // test double
+}
+
+var _ = Describe("MemoizeRESTMappings", func() {
+	var (
+		upstream *countingRESTMapper
+		gvk      = corev1.SchemeGroupVersion.WithKind("Secret")
+	)
+
+	BeforeEach(func() {
+		static := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+		static.Add(gvk, meta.RESTScopeNamespace)
+		static.Add(corev1.SchemeGroupVersion.WithKind("Node"), meta.RESTScopeRoot)
+		upstream = &countingRESTMapper{RESTMapper: static}
+	})
+
+	It("resolves each kind and version once", func() {
+		mapper := promotercache.MemoizeRESTMappings(upstream)
+		for range 3 {
+			namespaced, err := apiutil.IsGVKNamespaced(gvk, mapper)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(namespaced).To(BeTrue())
+		}
+		Expect(upstream.calls).To(Equal(1))
+
+		namespaced, err := apiutil.IsGVKNamespaced(corev1.SchemeGroupVersion.WithKind("Node"), mapper)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(namespaced).To(BeFalse())
+		Expect(upstream.calls).To(Equal(2))
+	})
+
+	It("does not remember a missing kind, so a CRD installed later is found", func() {
+		mapper := promotercache.MemoizeRESTMappings(upstream)
+		upstream.missing = true
+		_, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		Expect(meta.IsNoMatchError(err)).To(BeTrue())
+
+		upstream.missing = false
+		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(mapping.GroupVersionKind).To(Equal(gvk))
 	})
 })
