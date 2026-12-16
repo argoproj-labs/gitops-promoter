@@ -69,7 +69,8 @@ when several PromotionStrategies share one active branch, each with its own `act
 - The same holds for any commit that leaves `activePath` alone, such as a change to a file outside it. A rollback that
   was released stays released under those commits, and stamping the rollback underneath them releases it.
 - A restore that puts back the content `activePath` already has (for example one written by hand as an empty commit)
-  is in force from that commit on, even though it does not change `activePath`.
+  is in force from that commit on, even though it does not change `activePath`. It holds auto-merge, but it replaced
+  no version, so it adds no dry SHA to `blockedDryShas`.
 - A restore commit that changes other files but not an `activePath` is not a restore of that `activePath`, even when
   its content there matches the commit it restores. A restore written as an empty commit names no path, so it is in
   force for every `activePath` whose content matches the commit it restores.
