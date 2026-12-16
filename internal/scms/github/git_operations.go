@@ -283,34 +283,37 @@ func resolveInstallationID(ctx context.Context, client *github.Client, scmProvid
 	return 0, fmt.Errorf("installation of app %d not found for org: %s", key.appID, org)
 }
 
+// newAppClient returns a GitHub client that authenticates as the app itself, to look up its installations.
+func newAppClient(scmProvider v1alpha1.GenericScmProvider, secret v1.Secret) (*github.Client, error) {
+	itr, err := ghinstallation.NewAppsTransport(http.DefaultTransport, scmProvider.GetSpec().GitHub.AppID, secret.Data[githubAppPrivateKeySecretKey])
+	if err != nil {
+		return nil, fmt.Errorf("failed to create GitHub installation transport: %w", err)
+	}
+
+	enterprise, baseUrl, uploadUrl := getUrls(scmProvider.GetSpec().GitHub.Domain)
+	if !enterprise {
+		client, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: itr}))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create GitHub client: %w", err)
+		}
+		return client, nil
+	}
+
+	itr.BaseURL = baseUrl
+	client, err := github.NewClient(
+		github.WithHTTPClient(&http.Client{Transport: itr}),
+		github.WithEnterpriseURLs(baseUrl, uploadUrl),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create GitHub enterprise client: %w", err)
+	}
+	return client, nil
+}
+
 // GetClient retrieves a GitHub client for the specified organization using the provided SCM provider and secret.
 // We return a client for API calls and a transport that gets used for git operations via GitAuthenticationProvider.
 func GetClient(ctx context.Context, scmProvider v1alpha1.GenericScmProvider, secret v1.Secret, org string) (*github.Client, *ghinstallation.Transport, error) {
 	logger := log.FromContext(ctx)
-
-	itr, err := ghinstallation.NewAppsTransport(http.DefaultTransport, scmProvider.GetSpec().GitHub.AppID, secret.Data[githubAppPrivateKeySecretKey])
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create GitHub installation transport: %w", err)
-	}
-
-	enterprise, baseUrl, uploadUrl := getUrls(scmProvider.GetSpec().GitHub.Domain)
-
-	var client *github.Client
-	if !enterprise {
-		client, err = github.NewClient(github.WithHTTPClient(&http.Client{Transport: itr}))
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create GitHub client: %w", err)
-		}
-	} else {
-		itr.BaseURL = baseUrl
-		client, err = github.NewClient(
-			github.WithHTTPClient(&http.Client{Transport: itr}),
-			github.WithEnterpriseURLs(baseUrl, uploadUrl),
-		)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create GitHub enterprise client: %w", err)
-		}
-	}
 
 	// If an installation ID is already provided, use it directly.
 	if scmProvider.GetSpec().GitHub.InstallationID != 0 {
@@ -325,6 +328,12 @@ func GetClient(ctx context.Context, scmProvider v1alpha1.GenericScmProvider, sec
 		return nil, nil, err
 	}
 
+	// Only a lookup needs the app client. Creating one parses the RSA private key, which is expensive, and
+	// GetClient runs in nearly every reconcile.
+	client, err := newAppClient(scmProvider, secret)
+	if err != nil {
+		return nil, nil, err
+	}
 	id, err := resolveInstallationID(ctx, client, scmProvider, org)
 	if err != nil {
 		return nil, nil, err
