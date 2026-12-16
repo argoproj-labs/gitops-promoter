@@ -2102,6 +2102,14 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 // when there is none: the entry of promotions that sha or restoreSha is, or has the same activePath
 // content as (empty entries are skipped), or else restoreSha itself when its trailers show Promoter
 // promoted it into activeBranch (isPromoterPromotion).
+//
+// The content match is deliberate. A promotion merged as a squash or rebase shares only content with the
+// proposed commit, and until its promotion-history note is written nothing else ties the merged commit
+// to it. Requiring more would let markRollbackInForce mark such a promotion as a restore, which is not
+// undone. The cost is a rollback written outside Promoter without Promoter-restored-from while the
+// proposed commit renders the same content: it is treated as a promotion, with no hold and no
+// status.restore, until the proposed commit changes, and is held from then on. A RestoreActiveCommit
+// and a commit that carries Promoter-restored-from never reach this check.
 func (g *EnvironmentOperations) isKnownPromotion(ctx context.Context, sha, restoreSha, activeBranch, activePath string, promotions []string) (string, error) {
 	for _, promotion := range promotions {
 		if promotion == "" {
