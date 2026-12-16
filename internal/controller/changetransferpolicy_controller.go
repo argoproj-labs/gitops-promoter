@@ -1978,6 +1978,19 @@ func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, 
 		return &pullRequest, nil
 	}
 
+	if pullRequest.Spec.MergeSha != ctp.Status.Proposed.Hydrated.Sha {
+		// The checks above passed for the current proposed commit, but this pull request still names another
+		// one: createOrUpdatePullRequest did not refresh it this reconcile (for example the proposed and active
+		// dry SHAs match after the DRY branch was rewound to the live version), or this copy predates the
+		// refresh. Marking it merged would ask the SCM for a merge it refuses, and spec.state stays merged
+		// when a later dry commit refreshes mergeSha, so that commit would merge without its own checks.
+		logger.Info("Pull request mergeSha is not the proposed commit; not marking it merged",
+			"pr", pullRequest.Name,
+			"mergeSha", pullRequest.Spec.MergeSha,
+			"proposed", ctp.Status.Proposed.Hydrated.Sha)
+		return &pullRequest, nil
+	}
+
 	if pullRequest.Status.ID == "" {
 		// We could rely on XValidation to catch the missing ID when setting the PR to merged, but this gives a
 		// better error message.
