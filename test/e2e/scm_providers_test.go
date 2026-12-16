@@ -196,6 +196,9 @@ func scmProviderSpecs() {
 			apply: func(ctx context.Context, manifests string) {
 				run(ctx, manifests, "kubectl", "apply", "-n", scmE2ENamespace, "-f", "-")
 			},
+			remove: func(ctx context.Context, resource, name string) {
+				run(ctx, "", "kubectl", "delete", "-n", scmE2ENamespace, resource, name, "--wait=false")
+			},
 			pullRequestRepos: func(ctx context.Context) ([]string, error) {
 				out, err := utils.Run(exec.CommandContext(ctx, "kubectl", "get", "pullrequests", "-n", scmE2ENamespace,
 					"-o", "jsonpath={range .items[*]}{.spec.gitRepositoryRef.name}{\"\\n\"}{end}"))
@@ -276,6 +279,16 @@ func scmProviderSpecs() {
 			newFlow(p).promoteThroughProtection(ctx, p, name(p))
 		})
 	}, NodeTimeout(12*time.Minute))
+
+	It("finishes deleting a promotion whose repository was archived with a pull request open", func(ctx SpecContext) {
+		name := func(p scmserver.Provider) string { return string(p) + "-archived" }
+		cleanupPromotions("promotionstrategy,gitrepository", name)
+		forEachProvider(ctx, func(ctx context.Context, p scmserver.Provider) {
+			if finalState, ok := archivedPullRequestStates[p]; ok {
+				newFlow(p).deleteAfterArchive(ctx, p, name(p), finalState)
+			}
+		})
+	}, NodeTimeout(12*time.Minute))
 }
 
 // configureRequeue sets every controller's work queue requeue interval to interval on the deployed
@@ -313,11 +326,13 @@ func forEachProvider(ctx context.Context, body func(ctx context.Context, p scmse
 }
 
 // promotionFlow promotes a hydrated change through one provider of the test SCM server and verifies the result on
-// the server. apply applies the provider's manifests, pullRequestRepos lists the repository of every remaining
-// PullRequest resource, and list decodes the JSON list of a resource kind in the test namespace into into.
+// the server. apply applies the provider's manifests, remove starts deleting a resource, pullRequestRepos lists the
+// repository of every remaining PullRequest resource, and list decodes the JSON list of a resource kind in the test
+// namespace into into.
 type promotionFlow struct {
 	admin            *scmserver.AdminClient
 	apply            func(ctx context.Context, manifests string)
+	remove           func(ctx context.Context, resource, name string)
 	pullRequestRepos func(ctx context.Context) ([]string, error)
 	list             func(ctx context.Context, resource string, into any) error
 	domain           string
@@ -848,6 +863,63 @@ spec:
 	}
 	f.expectActive(ctx, name, map[string]string{development: drySHA, staging: drySHA})
 	GinkgoWriter.Printf("promoted dry commit %s through %s past branch protection\n", drySHA, p)
+}
+
+// archivedPullRequestStates is the state in which deleting a PullRequest leaves its pull request when the repository is
+// archived. GitHub and GitLab refuse to close it; Gitea and Forgejo close it. The test SCM server does not archive a
+// repository with an open pull request for the other providers.
+var archivedPullRequestStates = map[scmserver.Provider]string{
+	scmserver.GitHub:  "open",
+	scmserver.GitLab:  "open",
+	scmserver.Gitea:   "closed",
+	scmserver.Forgejo: "closed",
+}
+
+// deleteAfterArchive checks, for one provider of the test SCM server, that the PullRequest and GitRepository resources
+// can be deleted after the repository is archived with a pull request open, and that the pull request ends in
+// finalState on the provider. Auto-merge is off so the pull request stays open. name names the promotion's resources.
+func (f promotionFlow) deleteAfterArchive(ctx context.Context, p scmserver.Provider, name, finalState string) {
+	GinkgoHelper()
+	repo := f.newRepo(ctx, p, "archived-promotion")
+	environments := []string{development, staging}
+	seedEnvironments(ctx, f.admin, repo, environments)
+	f.apply(ctx, promotionManifests(p, name, repo, f.domain, f.githubKey, false, ""))
+
+	By("hydrating a new dry commit")
+	hydrate(ctx, f.admin, repo, environments)
+	opened := f.openDevelopmentPullRequest(ctx, repo, f.developmentTip(ctx, repo))
+	Eventually(func(g Gomega) {
+		var prs v1alpha1.PullRequestList
+		g.Expect(f.list(ctx, "pullrequests", &prs)).To(Succeed())
+		g.Expect(prs.Items).To(ContainElement(SatisfyAll(
+			HaveField("Spec.RepositoryReference.Name", name),
+			HaveField("Status.ID", strconv.Itoa(opened.Number)),
+		)), "the controller has not recorded pull request %d yet", opened.Number)
+	}).WithContext(ctx).WithTimeout(promotionTimeout).WithPolling(2 * time.Second).Should(Succeed())
+
+	By("archiving the repository and deleting the PromotionStrategy")
+	Expect(f.admin.SetArchived(ctx, repo.ID, true)).To(Succeed())
+	f.remove(ctx, "promotionstrategy", name)
+
+	By("finishing the deletion of the PullRequest")
+	Eventually(func(g Gomega) {
+		repos, err := f.pullRequestRepos(ctx)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(repos).NotTo(ContainElement(name))
+	}).WithContext(ctx).WithTimeout(promotionTimeout).WithPolling(2 * time.Second).Should(Succeed())
+
+	By("finishing the deletion of the GitRepository")
+	f.remove(ctx, "gitrepository", name)
+	Eventually(func(g Gomega) {
+		var repos v1alpha1.GitRepositoryList
+		g.Expect(f.list(ctx, "gitrepositories", &repos)).To(Succeed())
+		g.Expect(repos.Items).NotTo(ContainElement(HaveField("Name", name)))
+	}).WithContext(ctx).WithTimeout(promotionTimeout).WithPolling(2 * time.Second).Should(Succeed())
+
+	By("leaving the pull request " + finalState + " on the provider")
+	pr, err := f.admin.PullRequest(ctx, repo.ID, opened.Number)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(pr.State).To(Equal(finalState))
 }
 
 // newRepo creates a repository called repoName for provider p on the test SCM server, subscribes the promoter's
