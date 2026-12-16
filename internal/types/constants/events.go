@@ -107,8 +107,8 @@ const (
 	AlreadyRestoredMessage = "%s already matches %s at %s; nothing was written"
 
 	// RestoreAlreadyReleasedReason indicates that nothing was written because the rollback in force (the
-	// active tip, or with an activePath the latest commit that changed it) already carries
-	// Promoter-restore-unblocked-at: a RestoreActiveCommit for the same restore.
+	// active tip, or with an activePath usually, but not always, the latest commit that changed it) already
+	// carries Promoter-restore-unblocked-at: a RestoreActiveCommit for the same restore.
 	RestoreAlreadyReleasedReason = "RestoreAlreadyReleased"
 	// RestoreAlreadyReleasedMessage is the message for an already released rollback.
 	// Args: the rollback commit.

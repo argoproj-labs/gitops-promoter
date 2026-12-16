@@ -1724,8 +1724,10 @@ type RestoreResult struct {
 //
 //	# nothing to change? compare activeTip^{tree} with that tree. When equal, look for
 //	# Promoter-restored-from: T on the history note of the restore candidate R: activeTip, or with
-//	# activePath the latest commit that changed it. Commit trailers are read only when that note
-//	# is absent, empty, or not valid JSON; a note that parses and merely lacks the key is kept.
+//	# activePath the rollback in force (restoreCommit): usually the latest commit that changed it,
+//	# or a marked restore above that commit which left activePath alone. Commit trailers are read
+//	# only when that note is absent, empty, or not valid JSON; a note that parses and merely lacks
+//	# the key is kept.
 //	# Equal tree with the marker: repeat call. If R's note also carries
 //	# Promoter-restore-unblocked-at (the restore was released), refuse and leave
 //	# the note unchanged. Equal tree without the marker: Unchanged, return here.
@@ -2839,8 +2841,9 @@ func (g *EnvironmentOperations) refuseReleasedRestore(ctx context.Context, resto
 }
 
 // RestoreAlreadyReleasedError reports that the restore commit already in place (RestoreSha: the
-// active tip, or with an activePath the latest commit that changed it) restores TargetSha and its
-// promotion-history note already carries Promoter-restore-unblocked-at. The note is left unchanged
+// rollback in force, see restoreCommit; with an activePath usually the latest commit that changed it,
+// but a marked restore above that commit which left activePath alone is the one in force) restores
+// TargetSha and its promotion-history note already carries Promoter-restore-unblocked-at. The note is left unchanged
 // and nothing is written. The RestoreActiveCommit controller deletes the object on this error:
 // retrying cannot restore, and a pending object blocks promotion.
 type RestoreAlreadyReleasedError struct {
