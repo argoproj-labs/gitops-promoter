@@ -897,7 +897,7 @@ spec:
                 description: |-
                   Restore is the rollback state of this environment's activePath, read from git on every reconcile.
                   Nil when no rollback is in force and no RestoreActiveCommit is pending. While a
-                  RestoreActiveCommit is pending, only held is set (true).
+                  RestoreActiveCommit is pending, only state is set (restoring).
                 properties:
                   blockedDryShas:
                     description: |-
@@ -911,11 +911,6 @@ spec:
                     maxItems: 100
                     type: array
                     x-kubernetes-list-type: atomic
-                  held:
-                    description: |-
-                      Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is
-                      pending, and while the rollback is in force and not released.
-                    type: boolean
                   releasedAt:
                     description: |-
                       ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by
@@ -938,12 +933,24 @@ spec:
                       read from Promoter-restored-from when the commit is marked, otherwise from content detection.
                     pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
                     type: string
+                  state:
+                    description: |-
+                      State is where the rollback is: restoring while a RestoreActiveCommit is pending, restored while
+                      the rollback is in force and not released, released once it is. Nothing auto-merges in this
+                      environment unless it is released; pull requests still open, except for BlockedDryShas.
+                    enum:
+                    - restoring
+                    - restored
+                    - released
+                    type: string
                 required:
-                - held
+                - state
                 type: object
                 x-kubernetes-validations:
                 - message: releasedAt needs restoreSha
                   rule: '!has(self.releasedAt) || has(self.restoreSha)'
+                - message: releasedAt needs state released
+                  rule: '!has(self.releasedAt) || self.state == ''released'''
             type: object
         type: object
     served: true

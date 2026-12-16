@@ -1537,11 +1537,11 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyResto
 							},
 						},
 					},
-					"held": {
+					"state": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is pending, and while the rollback is in force and not released.",
-							Default:     false,
-							Type:        []string{"boolean"},
+							Description: "State is where the rollback is: restoring while a RestoreActiveCommit is pending, restored while the rollback is in force and not released, released once it is. Nothing auto-merges in this environment unless it is released; pull requests still open, except for BlockedDryShas.",
+							Default:     "",
+							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
@@ -1552,7 +1552,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyResto
 						},
 					},
 				},
-				Required: []string{"held"},
+				Required: []string{"state"},
 			},
 		},
 		Dependencies: []string{
@@ -1694,7 +1694,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatu
 					},
 					"restore": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Restore is the rollback state of this environment's activePath, read from git on every reconcile. Nil when no rollback is in force and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only held is set (true).",
+							Description: "Restore is the rollback state of this environment's activePath, read from git on every reconcile. Nil when no rollback is in force and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only state is set (restoring).",
 							Ref:         ref(apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName()),
 						},
 					},

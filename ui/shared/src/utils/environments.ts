@@ -105,7 +105,7 @@ export function restoreHoldLabel(
   env: Pick<Environment, 'restoreActiveCommit' | 'restore'>,
 ): string | undefined {
   if (env.restoreActiveCommit) return `RestoreActiveCommit ${env.restoreActiveCommit.name}`;
-  if (env.restore?.held) {
+  if (env.restore && env.restore.state !== 'released') {
     const sha = env.restore.restoreSha;
     return sha ? `Rollback ${sha.slice(0, 7)}` : 'A rollback';
   }

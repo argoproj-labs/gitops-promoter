@@ -322,9 +322,6 @@ var schemaYAML = typed.YAMLObject(`types:
           elementType:
             scalar: string
           elementRelationship: atomic
-    - name: held
-      type:
-        scalar: boolean
     - name: releasedAt
       type:
         namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Time
@@ -334,6 +331,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: restoredFrom
       type:
         scalar: string
+    - name: state
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RestoreState
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ChangeTransferPolicySpec
   map:
     fields:
@@ -1714,6 +1714,8 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: observedGeneration
       type:
         scalar: numeric
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RestoreState
+  scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RevisionReference
   map:
     fields:

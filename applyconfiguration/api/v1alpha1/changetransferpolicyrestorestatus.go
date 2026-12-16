@@ -18,6 +18,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	apiv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -43,9 +44,10 @@ type ChangeTransferPolicyRestoreStatusApplyConfiguration struct {
 	// is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has
 	// been released. Dry SHAs whose hydrator.metadata could not be read are left out.
 	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
-	// Held is true while nothing is auto-merged in this environment: while a RestoreActiveCommit is
-	// pending, and while the rollback is in force and not released.
-	Held *bool `json:"held,omitempty"`
+	// State is where the rollback is: restoring while a RestoreActiveCommit is pending, restored while
+	// the rollback is in force and not released, released once it is. Nothing auto-merges in this
+	// environment unless it is released; pull requests still open, except for BlockedDryShas.
+	State *apiv1alpha1.RestoreState `json:"state,omitempty"`
 	// ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by
 	// hand. Nil while the rollback is not released.
 	ReleasedAt *v1.Time `json:"releasedAt,omitempty"`
@@ -83,11 +85,11 @@ func (b *ChangeTransferPolicyRestoreStatusApplyConfiguration) WithBlockedDryShas
 	return b
 }
 
-// WithHeld sets the Held field in the declarative configuration to the given value
+// WithState sets the State field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Held field is set to the value of the last call.
-func (b *ChangeTransferPolicyRestoreStatusApplyConfiguration) WithHeld(value bool) *ChangeTransferPolicyRestoreStatusApplyConfiguration {
-	b.Held = &value
+// If called multiple times, the State field is set to the value of the last call.
+func (b *ChangeTransferPolicyRestoreStatusApplyConfiguration) WithState(value apiv1alpha1.RestoreState) *ChangeTransferPolicyRestoreStatusApplyConfiguration {
+	b.State = &value
 	return b
 }
 

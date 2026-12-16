@@ -90,7 +90,7 @@ status:
       restoredFrom: 9ab2c3d4e5f60718293a4b5c6d7e8f9012345678
       blockedDryShas:
         - 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432
-      held: false
+      state: released
       releasedAt: "2026-12-14T18:03:00Z"
     lastHealthyDryShas:
     - sha: "abcdef1234567890abcdef1234567890abcdef12"

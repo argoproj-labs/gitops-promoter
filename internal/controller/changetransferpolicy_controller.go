@@ -1847,7 +1847,7 @@ func (gate revertGate) blocksDrySha(drySha string) bool {
 // restoreStatus is the gate as status.restore reports it, or nil when nothing is held or blocked.
 func (gate revertGate) restoreStatus() *promoterv1alpha1.ChangeTransferPolicyRestoreStatus {
 	if gate.pendingRevert != "" {
-		return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{Held: true}
+		return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{State: promoterv1alpha1.RestoreStateRestoring}
 	}
 	if !gate.isRestore {
 		return nil
@@ -1856,10 +1856,13 @@ func (gate revertGate) restoreStatus() *promoterv1alpha1.ChangeTransferPolicyRes
 		RestoreSha:     gate.state.RestoreSha,
 		RestoredFrom:   gate.state.RestoredFrom,
 		BlockedDryShas: gate.blockedDryShas,
-		Held:           !gate.unblocked,
+		State:          promoterv1alpha1.RestoreStateRestored,
 	}
-	if gate.unblocked && !gate.state.UnblockedAt.IsZero() {
-		status.ReleasedAt = &metav1.Time{Time: gate.state.UnblockedAt}
+	if gate.unblocked {
+		status.State = promoterv1alpha1.RestoreStateReleased
+		if !gate.state.UnblockedAt.IsZero() {
+			status.ReleasedAt = &metav1.Time{Time: gate.state.UnblockedAt}
+		}
 	}
 	return status
 }
