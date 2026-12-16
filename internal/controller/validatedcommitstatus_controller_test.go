@@ -498,6 +498,12 @@ func (p *validatedPipeline) setAutoMerge(branch string, autoMerge bool) {
 }
 
 // expectReady waits for the gate to be Ready.
+//
+// A gate reads its CommitStatuses when it runs and does not watch them, as no gate does. When the write of
+// a CommitStatus's status fails, the CommitStatus is not Ready until its controller has tried again, and a
+// gate that ran in between goes on saying so until something makes it run again. The requeue does, minutes
+// later. Faults that are injected make such writes fail, so with them the gate is enqueued for as long as
+// it reports a CommitStatus that is not Ready.
 func (p *validatedPipeline) expectReady() {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
@@ -505,8 +511,11 @@ func (p *validatedPipeline) expectReady() {
 		g.Expect(k8sClient.Get(p.ctx, client.ObjectKeyFromObject(p.gate), &gate)).To(Succeed())
 		ready := meta.FindStatusCondition(gate.Status.Conditions, string(promoterConditions.Ready))
 		g.Expect(ready).NotTo(BeNil())
+		if faultsInjected && ready.Status != metav1.ConditionTrue && ready.Reason == string(promoterConditions.CommitStatusesNotReady) {
+			enqueueValidatedCommitStatus(p.gate.Namespace, p.gate.Name)
+		}
 		g.Expect(ready.Status).To(Equal(metav1.ConditionTrue), ready.Message)
-	}, constants.EventuallyTimeout).Should(Succeed())
+	}, constants.EventuallyTimeout, time.Second).Should(Succeed())
 }
 
 // validationsOn returns the validation lines written on a dry commit.
