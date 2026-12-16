@@ -26,6 +26,57 @@ Who is affected:
 
 Keys made only of letters, digits and single hyphens behave as before.
 
+## 0.52 — PullRequest object names use a new hash
+
+PullRequest object names keep the same readable prefix (`<owner>-<repo>-<proposed>-<active>`, sanitized), but
+the hash suffix now covers the GitRepository object name and the exact proposed and active branches. Before,
+it covered only the sanitized prefix, so different promotions could get the same PullRequest name: branches
+that differ only in punctuation or case (`env/dev` and `env-dev`), owner and repository names whose `-`
+boundary shifts, or the same owner and repository on two SCMs.
+
+No action is needed on upgrade. A ChangeTransferPolicy keeps using a PullRequest it already controls under
+the old name until that PullRequest is merged or closed and removed; its next PullRequest gets a new name.
+
+A PullRequest that stays open keeps its old name indefinitely. Before 1.0, a release will close and reopen
+any PullRequests still under old names, so that 1.0 can stop looking for them.
+
+### Rolling back
+
+An earlier release looks for a PullRequest only under its old name. After a rollback, it creates a second
+PullRequest object for any promotion whose PullRequest has a new-style name, and the PullRequest controller
+adopts the same SCM pull request into that object. The ChangeTransferPolicy then has two PullRequests and
+stops promoting, with a Ready condition like `found more than one open PullRequest: <name-a>, <name-b>`.
+
+To recover, for each affected ChangeTransferPolicy:
+
+1. Confirm both PullRequests track the same SCM pull request:
+
+    ```shell
+    kubectl get pullrequest -n <namespace> <name-a> <name-b> \
+      -o custom-columns=NAME:.metadata.name,ID:.status.id
+    ```
+
+    If the IDs differ, this is a different problem; don't continue.
+
+2. Close the pull request in the SCM. The PullRequest controller notices, on the SCM's webhook or its next
+   poll, and starts deleting both PullRequests. Each then waits on the ChangeTransferPolicy's finalizer,
+   which the policy releases only when it has exactly one PullRequest.
+
+3. Once both show a deletion timestamp, clear the finalizers of the older one, which is the one the newer
+   release created:
+
+    ```shell
+    kubectl get pullrequest -n <namespace> <name-a> <name-b> \
+      -o custom-columns=NAME:.metadata.name,CREATED:.metadata.creationTimestamp,DELETING:.metadata.deletionTimestamp
+    kubectl patch pullrequest -n <namespace> <older-name> --type=merge -p '{"metadata":{"finalizers":null}}'
+    ```
+
+    Clear only that one. If you clear the other, the earlier release opens a new PullRequest under its name
+    before the older one is released, and the ChangeTransferPolicy is stuck again.
+
+The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
+pending promotion. Upgrading again later needs no action.
+
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from
