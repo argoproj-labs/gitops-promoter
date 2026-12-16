@@ -246,7 +246,6 @@ const (
 	PullRequestMerged PullRequestState = "merged"
 	// PullRequestMergedOrClosed indicates FindOpen missed the PR while status.id is set; Get resolves merge vs close.
 	PullRequestMergedOrClosed PullRequestState = "merged-or-closed"
-	// PullRequestUnknown indicates the SCM no longer has a record for status.id, or the pull request could not be
-	// closed during deletion because its repository is archived.
+	// PullRequestUnknown indicates the SCM no longer has a record for status.id.
 	PullRequestUnknown PullRequestState = "unknown"
 )

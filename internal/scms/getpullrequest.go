@@ -15,7 +15,4 @@ type GetPullRequestResult struct {
 	// only when the SCM created one; squash and fast-forward merges report the resulting commit.
 	MergedTargetSHA string
 	Found           bool
-	// RepositoryArchived reports that the repository is archived, and therefore read-only, so an open pull request
-	// cannot be closed. Providers that do not report it leave it false.
-	RepositoryArchived bool
 }

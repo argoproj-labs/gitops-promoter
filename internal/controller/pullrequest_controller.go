@@ -120,7 +120,7 @@ func (r *PullRequestReconciler) GetEnqueueFunc() PREnqueueFunc {
 // Note: status.state value 'merged-or-closed' exists so that, when a PR is missing from FindOpen, we can communicate
 // to the deletion flow that we need to try to recover the specific state and (if applicable) merged sha.
 // 'unknown' exists so that we can bail if for some reason the PR disappears, and we can't get mergedTargetSha or
-// confirm 'closed', or if the PR can't be closed because its repository is archived.
+// confirm 'closed'.
 //
 // Note: constraints below ignore label syncing. We're mostly trying to cover the core merge operations. The pseudo-code
 // includes an explanation about the labels so we can detect any logic problems, but otherwise they're not really
@@ -190,8 +190,6 @@ func (r *PullRequestReconciler) GetEnqueueFunc() PREnqueueFunc {
 //		      Return an error.
 //		    if status.state is 'merged-or-closed' (FindOpen missed a PR that is in fact open):
 //		      Return an error.
-//		    if the repository is archived (read-only, so Close can't succeed):
-//		      Set status.state to 'unknown' and return.
 //		    Call Close, set status.state to 'closed', and return.
 //		  if the PR is merged:
 //		    Set status.state to 'merged'.
@@ -319,14 +317,6 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				return ctrl.Result{}, fmt.Errorf("pull request %q is open on the SCM, but the open pull request lookup did not find it; "+
 					"refusing to close it, since that would start a create/close loop. This is a bug in the SCM provider or the "+
 					"promoter: please report it. To clear it, close the pull request on the SCM", pr.Status.ID)
-			}
-			if details.RepositoryArchived {
-				// An archived repository is read-only, so Close would fail until someone unarchives it. Leave the PR open
-				// on the SCM rather than block deletion of this resource and everything that waits for it.
-				logger.Info("Repository is archived, leaving the pull request open on the SCM", "pullRequestID", pr.Status.ID)
-				pr.Status.State = promoterv1alpha1.PullRequestUnknown
-				// Status is now Finalized; persist and the ->Finalized predicate will requeue to release the finalizer.
-				return ctrl.Result{}, nil
 			}
 			// Still open on the SCM; closing discharges the finalizer's obligation.
 			if err := r.closePullRequest(ctx, &pr, provider); err != nil {
