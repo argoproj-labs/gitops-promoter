@@ -84,3 +84,14 @@ adopting a "slower" release model, such as by batching multiple changes in a sin
 
 Once the "release latest" model is validated in production environments, we may consider adding a queue-based model for
 users who need it.
+
+## Why does a git command fail with "Operation too slow"?
+
+GitOps Promoter tells git to give up on an HTTP request that receives less than 1 byte per second for 60 seconds.
+Without that limit, a git server that accepts the connection and then stops answering would hold one of the
+controller's workers until the server hung up. A git server that is still preparing its answer keeps sending, so a
+healthy server is not cut off.
+
+If a proxy between the controller and your git server holds back the whole response before passing it on, a large
+fetch can stay silent for longer than that. Set `GIT_HTTP_LOW_SPEED_TIME` (seconds) and `GIT_HTTP_LOW_SPEED_LIMIT`
+(bytes per second) in the controller's environment to change the limit. `GIT_HTTP_LOW_SPEED_LIMIT=0` turns it off.
