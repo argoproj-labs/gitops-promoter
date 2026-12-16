@@ -827,7 +827,7 @@ var _ = Describe("provider quirks", func() {
 		Expect(f.prs.Close(ctx, prObj)).To(Succeed())
 		Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(Succeed())
 		_, err := f.prs.Create(ctx, prObj.Spec.Title, prObj.Spec.SourceBranch, prObj.Spec.TargetBranch, prObj.Spec.Description, prObj)
-		Expect(err).To(HaveOccurred())
+		Expect(err).To(MatchError(ContainSubstring("repository is archived")))
 	})
 
 	DescribeTable("refuses pushes to an archived repository but still serves clones",

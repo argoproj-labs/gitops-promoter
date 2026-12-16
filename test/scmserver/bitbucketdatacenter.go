@@ -51,13 +51,13 @@ func (s *Server) bitbucketDCRoutes(mux *http.ServeMux) {
 		}
 		api("GET ", s.bitbucketDCGetRepo)
 		api("GET /pull-requests", s.bitbucketDCListPRs)
-		api("POST /pull-requests", s.bitbucketDCRefuseArchived(s.bitbucketDCCreatePR))
+		api("POST /pull-requests", s.bitbucketDCCreatePR)
 		api("GET /pull-requests/{id}", s.bitbucketDCGetPR)
 		api("PUT /pull-requests/{id}", s.bitbucketDCUpdatePR)
 		api("POST /pull-requests/{id}/decline", s.bitbucketDCDeclinePR)
-		api("POST /pull-requests/{id}/reopen", s.bitbucketDCRefuseArchived(s.bitbucketDCReopenPR))
+		api("POST /pull-requests/{id}/reopen", s.bitbucketDCReopenPR)
 		api("GET /pull-requests/{id}/merge", s.bitbucketDCCanMerge)
-		api("POST /pull-requests/{id}/merge", s.bitbucketDCRefuseArchived(s.bitbucketDCMergePR))
+		api("POST /pull-requests/{id}/merge", s.bitbucketDCMergePR)
 		api("GET /pull-requests/{id}/activities", s.bitbucketDCActivities)
 		api("POST /commits/{commit}/builds", s.bitbucketDCSetBuild)
 		api("GET /commits/{commit}/builds", s.bitbucketDCGetBuild)
@@ -155,23 +155,11 @@ func bitbucketDCHostedRepoJSONLocked(r *repo, base string) map[string]any {
 	return out
 }
 
-// bitbucketDCRefuseArchived wraps a handler whose write the REST API documents as refused with 409 for an archived
-// repository. The documentation does not give the message or exception name.
-func (s *Server) bitbucketDCRefuseArchived(h func(http.ResponseWriter, *http.Request, principal)) func(http.ResponseWriter, *http.Request, principal) {
-	return func(w http.ResponseWriter, r *http.Request, who principal) {
-		rp, ok := s.bitbucketDCRepo(w, r)
-		if !ok {
-			return
-		}
-		s.store.mu.Lock()
-		archived := rp.archived
-		s.store.mu.Unlock()
-		if archived {
-			writeProviderError(w, BitbucketDataCenter, http.StatusConflict, "The target repository is archived.")
-			return
-		}
-		h(w, r, who)
-	}
+// bitbucketDCArchived answers, with 409, a request to open a pull request in an archived repository. Handlers check
+// archived in the critical section that opens the pull request, since a repository with an open one can't be archived.
+// The REST API documents the status, but not the message or exception name.
+func bitbucketDCArchived() bitbucketDCError {
+	return bitbucketDCError{Message: "The target repository is archived."}
 }
 
 func (s *Server) bitbucketDCPRJSONLocked(pr *pullRequest, base string) map[string]any {
@@ -524,6 +512,11 @@ func (s *Server) bitbucketDCCreatePR(w http.ResponseWriter, r *http.Request, who
 		description = *req.Description
 	}
 	s.store.mu.Lock()
+	if rp.archived {
+		s.store.mu.Unlock()
+		writeBitbucketDCError(w, http.StatusConflict, bitbucketDCArchived())
+		return
+	}
 	pr := s.store.newPRLocked(rp, *req.Title, description, source, target, who.name, s.now())
 	pr.hiddenUntil = pr.createdAt.Add(s.behavior.get(BitbucketDataCenter).ListLag.Duration)
 	s.store.mu.Unlock()
@@ -701,6 +694,9 @@ func (s *Server) bitbucketDCReopenPR(w http.ResponseWriter, r *http.Request, _ p
 	s.store.mu.Lock()
 	var failure *bitbucketDCError
 	switch {
+	case pr.repo.archived:
+		e := bitbucketDCArchived()
+		failure = &e
 	case pr.version != expected:
 		e := s.bitbucketDCOutOfDateLocked(pr, expected, base)
 		failure = &e
