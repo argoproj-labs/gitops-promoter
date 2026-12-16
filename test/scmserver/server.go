@@ -406,6 +406,15 @@ func (s *Server) serveGit(rec *recorder, r *http.Request, p Provider, gitReq git
 		return
 	}
 
+	if gitReq.rest == "/git-receive-pack" || r.URL.Query().Get("service") == "git-receive-pack" {
+		s.store.mu.Lock()
+		archived := target.archived
+		s.store.mu.Unlock()
+		if archived {
+			http.Error(rec, "repository is archived", http.StatusForbidden)
+			return
+		}
+	}
 	if gitReq.rest != "/git-receive-pack" {
 		s.git.serveSmartHTTP(rec, r, rel, gitReq.rest, who.name)
 		return

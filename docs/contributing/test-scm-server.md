@@ -74,6 +74,7 @@ The admin API is plain HTTP. `scmserver.AdminClient` wraps it for Go tests.
 | `POST /api/repos/{id}/commits`                          | Write a commit (files, deletions, git notes) to a branch, as a push would        |
 | `PUT /api/repos/{id}/branches/{branch}`                 | Point a branch at an existing commit                                            |
 | `PUT /api/repos/{id}/protection/{branch}`               | Require statuses before pull requests into the branch can merge                 |
+| `PUT /api/repos/{id}/archived`                          | Archive (`{"archived": true}`) or unarchive a repository: GitHub, Gitea, Forgejo and Bitbucket Data Center only |
 | `GET /api/pulls`, `GET /api/repos/{id}/pulls/{n}`       | Server-side pull request state, including merge commits and completion queues   |
 | `POST /api/repos/{id}/pulls/{n}/actions`                | `merge` (with `"squash": true` for a squash merge, which on GitLab squashes and then merges), `close`, `reopen`, `set-labels`, `hide`, `show`, `delete`, and for Azure DevOps `complete-now` and `fail-completion` |
 | `GET /api/statuses?repo=&sha=`                          | Commit statuses, build statuses and check runs                                  |
@@ -129,6 +130,12 @@ Where a provider is open source (GitLab, Gitea, Forgejo) the behavior follows it
     - `X-RateLimit-*` headers, and a 403 once the limit is spent.
     - Duplicate pull requests get 422, and a stale merge SHA gets 409. Squash merges are allowed; rebase merges are not.
     - Check runs are App-only (403 for a token), and reject an empty `details_url` or an `output` without `title` and `summary` with 422. Label colors must be hexadecimal without `#`.
+- **Archived repositories**
+    - GitHub, Gitea, Forgejo and Bitbucket Data Center report `archived` on the repository inside a pull request, and refuse pushes with 403. Clones still work.
+    - GitHub refuses every write with 403 "Repository was archived so is read-only.", closing a pull request included.
+    - Gitea and Forgejo refuse to create or merge a pull request with 423, but still close one.
+    - Bitbucket Data Center refuses to archive a repository that has open pull requests, and answers creating, reopening or merging a pull request in an archived one with 409. The message wording is not verified against a real server, nor is the status for a push.
+    - Archiving is not modelled for GitLab, Azure DevOps or Bitbucket Cloud. GitLab and Bitbucket Cloud do not report it on a pull request. Azure DevOps documents `isDisabled` on the pull request's repository, but not what its API answers for a disabled repository.
 - **All providers but Azure DevOps**
     - A pull request whose head commit is pushed to the target branch is marked merged, with the merge commit (or the head, after a fast-forward) as its merge commit.
     - GitHub, GitLab, Gitea, Forgejo and Bitbucket Data Center close a pull request whose source branch is deleted.

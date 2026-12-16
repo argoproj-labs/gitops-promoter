@@ -142,6 +142,11 @@ func (c *AdminClient) SetProtection(ctx context.Context, repoID int64, branch st
 	return c.do(ctx, http.MethodPut, "/api/repos/"+strconv.FormatInt(repoID, 10)+"/protection/"+branch, req, nil)
 }
 
+// SetArchived archives or unarchives a repository.
+func (c *AdminClient) SetArchived(ctx context.Context, repoID int64, archived bool) error {
+	return c.do(ctx, http.MethodPut, "/api/repos/"+strconv.FormatInt(repoID, 10)+"/archived", ArchiveRequest{Archived: archived}, nil)
+}
+
 // PullRequests lists pull requests of a repository (all when repoID is 0), optionally filtered by state.
 func (c *AdminClient) PullRequests(ctx context.Context, repoID int64, state string) ([]PullRequestInfo, error) {
 	q := url.Values{}

@@ -51,13 +51,13 @@ func (s *Server) bitbucketDCRoutes(mux *http.ServeMux) {
 		}
 		api("GET ", s.bitbucketDCGetRepo)
 		api("GET /pull-requests", s.bitbucketDCListPRs)
-		api("POST /pull-requests", s.bitbucketDCCreatePR)
+		api("POST /pull-requests", s.bitbucketDCRefuseArchived(s.bitbucketDCCreatePR))
 		api("GET /pull-requests/{id}", s.bitbucketDCGetPR)
 		api("PUT /pull-requests/{id}", s.bitbucketDCUpdatePR)
 		api("POST /pull-requests/{id}/decline", s.bitbucketDCDeclinePR)
-		api("POST /pull-requests/{id}/reopen", s.bitbucketDCReopenPR)
+		api("POST /pull-requests/{id}/reopen", s.bitbucketDCRefuseArchived(s.bitbucketDCReopenPR))
 		api("GET /pull-requests/{id}/merge", s.bitbucketDCCanMerge)
-		api("POST /pull-requests/{id}/merge", s.bitbucketDCMergePR)
+		api("POST /pull-requests/{id}/merge", s.bitbucketDCRefuseArchived(s.bitbucketDCMergePR))
 		api("GET /pull-requests/{id}/activities", s.bitbucketDCActivities)
 		api("POST /commits/{commit}/builds", s.bitbucketDCSetBuild)
 		api("GET /commits/{commit}/builds", s.bitbucketDCGetBuild)
@@ -148,12 +148,38 @@ func bitbucketDCRepoJSON(projectKey, slug string, id int64, base string) map[str
 	}
 }
 
+// bitbucketDCHostedRepoJSONLocked renders a hosted repository, including whether it is archived.
+func bitbucketDCHostedRepoJSONLocked(r *repo, base string) map[string]any {
+	out := bitbucketDCRepoJSON(r.owner, r.name, r.id, base)
+	out["archived"] = r.archived
+	return out
+}
+
+// bitbucketDCRefuseArchived wraps a handler whose write the REST API documents as refused with 409 for an archived
+// repository. The documentation does not give the message or exception name.
+func (s *Server) bitbucketDCRefuseArchived(h func(http.ResponseWriter, *http.Request, principal)) func(http.ResponseWriter, *http.Request, principal) {
+	return func(w http.ResponseWriter, r *http.Request, who principal) {
+		rp, ok := s.bitbucketDCRepo(w, r)
+		if !ok {
+			return
+		}
+		s.store.mu.Lock()
+		archived := rp.archived
+		s.store.mu.Unlock()
+		if archived {
+			writeProviderError(w, BitbucketDataCenter, http.StatusConflict, "The target repository is archived.")
+			return
+		}
+		h(w, r, who)
+	}
+}
+
 func (s *Server) bitbucketDCPRJSONLocked(pr *pullRequest, base string) map[string]any {
 	r := pr.repo
 	ref := func(branch, sha string) map[string]any {
 		return map[string]any{
 			"id": "refs/heads/" + branch, "displayId": branch, "latestCommit": sha, "type": "BRANCH",
-			"repository": bitbucketDCRepoJSON(r.owner, r.name, r.id, base),
+			"repository": bitbucketDCHostedRepoJSONLocked(r, base),
 		}
 	}
 	properties := map[string]any{"resolvedTaskCount": 0, "openTaskCount": 0}
@@ -285,7 +311,7 @@ func (s *Server) bitbucketDCGetRepo(w http.ResponseWriter, r *http.Request, _ pr
 	}
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	writeJSON(w, http.StatusOK, bitbucketDCRepoJSON(rp.owner, rp.name, rp.id, requestBaseURL(r)))
+	writeJSON(w, http.StatusOK, bitbucketDCHostedRepoJSONLocked(rp, requestBaseURL(r)))
 }
 
 func (s *Server) bitbucketDCGetPR(w http.ResponseWriter, r *http.Request, _ principal) {

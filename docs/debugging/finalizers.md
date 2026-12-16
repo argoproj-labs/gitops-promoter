@@ -28,7 +28,7 @@ An archived repository is read-only, so the promoter cannot close its pull reque
 
 Labels the promoter added also stay on the pull request. If a bot such as Tide merges on those labels, it may merge the pull request as soon as the repository is unarchived. A merge that happens while no `PullRequest` resource tracks the pull request gets no [promotion-history note](#promotion-history-git-notes).
 
-On other SCMs the `PullRequest` stays in `Terminating` until the repository is unarchived or the pull request is closed.
+Gitea and Forgejo allow closing a pull request in an archived repository, so the promoter closes it as usual. Bitbucket Data Center does not archive a repository that has open pull requests. On other SCMs, if the SCM refuses to close the pull request, the `PullRequest` stays in `Terminating` until the repository is writable again or the pull request is closed.
 
 ## Promotion history git notes
 
