@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import type { CommitStatusManager, CommitStatusManagerKind } from '../../types/promotion';
 import type { CommitStatusPlugin, PluginTarget } from './types';
 import TimedCommitStatus from './TimedCommitStatus/TimedCommitStatus';
@@ -17,7 +17,21 @@ const listeners = new Set<() => void>();
 const targetKey = ({ group, version, kind, annotation }: PluginTarget) =>
   JSON.stringify([group, version, kind, annotation ?? null]);
 
-const notifyAll = () => listeners.forEach((notify) => notify());
+let registryVersion = 0;
+
+const notifyAll = () => {
+  registryVersion++;
+  listeners.forEach((notify) => notify());
+};
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+const getRegistryVersion = () => registryVersion;
 
 export function registerCommitStatusPlugin(
   plugin: CommitStatusPlugin,
@@ -50,14 +64,7 @@ export function resolveCommitStatusPlugin(
 }
 
 export function useCommitStatusPluginResolver(): typeof resolveCommitStatusPlugin {
-  const [, setVersion] = useState(0);
-  useEffect(() => {
-    const notify = () => setVersion((v) => v + 1);
-    listeners.add(notify);
-    return () => {
-      listeners.delete(notify);
-    };
-  }, []);
+  useSyncExternalStore(subscribe, getRegistryVersion);
   return resolveCommitStatusPlugin;
 }
 

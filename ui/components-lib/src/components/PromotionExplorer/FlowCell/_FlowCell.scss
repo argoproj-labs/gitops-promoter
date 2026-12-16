@@ -330,7 +330,7 @@
     }
   }
   &--engaged {
-    overscroll-behavior: contain;
+    overscroll-behavior-y: contain;
   }
   &--fade-top {
     --fade-top: #{$cell-checks-fade};

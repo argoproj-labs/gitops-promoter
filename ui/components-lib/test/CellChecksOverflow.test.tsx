@@ -45,24 +45,25 @@ function mockLayout() {
   });
 }
 
-function cellWith(count: number) {
+function cellWith(count: number, url?: string) {
   return {
     kind: 'live',
     commit: { sha: 'abcdef1234567', subject: 's' },
     commitStatuses: Array.from({ length: count }, (_, i) => ({
       key: `check-${i}`,
       phase: 'success',
+      url,
     })),
     health: 'unknown',
     at: '2026-09-22T14:22:40Z',
   } as CellState;
 }
 
-function renderCell(count: number, onSelect = vi.fn()) {
+function renderCell(count: number, onSelect = vi.fn(), url?: string) {
   rows = count;
   render(
     <FlowCell
-      cell={cellWith(count)}
+      cell={cellWith(count, url)}
       branch={BRANCH}
       isSelected={false}
       rowsById={new Map()}
@@ -220,8 +221,10 @@ describe('CellChecks overflow indicator', () => {
   });
 
   it('does not contain overscroll when the checks fit', () => {
-    const { list } = renderCell(3);
-    act(() => list.focus());
+    const { list } = renderCell(3, undefined, 'https://ci.example.com/run/1');
+    const link = list.querySelector('a') as HTMLElement;
+    act(() => link.focus());
+    expect(link).toHaveFocus();
     expect(list).not.toHaveClass('cell__checks--engaged');
   });
 
