@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"github.com/argoproj-labs/gitops-promoter/internal/exprcache"
 )
 
 var _ = Describe("ExpressionEvaluator", func() {
@@ -350,19 +351,19 @@ var _ = Describe("ExpressionEvaluator", func() {
 			_, err = lim.evaluateTriggerExpression(ctx, "1==1", map[string]any{})
 			Expect(err).ToNot(HaveOccurred())
 			// "true" was never referenced after the first two; adding a third evicts the LRU ("true").
-			_, hit := lim.cache.get(expressionCacheKey{Prefix: "trigger", Expression: "true"})
+			_, hit := lim.cache.Get(expressionCacheKey{Prefix: "trigger", Expression: "true"})
 			Expect(hit).To(BeFalse())
-			_, hit = lim.cache.get(expressionCacheKey{Prefix: "trigger", Expression: "false"})
+			_, hit = lim.cache.Get(expressionCacheKey{Prefix: "trigger", Expression: "false"})
 			Expect(hit).To(BeTrue())
 		})
 
 		It("is safe for concurrent get and put (run with -race)", func() {
 			// lru.Get moves the entry to the front of its list, so concurrent gets must not share a read lock.
-			c := newCompileCache(8)
+			c := exprcache.New(8)
 			keys := make([]expressionCacheKey, 4)
 			for i := range keys {
 				keys[i] = expressionCacheKey{Prefix: "trigger", Expression: fmt.Sprintf("%d == %d", i, i)}
-				c.put(keys[i], &vm.Program{})
+				c.Put(keys[i], &vm.Program{})
 			}
 			var wg sync.WaitGroup
 			for g := range 8 {
@@ -371,10 +372,10 @@ var _ = Describe("ExpressionEvaluator", func() {
 					for i := range 200 {
 						key := keys[(g+i)%len(keys)]
 						if i%10 == 0 {
-							c.put(key, &vm.Program{})
+							c.Put(key, &vm.Program{})
 							continue
 						}
-						_, hit := c.get(key)
+						_, hit := c.Get(key)
 						Expect(hit).To(BeTrue())
 					}
 				})
