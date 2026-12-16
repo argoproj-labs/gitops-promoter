@@ -16,6 +16,9 @@ const gitlabAPI = "/api/v4"
 func (s *Server) gitlabRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, principal)) {
 		method, path, _ := strings.Cut(pattern, " ")
+		if method != http.MethodGet {
+			h = s.gitlabRefuseArchived(h)
+		}
 		mux.HandleFunc(method+" "+gitlabAPI+path, s.apiHandler(GitLab, h))
 	}
 	api("GET /user", s.gitlabCurrentUser)
@@ -34,6 +37,28 @@ func (s *Server) gitlabRoutes(mux *http.ServeMux) {
 // gitlabNotFound writes GitLab's 404 body, e.g. {"message":"404 Project Not Found"}.
 func gitlabNotFound(w http.ResponseWriter, what string) {
 	writeProviderError(w, GitLab, http.StatusNotFound, "404 "+what+" Not Found")
+}
+
+// gitlabRefuseArchived answers writes to an archived project as GitLab does: 401 for a merge, and 403 for the rest,
+// closing a merge request included.
+func (s *Server) gitlabRefuseArchived(h func(http.ResponseWriter, *http.Request, principal)) func(http.ResponseWriter, *http.Request, principal) {
+	return func(w http.ResponseWriter, r *http.Request, who principal) {
+		rp, ok := s.gitlabProject(w, r)
+		if !ok {
+			return
+		}
+		s.store.mu.Lock()
+		archived := rp.archived
+		s.store.mu.Unlock()
+		switch {
+		case archived && strings.HasSuffix(r.URL.Path, "/merge"):
+			writeProviderError(w, GitLab, http.StatusUnauthorized, "401 Unauthorized")
+		case archived:
+			writeProviderError(w, GitLab, http.StatusForbidden, "403 Forbidden")
+		default:
+			h(w, r, who)
+		}
+	}
 }
 
 // gitlabProject resolves a project by numeric ID or URL-encoded path.
@@ -104,6 +129,7 @@ func (s *Server) gitlabProjectJSON(r *repo, base string) map[string]any {
 		"http_url_to_repo":    base + "/" + r.fullName() + ".git",
 		"visibility":          "private",
 		"merge_method":        "merge",
+		"archived":            r.archived,
 		"created_at":          formatTime(r.createdAt, gitlabTimeFormat),
 		"namespace":           map[string]any{"full_path": r.owner, "path": r.owner, "kind": "group"},
 	}

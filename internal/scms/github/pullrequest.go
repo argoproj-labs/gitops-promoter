@@ -376,6 +376,12 @@ func (pr *PullRequest) Get(ctx context.Context, pullRequest v1alpha1.PullRequest
 		result.State = v1alpha1.PullRequestClosed
 		return result, nil
 	}
+	if githubPR.GetBase().GetRepo().GetArchived() {
+		// An archived repository is read-only: the pull request can't be merged, and closing it fails with a 403.
+		logger.Info("Repository is archived, reporting its open pull request as closed", "pullRequestID", pullRequest.Status.ID)
+		result.State = v1alpha1.PullRequestClosed
+		return result, nil
+	}
 	result.State = v1alpha1.PullRequestOpen
 	return result, nil
 }

@@ -34,11 +34,11 @@ func (s *Server) giteaRoutes(p Provider, mux *http.ServeMux) {
 	api("GET /user", s.giteaCurrentUser)
 	api("GET /repos/{owner}/{repo}", s.giteaGetRepo)
 	api("GET /repos/{owner}/{repo}/pulls", s.giteaListPulls)
-	api("POST /repos/{owner}/{repo}/pulls", s.giteaCreatePull)
+	api("POST /repos/{owner}/{repo}/pulls", s.giteaRefuseArchived(s.giteaCreatePull))
 	api("GET /repos/{owner}/{repo}/pulls/{index}", s.giteaGetPull)
 	api("PATCH /repos/{owner}/{repo}/pulls/{index}", s.giteaEditPull)
 	api("GET /repos/{owner}/{repo}/pulls/{index}/merge", s.giteaIsMerged)
-	api("POST /repos/{owner}/{repo}/pulls/{index}/merge", s.giteaMergePull)
+	api("POST /repos/{owner}/{repo}/pulls/{index}/merge", s.giteaRefuseArchived(s.giteaMergePull))
 	api("GET /repos/{owner}/{repo}/labels", s.giteaListLabels)
 	api("POST /repos/{owner}/{repo}/labels", s.giteaCreateLabel)
 	api("GET /repos/{owner}/{repo}/issues/{index}/labels", s.giteaListIssueLabels)
@@ -59,6 +59,25 @@ func (s *Server) giteaRepo(w http.ResponseWriter, r *http.Request, p Provider) (
 		return nil, false
 	}
 	return rp, true
+}
+
+// giteaRefuseArchived answers requests for an archived repository with 423. Gitea and Forgejo check this per route:
+// creating and merging a pull request are refused, but editing one, which includes closing it, is allowed.
+func (s *Server) giteaRefuseArchived(h func(http.ResponseWriter, *http.Request, Provider, principal)) func(http.ResponseWriter, *http.Request, Provider, principal) {
+	return func(w http.ResponseWriter, r *http.Request, p Provider, who principal) {
+		rp, ok := s.giteaRepo(w, r, p)
+		if !ok {
+			return
+		}
+		s.store.mu.Lock()
+		archived := rp.archived
+		s.store.mu.Unlock()
+		if archived {
+			writeProviderError(w, p, http.StatusLocked, fmt.Sprintf("<Repository %d:%s> is archived", rp.id, rp.fullName()))
+			return
+		}
+		h(w, r, p, who)
+	}
 }
 
 func (s *Server) giteaPull(w http.ResponseWriter, r *http.Request, p Provider) (*pullRequest, bool) {
@@ -94,7 +113,7 @@ func (s *Server) giteaRepoJSON(r *repo, base string) map[string]any {
 		"id": r.id, "name": r.name, "full_name": r.fullName(), "private": true, "owner": giteaUserJSON(r.owner),
 		"html_url": base + "/" + r.fullName(), "clone_url": base + "/" + r.fullName() + ".git",
 		"default_branch": r.defaultBranch, "created_at": formatTime(r.createdAt, giteaTimeFormat),
-		"allow_merge_commits": true, "default_merge_style": "merge",
+		"allow_merge_commits": true, "default_merge_style": "merge", "archived": r.archived,
 	}
 }
 

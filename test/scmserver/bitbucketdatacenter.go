@@ -148,12 +148,26 @@ func bitbucketDCRepoJSON(projectKey, slug string, id int64, base string) map[str
 	}
 }
 
+// bitbucketDCHostedRepoJSONLocked renders a hosted repository, including whether it is archived.
+func bitbucketDCHostedRepoJSONLocked(r *repo, base string) map[string]any {
+	out := bitbucketDCRepoJSON(r.owner, r.name, r.id, base)
+	out["archived"] = r.archived
+	return out
+}
+
+// bitbucketDCArchived answers, with 409, a request to open a pull request in an archived repository. Handlers check
+// archived in the critical section that opens the pull request, since a repository with an open one can't be archived.
+// The REST API documents the status, but not the message or exception name.
+func bitbucketDCArchived() bitbucketDCError {
+	return bitbucketDCError{Message: "The target repository is archived."}
+}
+
 func (s *Server) bitbucketDCPRJSONLocked(pr *pullRequest, base string) map[string]any {
 	r := pr.repo
 	ref := func(branch, sha string) map[string]any {
 		return map[string]any{
 			"id": "refs/heads/" + branch, "displayId": branch, "latestCommit": sha, "type": "BRANCH",
-			"repository": bitbucketDCRepoJSON(r.owner, r.name, r.id, base),
+			"repository": bitbucketDCHostedRepoJSONLocked(r, base),
 		}
 	}
 	properties := map[string]any{"resolvedTaskCount": 0, "openTaskCount": 0}
@@ -285,7 +299,7 @@ func (s *Server) bitbucketDCGetRepo(w http.ResponseWriter, r *http.Request, _ pr
 	}
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	writeJSON(w, http.StatusOK, bitbucketDCRepoJSON(rp.owner, rp.name, rp.id, requestBaseURL(r)))
+	writeJSON(w, http.StatusOK, bitbucketDCHostedRepoJSONLocked(rp, requestBaseURL(r)))
 }
 
 func (s *Server) bitbucketDCGetPR(w http.ResponseWriter, r *http.Request, _ principal) {
@@ -498,6 +512,11 @@ func (s *Server) bitbucketDCCreatePR(w http.ResponseWriter, r *http.Request, who
 		description = *req.Description
 	}
 	s.store.mu.Lock()
+	if rp.archived {
+		s.store.mu.Unlock()
+		writeBitbucketDCError(w, http.StatusConflict, bitbucketDCArchived())
+		return
+	}
 	pr := s.store.newPRLocked(rp, *req.Title, description, source, target, who.name, s.now())
 	pr.hiddenUntil = pr.createdAt.Add(s.behavior.get(BitbucketDataCenter).ListLag.Duration)
 	s.store.mu.Unlock()
@@ -675,6 +694,9 @@ func (s *Server) bitbucketDCReopenPR(w http.ResponseWriter, r *http.Request, _ p
 	s.store.mu.Lock()
 	var failure *bitbucketDCError
 	switch {
+	case pr.repo.archived:
+		e := bitbucketDCArchived()
+		failure = &e
 	case pr.version != expected:
 		e := s.bitbucketDCOutOfDateLocked(pr, expected, base)
 		failure = &e
