@@ -846,6 +846,128 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 			})
 		})
 
+		// The DRY branch is rewound to the version that is already live while a PullRequest for a newer
+		// dry SHA is still open. No promotion is needed, so the PullRequest's spec is not refreshed and its
+		// mergeSha still names the newer proposal. Passing checks on the rewound commit must not mark that
+		// PullRequest merged: the merge could never succeed, and the next dry commit would inherit the
+		// merge decision without its own checks.
+		Context("When the dry branch is rewound to the live version while a pull request is open", func() {
+			var name string
+			var scmSecret *v1.Secret
+			var scmProvider *promoterv1alpha1.ScmProvider
+			var gitRepo *promoterv1alpha1.GitRepository
+			var commitStatus *promoterv1alpha1.CommitStatus
+			var changeTransferPolicy *promoterv1alpha1.ChangeTransferPolicy
+			var typeNamespacedName types.NamespacedName
+			var prKey types.NamespacedName
+			var gitPath string
+
+			BeforeEach(func() {
+				name, scmSecret, scmProvider, gitRepo, commitStatus, changeTransferPolicy = changeTransferPolicyResources(ctx, "ctp-rewind-open-pr", "default")
+				typeNamespacedName = types.NamespacedName{Name: name, Namespace: "default"}
+
+				changeTransferPolicy.Spec.ProposedBranch = testBranchDevelopmentNext
+				changeTransferPolicy.Spec.ActiveBranch = testBranchDevelopment
+				changeTransferPolicy.Spec.AutoMerge = new(true)
+				changeTransferPolicy.Spec.ProposedCommitStatuses = []promoterv1alpha1.CommitStatusSelector{{Key: healthCheckCSKey}}
+
+				commitStatus.Spec.Name = healthCheckCSKey
+				commitStatus.Labels = map[string]string{promoterv1alpha1.CommitStatusLabel: healthCheckCSKey}
+
+				Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+				Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+				Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+				Expect(k8sClient.Create(ctx, changeTransferPolicy)).To(Succeed())
+
+				prKey = types.NamespacedName{
+					Name:      utils.KubeSafeUniqueName(scmTarget.prName(gitRepo, changeTransferPolicy.Spec.ProposedBranch, changeTransferPolicy.Spec.ActiveBranch)),
+					Namespace: "default",
+				}
+
+				var err error
+				gitPath, err = os.MkdirTemp("", "*")
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			AfterEach(func() {
+				_ = k8sClient.Delete(ctx, changeTransferPolicy)
+				_ = k8sClient.Delete(ctx, commitStatus)
+				_ = k8sClient.Delete(ctx, gitRepo)
+				_ = k8sClient.Delete(ctx, scmProvider)
+				_ = k8sClient.Delete(ctx, scmSecret)
+				_ = os.RemoveAll(gitPath)
+			})
+
+			It("does not mark the stale pull request merged, and the next dry commit still waits for its checks", func() {
+				By("Proposing a new dry commit whose check is pending, so its pull request stays open")
+				makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+
+				var staleMergeSha, activeDrySha, activeTip string
+				Eventually(func(g Gomega) {
+					var pr promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+					g.Expect(pr.Status.ID).NotTo(BeEmpty())
+					g.Expect(pr.Spec.MergeSha).NotTo(BeEmpty())
+					staleMergeSha = pr.Spec.MergeSha
+
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Active.Dry.Sha).NotTo(BeEmpty())
+					g.Expect(changeTransferPolicy.Status.Proposed.Hydrated.Sha).To(Equal(staleMergeSha))
+					activeDrySha = changeTransferPolicy.Status.Active.Dry.Sha
+					activeTip = changeTransferPolicy.Status.Active.Hydrated.Sha
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Rewinding: the hydrator renders the live dry SHA onto the proposed branch as a new commit")
+				before, rewound, err := pushHydratedBranch(ctx, gitPath, testBranchDevelopmentNext, activeDrySha, "rewind to the live version")
+				Expect(err).NotTo(HaveOccurred())
+				sendWebhookForPush(ctx, before, testBranchDevelopmentNext)
+
+				By("Passing the check on the rewound commit")
+				commitStatus.Spec.Sha = rewound
+				commitStatus.Spec.Phase = promoterv1alpha1.CommitPhaseSuccess
+				Expect(k8sClient.Create(ctx, commitStatus)).To(Succeed())
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Proposed.Hydrated.Sha).To(Equal(rewound))
+					g.Expect(changeTransferPolicy.Status.Proposed.Dry.Sha).To(Equal(activeDrySha))
+					g.Expect(changeTransferPolicy.Status.Proposed.CommitStatuses).To(HaveLen(1))
+					g.Expect(changeTransferPolicy.Status.Proposed.CommitStatuses[0].Phase).To(Equal(string(promoterv1alpha1.CommitPhaseSuccess)))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Leaving the pull request open: its mergeSha is not the commit whose checks passed")
+				Consistently(func(g Gomega) {
+					var pr promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+					g.Expect(pr.Spec.MergeSha).To(Equal(staleMergeSha))
+					g.Expect(pr.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+				}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+
+				By("Proposing the next dry commit, whose check has not been reported")
+				nextDrySha, err := makeDryCommit(ctx, gitPath, "next dry commit")
+				Expect(err).NotTo(HaveOccurred())
+				before, next, err := pushHydratedBranch(ctx, gitPath, testBranchDevelopmentNext, nextDrySha, "")
+				Expect(err).NotTo(HaveOccurred())
+				sendWebhookForPush(ctx, before, testBranchDevelopmentNext)
+
+				Eventually(func(g Gomega) {
+					var pr promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+					g.Expect(pr.Spec.MergeSha).To(Equal(next))
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Not merging it while its check is pending")
+				Consistently(func(g Gomega) {
+					var pr promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+					g.Expect(pr.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.Active.Hydrated.Sha).To(Equal(activeTip))
+				}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+			})
+		})
+
 		// When hydrator.metadata has references that fail CommitMetadata CRD validation (e.g. invalid Sha,
 		// invalid RepoURL), the controller would compute status that fails API server validation on patch.
 		// Runtime validation in git package clears invalid fields (Sha/RepoURL) on those references so status update succeeds.
