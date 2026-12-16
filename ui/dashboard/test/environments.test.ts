@@ -145,11 +145,15 @@ describe('proposedIsBlocked', () => {
     }) as never;
 
   it('is true for a dry SHA in status.restore.blockedDryShas while the rollback is held', () => {
-    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], state: 'restored' }))).toBe(true);
+    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], state: 'restored' }))).toBe(
+      true,
+    );
   });
 
   it('stays true after the rollback is released and its RestoreActiveCommit is gone', () => {
-    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], state: 'released' }))).toBe(true);
+    expect(proposedIsBlocked(env('def', { blockedDryShas: ['def'], state: 'released' }))).toBe(
+      true,
+    );
   });
 
   it('covers every version rolled back over when the environment was rolled back twice', () => {
@@ -159,7 +163,9 @@ describe('proposedIsBlocked', () => {
   });
 
   it('is false for a newer proposed dry SHA', () => {
-    expect(proposedIsBlocked(env('ghi', { blockedDryShas: ['def'], state: 'restored' }))).toBe(false);
+    expect(proposedIsBlocked(env('ghi', { blockedDryShas: ['def'], state: 'restored' }))).toBe(
+      false,
+    );
   });
 
   it('is false when the active tip is not a rollback', () => {
@@ -174,18 +180,23 @@ describe('proposedIsBlocked', () => {
 describe('restoreHoldLabel', () => {
   it('names a RestoreActiveCommit that is still restoring', () => {
     expect(
-      restoreHoldLabel({ restoreActiveCommit: { name: 'restore-prod' }, restore: { state: 'restoring' } }),
+      restoreHoldLabel({
+        restoreActiveCommit: { name: 'restore-prod' },
+        restore: { state: 'restoring' },
+      }),
     ).toBe('RestoreActiveCommit restore-prod');
   });
 
   it('names the unreleased rollback in force once the RestoreActiveCommit is gone', () => {
-    expect(restoreHoldLabel({ restore: { state: 'restored', restoreSha: 'abcdef0123456789' } })).toBe(
-      'Rollback abcdef0',
-    );
+    expect(
+      restoreHoldLabel({ restore: { state: 'restored', restoreSha: 'abcdef0123456789' } }),
+    ).toBe('Rollback abcdef0');
   });
 
   it('is undefined when the rollback is released or nothing holds', () => {
-    expect(restoreHoldLabel({ restore: { state: 'released', restoreSha: 'abcdef0' } })).toBeUndefined();
+    expect(
+      restoreHoldLabel({ restore: { state: 'released', restoreSha: 'abcdef0' } }),
+    ).toBeUndefined();
     expect(restoreHoldLabel({})).toBeUndefined();
   });
 });
