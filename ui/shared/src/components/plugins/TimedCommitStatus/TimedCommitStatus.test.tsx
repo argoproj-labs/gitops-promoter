@@ -52,9 +52,13 @@ describe('TimedCommitStatus', () => {
     vi.useRealTimers();
   });
 
-  const render = async (check: Check, manager: CommitStatusManager) => {
+  const render = async (
+    check: Check,
+    manager: CommitStatusManager,
+    header = TimedCommitStatus.drawer!.header,
+  ) => {
     root = createRoot(container);
-    root.render(React.createElement(TimedCommitStatus.rowHeader, { check, manager }));
+    root.render(React.createElement(header, { check, manager }));
     await vi.advanceTimersByTimeAsync(0);
   };
 
@@ -208,5 +212,50 @@ describe('TimedCommitStatus', () => {
 
     const fill = container.querySelector('.timed-commit-status-fill') as HTMLDivElement;
     expect(fill.style.width).toBe('0%');
+  });
+
+  describe('cell header', () => {
+    const cellHeader = TimedCommitStatus.cell!.header;
+
+    it('shows the name, a short remaining label, and a compact progress bar', async () => {
+      await render(makeCheck(), makeManager(), cellHeader);
+
+      expect(container.querySelector('.timed-commit-status-cell-label')?.textContent).toBe(
+        'timer 4m left',
+      );
+      const fill = container.querySelector('.timed-commit-status-fill') as HTMLSpanElement;
+      expect(fill.style.width).toBe('20%');
+      expect(container.querySelector('.timed-commit-status-track--compact')).not.toBeNull();
+    });
+
+    it('counts down as time advances', async () => {
+      await render(makeCheck(), makeManager(), cellHeader);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(container.textContent).toContain('3m left');
+      const fill = container.querySelector('.timed-commit-status-fill') as HTMLSpanElement;
+      expect(fill.style.width).toBe('40%');
+    });
+
+    it('renders only the name and never its own link', async () => {
+      await render(makeCheck({ url: 'https://example.com/status' }), makeManager(), cellHeader);
+
+      expect(container.querySelector('a')).toBeNull();
+    });
+
+    it.each(['failure', 'success'])('renders only the name for the %s phase', async (status) => {
+      await render(makeCheck({ status }), makeManager(), cellHeader);
+
+      expect(container.querySelector('.timed-commit-status-track')).toBeNull();
+      expect(container.textContent).toBe('timer');
+    });
+
+    it('renders only the name when no environment matches the branch', async () => {
+      await render(makeCheck({ branch: 'staging' }), makeManager(), cellHeader);
+
+      expect(container.querySelector('.timed-commit-status-track')).toBeNull();
+      expect(container.textContent).toBe('timer');
+    });
   });
 });

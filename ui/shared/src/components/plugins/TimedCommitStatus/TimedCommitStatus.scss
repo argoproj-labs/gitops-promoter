@@ -28,3 +28,26 @@ $timed-commit-status-accent: #0dadea;
   background-color: $timed-commit-status-accent;
   transition: width 1s linear;
 }
+
+.timed-commit-status-track--compact {
+  display: block;
+  height: 2px;
+  margin-top: 2px;
+}
+
+.timed-commit-status-cell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.timed-commit-status-cell-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timed-commit-status-cell-remaining {
+  font-weight: 400;
+  opacity: 0.75;
+}

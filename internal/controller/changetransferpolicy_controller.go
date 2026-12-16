@@ -87,6 +87,12 @@ type ChangeTransferPolicyReconciler struct {
 	// history status reflects the merged pull request without waiting for the next requeue.
 	EnqueueCTPH CTPHEnqueueFunc
 
+	// legacyPullRequestNameOnly, when set and true for a policy, makes the policy name its PullRequest only
+	// the way releases before 0.52 did. Tests set it to run rollback recovery against that behavior.
+	//
+	// TODO(1.0): remove with the legacy PullRequest name fallback.
+	legacyPullRequestNameOnly func(*promoterv1alpha1.ChangeTransferPolicy) bool
+
 	labelEvaluator prlabels.Evaluator
 }
 
@@ -721,10 +727,11 @@ func (r *ChangeTransferPolicyReconciler) setCommitStatusState(ctx context.Contex
 	var tooManyMatchingShaError error
 	for _, status := range commitStatuses {
 		var csList promoterv1alpha1.CommitStatusList
-		// Find all the replicasets that match the commit status configured name and the sha of the hydrated commit
+		// Find the CommitStatuses for this key on the hydrated SHA. The key is matched as is: the CRD
+		// restricts keys to valid label values, and gate controllers stamp the raw key on the label.
 		err := r.List(ctx, &csList, &client.ListOptions{
 			LabelSelector: labels.SelectorFromSet(map[string]string{
-				promoterv1alpha1.CommitStatusLabel: utils.KubeSafeLabel(status.Key),
+				promoterv1alpha1.CommitStatusLabel: status.Key,
 			}),
 			FieldSelector: fields.SelectorFromSet(map[string]string{
 				".spec.sha": targetCommitBranchState.Hydrated.Sha,
@@ -857,7 +864,15 @@ func (r *ChangeTransferPolicyReconciler) setPullRequestState(ctx context.Context
 	// If PR is being deleted and has our finalizer, we need to ensure the CTP status is persisted.
 	// The status will be persisted by the defer in Reconcile, and then on the next reconcile
 	// (triggered by enqueue below) the finalizer will be removed by handlePRFinalizerRemoval.
-	if !pr.Items[0].DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(&pr.Items[0], promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer) {
+	//
+	// Enqueue only once the PR's deletion outcome is recorded: handlePRFinalizerRemoval keeps the finalizer
+	// until then, so an earlier reconcile could only wait and enqueue again. Until the outcome is recorded,
+	// the PullRequest controller's status update that records it wakes this CTP through
+	// pullRequestUpdateEnqueuesChangeTransferPolicyPredicate. With SCMs that do not return the merge commit
+	// SHA from a merge (Gitea, Forgejo), that takes another PullRequest reconcile after the delete.
+	if !pr.Items[0].DeletionTimestamp.IsZero() &&
+		controllerutil.ContainsFinalizer(&pr.Items[0], promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer) &&
+		pullRequestStatusIsFinalized(&pr.Items[0]) {
 		logger.V(4).Info("PR being deleted with CTP finalizer, CTP status will be persisted and finalizer removed on next reconcile")
 		// Enqueue a reconcile to trigger finalizer removal after status is persisted
 		if r.enqueueFunc != nil {
@@ -1175,6 +1190,51 @@ func mergeCommitSecondParent(ctx context.Context, gitOperations *git.Environment
 	return parents[1]
 }
 
+// pullRequestName returns the name of ctp's PullRequest: utils.PullRequestName, unless a PullRequest that ctp
+// controls still exists under its legacy name. That PullRequest keeps its name until it is gone, so an open
+// promotion is not given a second PullRequest object. The PR controller would adopt the same SCM pull request
+// into the new object, and the ChangeTransferPolicy would then find two PullRequests.
+//
+// TODO(1.0): remove the legacy name fallback and use utils.PullRequestName directly.
+func (r *ChangeTransferPolicyReconciler) pullRequestName(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitRepo *promoterv1alpha1.GitRepository) (string, error) {
+	name, err := utils.PullRequestName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get PullRequest name: %w", err)
+	}
+	legacyName, err := utils.LegacyPullRequestName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+	if err != nil {
+		return "", fmt.Errorf("failed to get legacy PullRequest name: %w", err)
+	}
+	if r.legacyPullRequestNameOnly != nil && r.legacyPullRequestNameOnly(ctp) {
+		return legacyName, nil
+	}
+	if legacyName == name {
+		return name, nil
+	}
+
+	existing := &promoterv1alpha1.PullRequest{}
+	err = r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: name}, existing)
+	if err == nil {
+		return name, nil
+	}
+	if !k8s_errors.IsNotFound(err) {
+		return "", fmt.Errorf("failed to get PullRequest %q: %w", name, err)
+	}
+
+	err = r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: legacyName}, existing)
+	if k8s_errors.IsNotFound(err) {
+		return name, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to get PullRequest %q: %w", legacyName, err)
+	}
+	// Another ChangeTransferPolicy's PullRequest can hold the legacy name, since legacy names could collide.
+	if !metav1.IsControlledBy(existing, ctp) {
+		return name, nil
+	}
+	return legacyName, nil
+}
+
 // ctpPullRequestListOptions returns list options for PullRequests owned by this ChangeTransferPolicy.
 func ctpPullRequestListOptions(ctp *promoterv1alpha1.ChangeTransferPolicy) *client.ListOptions {
 	return &client.ListOptions{
@@ -1484,29 +1544,10 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		return nil, fmt.Errorf("failed to get GitRepository %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
 
-	var prName string
-	switch {
-	case gitRepo.Spec.GitHub != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.GitLab != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.GitLab.Namespace, gitRepo.Spec.GitLab.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Forgejo != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Forgejo.Owner, gitRepo.Spec.Forgejo.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Gitea != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Gitea.Owner, gitRepo.Spec.Gitea.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Fake != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.BitbucketCloud != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.BitbucketCloud.Owner, gitRepo.Spec.BitbucketCloud.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.BitbucketDataCenter != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.BitbucketDataCenter.Project, gitRepo.Spec.BitbucketDataCenter.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.AzureDevOps != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.AzureDevOps.Project, gitRepo.Spec.AzureDevOps.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	default:
-		return nil, errors.New("unsupported git repository type")
+	prName, err := r.pullRequestName(ctx, ctp, gitRepo)
+	if err != nil {
+		return nil, err
 	}
-
-	prName = utils.KubeSafeUniqueName(prName)
 
 	ps, err := r.getPromotionStrategy(ctx, ctp)
 	if err != nil {
@@ -2036,6 +2077,19 @@ func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, 
 		return &pullRequest, nil
 	}
 
+	if pullRequest.Spec.MergeSha != ctp.Status.Proposed.Hydrated.Sha {
+		// The checks above passed for the current proposed commit, but this pull request still names another
+		// one: createOrUpdatePullRequest did not refresh it this reconcile (for example the proposed and active
+		// dry SHAs match after the DRY branch was rewound to the live version), or this copy predates the
+		// refresh. Marking it merged would ask the SCM for a merge it refuses, and spec.state stays merged
+		// when a later dry commit refreshes mergeSha, so that commit would merge without its own checks.
+		logger.Info("Pull request mergeSha is not the proposed commit; not marking it merged",
+			"pr", pullRequest.Name,
+			"mergeSha", pullRequest.Spec.MergeSha,
+			"proposed", ctp.Status.Proposed.Hydrated.Sha)
+		return &pullRequest, nil
+	}
+
 	if pullRequest.Status.ID == "" {
 		// We could rely on XValidation to catch the missing ID when setting the PR to merged, but this gives a
 		// better error message.
@@ -2331,6 +2385,10 @@ func changeTransferPolicyPredicate() predicate.Predicate {
 //   - Update when metadata.generation changes (spec was patched — title, commit.message, state, etc.)
 //   - Update when the CTP pull-request finalizer is added or removed
 //   - Update when status.state changes (open, merged, closed, or cleared on external close)
+//   - Update when status.mergedTargetSha changes. SCMs that do not return the merge commit SHA from a merge
+//     (Gitea, Forgejo) leave it empty when the PR is marked merged, and the PullRequest controller reads it
+//     from the SCM after deleting the PR. That update leaves status.state unchanged, but it is what makes the
+//     PR's deletion outcome final, which the CTP waits for before releasing its finalizer.
 //   - Update when status.id is first set ("" → non-empty; PR now exists on the SCM)
 //   - Update when the Ready condition's status changes (including appearing or disappearing). The CTP
 //     inherits a not-Ready PR's condition, so without this a CTP whose PR recovers from a transient
@@ -2370,6 +2428,9 @@ func pullRequestUpdateEnqueuesChangeTransferPolicyPredicate() predicate.Predicat
 				return true
 			}
 			if oldPR.Status.State != newPR.Status.State {
+				return true
+			}
+			if oldPR.Status.MergedTargetSha != newPR.Status.MergedTargetSha {
 				return true
 			}
 			if oldPR.Status.ID == "" && newPR.Status.ID != "" {

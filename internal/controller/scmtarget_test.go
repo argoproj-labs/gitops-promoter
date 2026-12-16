@@ -132,10 +132,11 @@ func (t *scmTestTarget) repoOwnerName(gitRepo *promoterv1alpha1.GitRepository) (
 	}
 }
 
-// prName returns the pull-request name the controller would assign for the given branches.
+// prName returns the PullRequest name the controller assigns for the given branches.
 func (t *scmTestTarget) prName(gitRepo *promoterv1alpha1.GitRepository, proposed, active string) string {
-	owner, name := t.repoOwnerName(gitRepo)
-	return utils.GetPullRequestName(owner, name, proposed, active)
+	name, err := utils.PullRequestName(gitRepo, proposed, active)
+	Expect(err).NotTo(HaveOccurred())
+	return name
 }
 
 // newRepo creates (or, in fake mode, synthesizes) a repository for the given stem.
