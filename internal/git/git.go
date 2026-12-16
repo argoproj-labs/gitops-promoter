@@ -1953,8 +1953,9 @@ type RestoreBlock struct {
 	// released, or when the trailer's value is not an RFC 3339 time (it still counts as released).
 	UnblockedAt time.Time
 	// BlockedDrySha is the newest dry SHA the rollback keeps off the branch: usually hydrator.metadata on
-	// the commit just before the rollback. Empty when sha is not a restore, has no parent, or that file
-	// is absent.
+	// the commit just before the rollback. Empty when sha is not a restore, has no parent, that file is
+	// absent, or the restore is not a rollback and left the content as its parent had it (nothing was
+	// moved off the branch).
 	BlockedDrySha string
 	// RestoredFrom is the commit whose content sha puts back: the first Promoter-restored-from value
 	// (note preferred, then commit trailers), or, for a rollback found by detectRollback, the newest
@@ -2067,6 +2068,16 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 			return RestoreBlock{}, err
 		}
 		if len(parents) == 0 {
+			return gate, nil
+		}
+		// A restore that left the content as it was (for example one written by hand as an empty
+		// commit) holds auto-merge but moved the branch off nothing: its parent is the version still
+		// running, and blocking that dry SHA would keep the running version from being proposed.
+		same, err := g.SameContent(ctx, restoreSha, parents[0], activePath)
+		if err != nil {
+			return RestoreBlock{}, err
+		}
+		if same {
 			return gate, nil
 		}
 		movedOff = parents[:1]

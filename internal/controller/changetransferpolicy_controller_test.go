@@ -5888,13 +5888,15 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 		It("blocks the blocked dry SHA on a restore tip that lacks Promoter-restore-unblocked-at", func() {
 			Expect(os.WriteFile(path.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+proposedDry+`"}`), 0o644)).To(Succeed())
 			mustRunGit(workDir, "add", "-A")
-			mustRunGit(workDir, "commit", "-m", "parent with dry")
-			parentWithDry := mustRunGit(workDir, "rev-parse", "HEAD")
-			mustRunGit(workDir, "commit", "--allow-empty", "-m", fmt.Sprintf("restore\n\n%s: %s\n", constants.TrailerRestoredFrom, parentWithDry))
+			mustRunGit(workDir, "commit", "-m", "active with dry")
+			// The restore changes content: an empty restore moves the branch off nothing and blocks no dry SHA.
+			Expect(os.WriteFile(path.Join(workDir, "file.txt"), []byte("parent"), 0o644)).To(Succeed())
+			mustRunGit(workDir, "add", "-A")
+			mustRunGit(workDir, "commit", "-m", fmt.Sprintf("restore\n\n%s: %s\n", constants.TrailerRestoredFrom, parentSha))
 			restoreSha := mustRunGit(workDir, "rev-parse", "HEAD")
 			mustRunGit(workDir, "push", "origin", "HEAD:"+branch)
 			Expect(gitOps.FetchBranch(ctx, branch)).To(Succeed())
-			pushNote(restoreSha, fmt.Sprintf(`{"%s":["%s"]}`, constants.TrailerRestoredFrom, parentWithDry))
+			pushNote(restoreSha, fmt.Sprintf(`{"%s":["%s"]}`, constants.TrailerRestoredFrom, parentSha))
 
 			ctp.Status.Active.Hydrated.Sha = restoreSha
 			ctp.Status.Proposed.Hydrated.Sha = sideSha
@@ -5916,14 +5918,16 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 		It("keeps blocking the blocked dry SHA after Promoter-restore-unblocked-at, even when proposed is not contained", func() {
 			Expect(os.WriteFile(path.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+proposedDry+`"}`), 0o644)).To(Succeed())
 			mustRunGit(workDir, "add", "-A")
-			mustRunGit(workDir, "commit", "-m", "parent with dry")
-			parentWithDry := mustRunGit(workDir, "rev-parse", "HEAD")
-			mustRunGit(workDir, "commit", "--allow-empty", "-m", fmt.Sprintf("restore\n\n%s: %s\n", constants.TrailerRestoredFrom, parentWithDry))
+			mustRunGit(workDir, "commit", "-m", "active with dry")
+			// The restore changes content: an empty restore moves the branch off nothing and blocks no dry SHA.
+			Expect(os.WriteFile(path.Join(workDir, "file.txt"), []byte("parent"), 0o644)).To(Succeed())
+			mustRunGit(workDir, "add", "-A")
+			mustRunGit(workDir, "commit", "-m", fmt.Sprintf("restore\n\n%s: %s\n", constants.TrailerRestoredFrom, parentSha))
 			restoreSha := mustRunGit(workDir, "rev-parse", "HEAD")
 			mustRunGit(workDir, "push", "origin", "HEAD:"+branch)
 			Expect(gitOps.FetchBranch(ctx, branch)).To(Succeed())
 			pushNote(restoreSha, fmt.Sprintf(`{"%s":["%s"],"%s":["2024-01-01T00:00:00Z"]}`,
-				constants.TrailerRestoredFrom, parentWithDry, constants.TrailerRestoreUnblockedAt))
+				constants.TrailerRestoredFrom, parentSha, constants.TrailerRestoreUnblockedAt))
 
 			ctp.Status.Active.Hydrated.Sha = restoreSha
 			ctp.Status.Proposed.Hydrated.Sha = sideSha

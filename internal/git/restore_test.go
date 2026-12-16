@@ -870,6 +870,32 @@ var _ = Describe("RestoreActiveBranch", func() {
 		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v1, RestoreSha: newer, BlockedDrySha: badDry, BlockedDryShas: []string{badDry}}))
 	})
 
+	// A restore written by hand as an empty commit on a version that is not a rollback holds auto-merge
+	// but moved the branch off nothing: the version under it is the one still running, so its dry SHA
+	// must not be blocked.
+	It("RestoreBlockState blocks no dry SHA for an empty restore of the running version", func() {
+		mustGit(workDir, "checkout", "-b", "environment/development")
+		Expect(os.MkdirAll(filepath.Join(workDir, "app"), 0o755)).To(Succeed())
+		commitFile("app/version.txt", "v1\n", "app v1")
+		runningDry := strings.Repeat("b", 40)
+		Expect(os.WriteFile(filepath.Join(workDir, "app", "hydrator.metadata"), []byte(`{"drySha":"`+runningDry+`"}`), 0o644)).To(Succeed())
+		mustGit(workDir, "add", "app/hydrator.metadata")
+		v2 := commitFile("app/version.txt", "v2\n", "app v2")
+		mustGit(workDir, "commit", "-q", "--allow-empty", "-m", "Hold by hand\n\n"+constants.TrailerRestoredFrom+": "+v2)
+		restore := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		tip := commitFile("other.txt", "unrelated\n", "another app changes")
+		mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+		g := newOps()
+		ctx := GinkgoT().Context()
+		Expect(g.FetchBranch(ctx, "environment/development")).To(Succeed())
+		Expect(g.FetchNotes(ctx)).To(Succeed())
+
+		gate, err := g.RestoreBlockState(ctx, tip, "environment/development", "app", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: v2, RestoreSha: restore}))
+	})
+
 	// A → B → R1(A) → C → R2(A): R2 is adopted as a restore of R1, the newest earlier commit with that
 	// content. R1 was released, but nobody released R2, so its note must not inherit R1's release.
 	It("WriteRestoreNote does not copy the restored version's release", func() {
