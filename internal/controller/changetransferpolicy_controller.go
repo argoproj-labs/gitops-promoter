@@ -288,38 +288,15 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		utils.InheritNotReadyConditionFromObjects(&ctp, promoterConditions.PullRequestNotReady, pr)
 	}
 
-	requeueDuration, err := r.requeueDuration(ctx, &ctp, holding, gitOperations)
+	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.ChangeTransferPolicyConfiguration](ctx, r.SettingsMgr)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("failed to get global promotion configuration: %w", err)
 	}
 
 	return ctrl.Result{
 		RequeueAfter: requeueDuration,
 	}, nil
 }
-
-// requeueDuration is how long until the next reconcile: the configured interval, or
-// restoreReleaseRequeue when the status this reconcile computed records a restore whose
-// RestoreActiveCommit is in holding. That RestoreActiveCommit is released by the next reconcile, and
-// nothing changes on it in between to trigger one.
-func (r *ChangeTransferPolicyReconciler) requeueDuration(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, holding []promoterv1alpha1.RestoreActiveCommit, gitOperations *git.EnvironmentOperations) (time.Duration, error) {
-	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.ChangeTransferPolicyConfiguration](ctx, r.SettingsMgr)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get global promotion configuration: %w", err)
-	}
-	releaseNext, err := anyRestoreActiveCommitRecorded(ctx, holding, &ctp.Status, gitOperations)
-	if err != nil {
-		return 0, fmt.Errorf("failed to check RestoreActiveCommits against the new status: %w", err)
-	}
-	if releaseNext {
-		return min(requeueDuration, restoreReleaseRequeue), nil
-	}
-	return requeueDuration, nil
-}
-
-// restoreReleaseRequeue is how soon a ChangeTransferPolicy reconciles again after recording a restore
-// whose RestoreActiveCommit is still waiting to be released.
-const restoreReleaseRequeue = 100 * time.Millisecond
 
 // getFirstTrailerValue returns the first value for a given trailer key, or an empty string if not found.
 func getFirstTrailerValue(trailers map[string][]string, key string) string {
@@ -1893,9 +1870,10 @@ func commitNotInClone(err error) bool {
 // persisted is the status read at the start of this reconcile, not the one being computed. Status.restore
 // is written in the same status update as active.hydrated.sha, so once that SHA has reached the
 // restore, the restore (or what replaced it) is already recorded. A RestoreActiveCommit recorded by this
-// reconcile is released on the next one, which Reconcile requeues for (see requeueDuration):
-// the RestoreActiveCommit's own events can all have arrived before the status write, for example when an
-// earlier write failed and was retried, and would then leave it waiting for the periodic requeue.
+// reconcile is released on the next one, which the status write itself starts (see
+// restoreRecordedWhileHeld): the RestoreActiveCommit's own events can all have arrived before the status
+// write, for example when an earlier write failed and was retried, and would then leave it waiting for
+// the periodic requeue.
 func (r *ChangeTransferPolicyReconciler) releaseRestoreActiveCommits(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, persisted *promoterv1alpha1.ChangeTransferPolicyStatus, gitOperations *git.EnvironmentOperations) ([]promoterv1alpha1.RestoreActiveCommit, error) {
 	logger := log.FromContext(ctx)
 	reverts, err := r.restoreActiveCommitsForPolicy(ctx, ctp)
@@ -1980,19 +1958,6 @@ func restoreActiveCommitRecorded(ctx context.Context, rc *promoterv1alpha1.Resto
 		return false, fmt.Errorf("failed to check whether RestoreActiveCommit %q restore %q is recorded at %q: %w", rc.Name, activeSha, recorded, err)
 	}
 	return isAncestor, nil
-}
-
-// anyRestoreActiveCommitRecorded reports whether status records the outcome of any of holding, the
-// RestoreActiveCommits releaseRestoreActiveCommits kept because the persisted status did not. Called
-// with the status this reconcile computed, it tells whether the next reconcile has one to release.
-func anyRestoreActiveCommitRecorded(ctx context.Context, holding []promoterv1alpha1.RestoreActiveCommit, status *promoterv1alpha1.ChangeTransferPolicyStatus, gitOperations *git.EnvironmentOperations) (bool, error) {
-	for i := range holding {
-		recorded, err := restoreActiveCommitRecorded(ctx, &holding[i], status, gitOperations)
-		if err != nil || recorded {
-			return recorded, err
-		}
-	}
-	return false, nil
 }
 
 // markRollbackInForce writes the restore note on a rollback in force that something other than
@@ -2377,7 +2342,31 @@ func changeTransferPolicyPredicate() predicate.Predicate {
 		// Webhooks trigger reconciliations by bumping an annotation.
 		// TODO: use a custom predicate to only trigger on the specific annotation change.
 		predicate.AnnotationChangedPredicate{},
+		predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			DeleteFunc:  func(event.DeleteEvent) bool { return false },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				oldCTP, okOld := e.ObjectOld.(*promoterv1alpha1.ChangeTransferPolicy)
+				newCTP, okNew := e.ObjectNew.(*promoterv1alpha1.ChangeTransferPolicy)
+				return okOld && okNew && restoreRecordedWhileHeld(oldCTP, newCTP)
+			},
+		},
 	)
+}
+
+// restoreRecordedWhileHeld reports whether a status write moved active.hydrated.sha while a
+// RestoreActiveCommit is held (status.restore.state is restoring). releaseRestoreActiveCommits releases
+// a RestoreActiveCommit only against the persisted status, so the reconcile that first records the
+// restore cannot release it, and the RestoreActiveCommit's own events can all have arrived before that
+// write. This status write is then the only thing left to start the reconcile that releases it. A
+// reconcile holds a RestoreActiveCommit whenever it has one that is not released, so the write that
+// records the restore always carries the restoring state. Promotions with no restore pending change the
+// SHA without that state and start nothing here.
+func restoreRecordedWhileHeld(oldCTP, newCTP *promoterv1alpha1.ChangeTransferPolicy) bool {
+	return newCTP.Status.Restore != nil &&
+		newCTP.Status.Restore.State == promoterv1alpha1.RestoreStateRestoring &&
+		oldCTP.Status.Active.Hydrated.Sha != newCTP.Status.Active.Hydrated.Sha
 }
 
 // pullRequestUpdateEnqueuesChangeTransferPolicyPredicate limits CTP reconciles triggered by owned
