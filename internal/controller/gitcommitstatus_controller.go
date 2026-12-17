@@ -71,6 +71,8 @@ type GitCommitStatusReconciler struct {
 // 2. Retrieves commit details (message, author, trailers) from the PromotionStrategy status
 // 3. Evaluates the configured expression against the commit data
 // 4. Creates/updates a CommitStatus resource with the validation result
+//
+//nolint:dupl // Gate controllers share the same reconciliation skeleton by design.
 func (r *GitCommitStatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling GitCommitStatus", "name", req.Name)
