@@ -3803,6 +3803,72 @@ var _ = Describe("pullRequestUpdateEnqueuesChangeTransferPolicyPredicate", func(
 	})
 })
 
+var _ = Describe("changeTransferPolicyPredicate", func() {
+	p := changeTransferPolicyPredicate()
+
+	policy := func(activeSha string, state promoterv1alpha1.RestoreState) *promoterv1alpha1.ChangeTransferPolicy {
+		ctp := &promoterv1alpha1.ChangeTransferPolicy{Generation: 1}
+		ctp.Status.Active.Hydrated.Sha = activeSha
+		if state != "" {
+			ctp.Status.Restore = &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{State: state}
+		}
+		return ctp
+	}
+
+	// The reconcile that first records a restore cannot release its RestoreActiveCommit, and the
+	// RestoreActiveCommit's own events can all have arrived before that status write. The write is then
+	// the only thing left to start the reconcile that releases it.
+	DescribeTable("filters status-only updates to the write that records a restore being held",
+		func(oldCTP, newCTP *promoterv1alpha1.ChangeTransferPolicy, want bool) {
+			Expect(p.Update(event.UpdateEvent{ObjectOld: oldCTP, ObjectNew: newCTP})).To(Equal(want))
+		},
+		Entry("active SHA moves while a RestoreActiveCommit is held",
+			policy("abc", promoterv1alpha1.RestoreStateRestoring),
+			policy("def", promoterv1alpha1.RestoreStateRestoring), true),
+		Entry("active SHA moves in the write that starts holding",
+			policy("abc", ""),
+			policy("def", promoterv1alpha1.RestoreStateRestoring), true),
+		Entry("first active SHA while a RestoreActiveCommit is held",
+			policy("", promoterv1alpha1.RestoreStateRestoring),
+			policy("def", promoterv1alpha1.RestoreStateRestoring), true),
+		Entry("active SHA moves with no restore, an ordinary promotion",
+			policy("abc", ""),
+			policy("def", ""), false),
+		Entry("active SHA moves under a rollback that is in force",
+			policy("abc", promoterv1alpha1.RestoreStateRestored),
+			policy("def", promoterv1alpha1.RestoreStateRestored), false),
+		Entry("active SHA moves under a released rollback",
+			policy("abc", promoterv1alpha1.RestoreStateReleased),
+			policy("def", promoterv1alpha1.RestoreStateReleased), false),
+		Entry("holding starts with the active SHA unchanged",
+			policy("abc", ""),
+			policy("abc", promoterv1alpha1.RestoreStateRestoring), false),
+		Entry("the RestoreActiveCommit is released with the active SHA unchanged",
+			policy("abc", promoterv1alpha1.RestoreStateRestoring),
+			policy("abc", promoterv1alpha1.RestoreStateRestored), false),
+		Entry("nothing changes",
+			policy("abc", promoterv1alpha1.RestoreStateRestoring),
+			policy("abc", promoterv1alpha1.RestoreStateRestoring), false),
+	)
+
+	It("still passes spec and annotation changes", func() {
+		oldCTP := policy("abc", "")
+		specChanged := oldCTP.DeepCopy()
+		specChanged.Generation = 2
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldCTP, ObjectNew: specChanged})).To(BeTrue())
+
+		annotated := oldCTP.DeepCopy()
+		annotated.Annotations = map[string]string{"example": "1"}
+		Expect(p.Update(event.UpdateEvent{ObjectOld: oldCTP, ObjectNew: annotated})).To(BeTrue())
+	})
+
+	It("still passes creates and deletes", func() {
+		ctp := policy("abc", "")
+		Expect(p.Create(event.CreateEvent{Object: ctp})).To(BeTrue())
+		Expect(p.Delete(event.DeleteEvent{Object: ctp})).To(BeTrue())
+	})
+})
+
 var _ = Describe("commitStatusPhaseChangedPredicate", func() {
 	p := commitStatusPhaseChangedPredicate()
 
