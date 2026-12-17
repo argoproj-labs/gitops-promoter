@@ -271,7 +271,11 @@ func (wr *WebhookReceiver) retryFindAndEnqueue(ctx context.Context, provider, sh
 		Steps:    math.MaxInt32,
 	}
 
-	err := wait.ExponentialBackoffWithContext(ctx, backoff, func(ctx context.Context) (bool, error) {
+	// Not wait.ExponentialBackoffWithContext: wait.Backoff sets Steps to zero once a delay reaches
+	// Cap, which ends that loop after about 3s with the default delays, long before the retry
+	// timeout. DelayFunc keeps returning Cap after that point, so Until retries every Cap until ctx
+	// (bounded by the retry timeout) is done.
+	err := backoff.DelayFunc().Until(ctx, true, true, func(ctx context.Context) (bool, error) {
 		// Retryable misses (no match yet, transient list failure) return (false, nil) to keep
 		// backing off until the outer timeout; terminal outcomes return an error to stop.
 		found, _, err := wr.tryLookupAndEnqueue(ctx, sha, ref, "deferred webhook retry")

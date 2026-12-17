@@ -317,6 +317,38 @@ var _ = Describe("WebhookReceiver miss retry", func() {
 		}, time.Second, 10*time.Millisecond).Should(Equal(0.0))
 	})
 
+	It("keeps retrying at the max delay until the retry timeout", func() {
+		enqueues := &enqueueRecorder{}
+		cl := newFakeClient()
+		// Delays grow 10ms, 20ms, then hit the 20ms cap after about 30ms. wait.Backoff zeroes Steps
+		// at the cap, so a retry loop that honours Steps gives up there instead of at retryTimeout.
+		wr := &WebhookReceiver{
+			baseCtx:        lc.ctx,
+			k8sClient:      cl,
+			enqueueCTP:     enqueues.enqueue,
+			retryTimeout:   2 * time.Second,
+			retryBaseDelay: 10 * time.Millisecond,
+			retryMaxDelay:  20 * time.Millisecond,
+			retryFactor:    2.0,
+		}
+
+		rec := postGitHubPush(wr, testShaA)
+		Expect(rec.Code).To(Equal(http.StatusNoContent))
+		Expect(enqueues.count()).To(Equal(0))
+
+		By("Creating the CTP well after the backoff reached its cap, but before the retry timeout")
+		time.Sleep(300 * time.Millisecond)
+		Expect(testutil.ToFloat64(metrics.WebhookMissRetryPending)).To(Equal(1.0),
+			"the miss retry must still be pending until retryTimeout")
+		Expect(cl.Create(context.Background(), newCTP("ctp-after-cap"))).To(Succeed())
+
+		Eventually(func() int {
+			return enqueues.count()
+		}, time.Second, 10*time.Millisecond).Should(Equal(1))
+		_, name := enqueues.last()
+		Expect(name).To(Equal("ctp-after-cap"))
+	})
+
 	It("does not enqueue when no CTP appears before the retry timeout", func() {
 		enqueues := &enqueueRecorder{}
 		wr := &WebhookReceiver{
