@@ -1341,6 +1341,26 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		})
 	})
 
+	It("recognizes a rollback at a path whose name reads as pathspec magic", func() {
+		const (
+			magicPath = ":(glob)app"
+			dryV1     = "7777777777777777777777777777777777777777"
+			dryV2     = "8888888888888888888888888888888888888888"
+		)
+		target := commitApp(magicPath, dryV1)
+		commitApp(magicPath, dryV2)
+		writeApp(magicPath, dryV1)
+		mustGit(workDir, "commit", "-q", "-m", "Revert by hand")
+		revert := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		pushTip(revert)
+
+		block := state(revert, magicPath)
+		Expect(block.IsRestore).To(BeTrue())
+		Expect(block.RestoreSha).To(Equal(revert))
+		Expect(block.RestoredFrom).To(Equal(target))
+		Expect(block.BlockedDryShas).To(Equal([]string{dryV2}))
+	})
+
 	It("keeps the restore in force under a commit that changes another path", func() {
 		later := commitApp(appTwo, dryTwoV3)
 		pushTip(later)
