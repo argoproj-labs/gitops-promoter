@@ -1768,7 +1768,7 @@ type RestoreResult struct {
 //
 //	# dry SHA the restore keeps off active: RestoreBlockState on the restore commit (R).
 //	# The blob is hydrator.metadata, or <activePath>/hydrator.metadata when activePath is set.
-//	git rev-list --first-parent --max-count=100 R                              # rollback detection walk
+//	git rev-list --first-parent --max-count=100 R [-- <activePath>]            # rollback detection walk
 //	git cat-file --batch-check <<< '<each>:<activePath>'                       # content IDs (or <each>^{tree})
 //	git log -1 --format=%P R                                                   # only when the walk does not recognize R
 //	git cat-file --batch <<< '<rolledBack>:<path>/hydrator.metadata'           # .drySha -> BlockedDrySha
@@ -2294,9 +2294,10 @@ func (c *pathCommitCache) put(key pathCommitKey, commit string) {
 	c.results[key] = commit
 }
 
-// maxRollbackDetectionWalk bounds the first-parent walk detectRollback makes from the active tip. A
-// rollback to content that was last on the branch further back than this is not detected; a restore
-// written by Promoter is still recognized by its Promoter-restored-from marker.
+// maxRollbackDetectionWalk bounds the first-parent walk detectRollback makes from the active tip:
+// this many commits, or with an activePath this many commits that changed it. A rollback to content
+// that was last on the branch further back than this is not detected; a restore written by Promoter
+// is still recognized by its Promoter-restored-from marker.
 const maxRollbackDetectionWalk = 100
 
 // rollback is what detectRollback found about the active tip.
@@ -2334,7 +2335,8 @@ var (
 const rollbackCacheMaxEntries = 10000
 
 // detectRollback reports whether tip moves the active branch back to content it had before. It walks
-// up to maxRollbackDetectionWalk first-parent commits from tip and compares the object ID of each
+// up to maxRollbackDetectionWalk first-parent commits from tip (with an activePath, the ones that
+// changed it) and compares the object ID of each
 // commit's activePath subtree (the whole tree when activePath is empty). That subtree holds
 // hydrator.metadata, so equal IDs mean the same rendered manifests from the same dry SHA. Only commit
 // and tree objects are read, which a blob-less partial clone already has, so no blobs are fetched.
@@ -2383,14 +2385,16 @@ func (g *EnvironmentOperations) walkRollback(ctx context.Context, tip, activePat
 }
 
 // rollbackWalk returns up to maxRollbackDetectionWalk first-parent commits from tip, newest first, and
-// the content ID of each (see contentIDs). The result is kept on this instance (rollbackWalks), so a
-// second call for the same tip in the same reconcile runs no git commands.
+// the content ID of each (see contentIDs). With an activePath only the commits that changed it are
+// returned, so commits for other paths on a shared branch do not use up the window. The result is
+// kept on this instance (rollbackWalks), so a second call for the same tip in the same reconcile runs
+// no git commands.
 func (g *EnvironmentOperations) rollbackWalk(ctx context.Context, tip, activePath string) ([]string, []string, error) {
 	key := rollbackCacheKey{tip: strings.ToLower(tip), activePath: activePath}
 	if cached, ok := g.rollbackWalks[key]; ok {
 		return cached.commits, cached.contents, nil
 	}
-	commits, err := g.GetRevListFirstParent(ctx, tip, maxRollbackDetectionWalk)
+	commits, err := g.rollbackWalkCommits(ctx, tip, activePath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2403,6 +2407,24 @@ func (g *EnvironmentOperations) rollbackWalk(ctx context.Context, tip, activePat
 	}
 	g.rollbackWalks[key] = rollbackWalkResult{commits: commits, contents: contents}
 	return commits, contents, nil
+}
+
+// rollbackWalkCommits lists the commits rollbackWalk compares. Limiting rev-list to a path compares
+// trees only, which a blob-less partial clone already has.
+func (g *EnvironmentOperations) rollbackWalkCommits(ctx context.Context, tip, activePath string) ([]string, error) {
+	cleaned := treePath(activePath)
+	if cleaned == "" {
+		return g.GetRevListFirstParent(ctx, tip, maxRollbackDetectionWalk)
+	}
+	gitPath := g.ClonePath()
+	if gitPath == "" {
+		return nil, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
+	}
+	stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-list", "--first-parent", "--max-count="+strconv.Itoa(maxRollbackDetectionWalk), tip, "--", cleaned)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the commits that changed %q from %q: %w (stderr: %s)", cleaned, tip, err, stderr)
+	}
+	return strings.Fields(stdout), nil
 }
 
 // rollbackFromHistory is detectRollback's decision over a first-parent walk, newest first. contents[i]

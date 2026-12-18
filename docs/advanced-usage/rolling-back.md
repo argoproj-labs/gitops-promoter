@@ -191,8 +191,9 @@ other restore, including on a newer version that was put back, and is released t
 
 Limitations:
 
-- Only the last 100 commits of the active branch are compared. A rollback to a version older than that is not
-  recognized unless it was written with a RestoreActiveCommit or the script below.
+- Only the last 100 commits of the active branch are compared; with an `activePath`, the last 100 commits that
+  changed that path. A rollback to a version older than that is not recognized unless it was written with a
+  RestoreActiveCommit or the script below.
 - The content has to match exactly. A rollback that only partly undoes a change, or that edits other files in
   `activePath` at the same time, is an ordinary change.
 - A pull request that Promoter merged is never treated as a rollback, even when it moves the environment to older
