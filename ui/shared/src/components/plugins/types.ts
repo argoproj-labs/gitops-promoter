@@ -15,3 +15,20 @@ export interface CommitStatusPlugin {
   cell?: PluginSurface;
   drawer?: PluginSurface;
 }
+
+export interface PluginTarget {
+  group: string;
+  version: string;
+  kind: string;
+  annotation?: string;
+}
+
+export interface PromoterPluginsAPI {
+  registerCommitStatusPlugin: (plugin: CommitStatusPlugin, target: PluginTarget) => () => void;
+}
+
+declare global {
+  interface Window {
+    promoterPluginsAPI?: PromoterPluginsAPI;
+  }
+}

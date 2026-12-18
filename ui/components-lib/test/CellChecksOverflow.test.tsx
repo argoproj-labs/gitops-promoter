@@ -45,24 +45,25 @@ function mockLayout() {
   });
 }
 
-function cellWith(count: number) {
+function cellWith(count: number, url?: string) {
   return {
     kind: 'live',
     commit: { sha: 'abcdef1234567', subject: 's' },
     commitStatuses: Array.from({ length: count }, (_, i) => ({
       key: `check-${i}`,
       phase: 'success',
+      url,
     })),
     health: 'unknown',
     at: '2026-09-22T14:22:40Z',
   } as CellState;
 }
 
-function renderCell(count: number, onSelect = vi.fn()) {
+function renderCell(count: number, onSelect = vi.fn(), url?: string) {
   rows = count;
   render(
     <FlowCell
-      cell={cellWith(count)}
+      cell={cellWith(count, url)}
       branch={BRANCH}
       isSelected={false}
       rowsById={new Map()}
@@ -192,6 +193,39 @@ describe('CellChecks overflow indicator', () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: VIEWPORT - ROW });
     expect(list).toBeInTheDocument();
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('contains overscroll once the user scrolls the list under the pointer', () => {
+    const { list } = renderCell(10);
+    expect(list).not.toHaveClass('cell__checks--engaged');
+    fireEvent.pointerEnter(list);
+    scrollList(list, 56);
+    expect(list).toHaveClass('cell__checks--engaged');
+    fireEvent.pointerLeave(list);
+    expect(list).not.toHaveClass('cell__checks--engaged');
+  });
+
+  it('does not contain overscroll for a scroll without the pointer over the list', () => {
+    const { list } = renderCell(10);
+    fireEvent.click(hint()!);
+    scrollList(list, 84);
+    expect(list).not.toHaveClass('cell__checks--engaged');
+  });
+
+  it('contains overscroll while the list has keyboard focus', () => {
+    const { list } = renderCell(10);
+    act(() => list.focus());
+    expect(list).toHaveClass('cell__checks--engaged');
+    act(() => list.blur());
+    expect(list).not.toHaveClass('cell__checks--engaged');
+  });
+
+  it('does not contain overscroll when the checks fit', () => {
+    const { list } = renderCell(3, undefined, 'https://ci.example.com/run/1');
+    const link = list.querySelector('a') as HTMLElement;
+    act(() => link.focus());
+    expect(link).toHaveFocus();
+    expect(list).not.toHaveClass('cell__checks--engaged');
   });
 
   it('does not let keyboard scrolling on the list select the cell', () => {
