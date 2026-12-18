@@ -85,7 +85,7 @@ interface CommitStatusPlugin {
 }
 ```
 
-- `cell` renders in the history view cells. `header` replaces the check name inside the host's row, which keeps the status icon, tooltip and link. `content` is shown behind an expand toggle.
+- `cell` renders in the Promotion Explorer grid cells that list checks (live, in-flight and failed cells). `header` replaces the check name inside the host's row, which keeps the status icon, tooltip and link. `content` is shown behind an expand toggle.
 - `drawer` renders in the details drawer. `header` replaces the whole check row and `content` is shown behind an expand toggle.
 
 If the selected plugin lacks a surface, that surface uses the generic rendering. If a plugin's `header` throws, the host renders the generic header in its place; if its `content` throws, the host renders nothing in the expanded panel. The host retries the component when the plugin is re-registered or the check's data changes.
