@@ -1287,6 +1287,60 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		}
 	})
 
+	Describe("with more commits for another path than the detection walk compares", func() {
+		const (
+			dryOneV4 = "4444444444444444444444444444444444444444"
+			dryOneV5 = "5555555555555555555555555555555555555555"
+			dryOneV6 = "6666666666666666666666666666666666666666"
+		)
+
+		// otherAppCommits lands more commits for application two than detectRollback walks.
+		otherAppCommits := func() {
+			GinkgoHelper()
+			for i := range 101 {
+				commitApp(appTwo, fmt.Sprintf("%040x", 0xd00000+i))
+			}
+		}
+
+		It("keeps the version an earlier restore moved off of blocked", func() {
+			a := commitApp(appOne, dryOneV4)
+			b := commitApp(appOne, dryOneV5)
+			pushTip(commitApp(appOne, dryOneV6))
+
+			_, err := g.RestoreActiveBranch(GinkgoT().Context(), branch, appOne, b)
+			Expect(err).NotTo(HaveOccurred())
+			checkoutTip()
+			otherAppCommits()
+			pushTip(strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD")))
+
+			again, err := g.RestoreActiveBranch(GinkgoT().Context(), branch, appOne, a)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+
+			block := state(again.ActiveSha, appOne)
+			Expect(block.IsRestore).To(BeTrue())
+			Expect(block.RestoreSha).To(Equal(again.ActiveSha))
+			Expect(block.BlockedDryShas).To(Equal([]string{dryOneV5, dryOneV6}))
+		})
+
+		It("recognizes a rollback that does not carry the marker", func() {
+			a := commitApp(appOne, dryOneV4)
+			commitApp(appOne, dryOneV5)
+			otherAppCommits()
+			writeApp(appOne, dryOneV4)
+			mustGit(workDir, "commit", "-q", "-m", "Revert app-one by hand")
+			revert := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+			pushTip(revert)
+
+			block := state(revert, appOne)
+			Expect(block.IsRestore).To(BeTrue())
+			Expect(block.Marked).To(BeFalse())
+			Expect(block.RestoreSha).To(Equal(revert))
+			Expect(block.RestoredFrom).To(Equal(a))
+			Expect(block.BlockedDryShas).To(Equal([]string{dryOneV5}))
+		})
+	})
+
 	It("keeps the restore in force under a commit that changes another path", func() {
 		later := commitApp(appTwo, dryTwoV3)
 		pushTip(later)
