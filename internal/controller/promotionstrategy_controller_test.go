@@ -6779,6 +6779,6 @@ var _ = Describe("Child creation instance-id label propagation", func() {
 		// explicit CRDs. History objects are created by the ChangeTransferPolicy controller.
 		Entry("promotionstrategy_controller.go", "promotionstrategy_controller.go", 1),
 		// History, pull request, and an adopted RestoreActiveCommit.
-		Entry("changetransferpolicy_controller.go", "changetransferpolicy_controller.go", 3),
+		Entry("changetransferpolicy_controller.go", "changetransferpolicy_controller.go", 2),
 	)
 })

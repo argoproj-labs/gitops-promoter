@@ -85,6 +85,13 @@ status:
       state: open # open, closed, merged, merged-or-closed, or unknown
       url: https://github.com/org/repo/pull/848
       prCreationTime: 2023-10-01T00:00:00Z
+    restore: # copied from the environment's ChangeTransferPolicy status.restore
+      restoreSha: 3f1c2b4a5d6e7f8091a2b3c4d5e6f708192a3b4c
+      restoredFrom: 9ab2c3d4e5f60718293a4b5c6d7e8f9012345678
+      blockedDryShas:
+        - 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432
+      state: released
+      releasedAt: "2026-12-14T18:03:00Z"
     lastHealthyDryShas:
     - sha: "abcdef1234567890abcdef1234567890abcdef12"
       time: 2023-10-01T00:00:00Z
