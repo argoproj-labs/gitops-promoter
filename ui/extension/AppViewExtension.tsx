@@ -151,23 +151,31 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const appName = application.metadata.name;
     const appNamespace = application.metadata.namespace;
 
-    const strategyNodes = (tree.nodes ?? []).filter(
-      (node) => node.group === GROUP && node.kind === KIND,
-    );
+    const nodes = tree.nodes ?? [];
+    const strategyNodes = nodes.filter((node) => node.group === GROUP && node.kind === KIND);
 
     if (strategyNodes.length === 0) {
-      setFetchError(
-        `No ${KIND} resources found. Make sure this Application manages a PromotionStrategy ` +
-          `and the GitOps Promoter apiserver (${GROUP}) is installed.`,
-      );
-      setStrategies([]);
-      setSelectedKey('');
-      setParam('');
-      setStored(appNamespace, appName, '');
-      return;
+      // Argo CD's ApplicationDetails emits a fallback tree built from
+      // application.status.resources (with uid: '' on every node) before the
+      // async /resource-tree request resolves. PromotionStrategyDetails is a
+      // virtual child resource and never appears in that fallback tree, so stay
+      // in the loading state until the real resource tree arrives.
+      const isFallbackTree = nodes.length > 0 && nodes.every((node) => node.uid === '');
+      if (!isFallbackTree) {
+        setFetchError(
+          `No ${KIND} resources found. Make sure this Application manages a PromotionStrategy ` +
+            `and the GitOps Promoter apiserver (${GROUP}) is installed.`,
+        );
+        setStrategies([]);
+        setSelectedKey('');
+      }
+      return () => {
+        cancelled = true;
+      };
     }
 
     setFetchError(null);
@@ -200,6 +208,7 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
       }),
     )
       .then((parsed) => {
+        if (cancelled) return;
         setStrategies(parsed);
         const keys = parsed.map((item) => strategyKey(item.promotionStrategy));
         const fromUrl = getParam();
@@ -213,13 +222,16 @@ const AppViewExtension = ({ application, tree }: AppViewComponentProps) => {
         setStored(appNamespace, appName, initial);
       })
       .catch((err) => {
+        if (cancelled) return;
         const errorMessage = err instanceof Error ? err.message : String(err);
         setFetchError('Failed to load PromotionStrategy: ' + errorMessage);
         setStrategies([]);
         setSelectedKey('');
-        setParam('');
-        setStored(appNamespace, appName, '');
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [application.metadata.name, application.metadata.namespace, tree]);
 
   if (strategies.length === 0) {
