@@ -37,7 +37,7 @@ status:
   restore:
     restoreSha: 3f1c...       # the rollback commit on the active branch
     restoredFrom: 9ab2...     # the earlier version it put back
-    blockedDryShas:           # dry SHAs that stay blocked while the rollback is in force, newest first
+    blockedDryShas:           # dry SHAs that stay blocked while the rollback is in force, most recently active first
       - c0ffee...
     state: released           # restoring, restored, or released; nothing auto-merges until released
     releasedAt: "2026-12-14T18:03:00Z"

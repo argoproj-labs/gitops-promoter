@@ -492,6 +492,29 @@ var _ = Describe("RestoreActiveBranch", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gate).To(Equal(git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: b, RestoreSha: partial.ActiveSha, BlockedDrySha: dryC, BlockedDryShas: []string{dryC}}))
 		})
+
+		It("keeps the newest version blocked when an in-between version is put back and rolled back again (A, B, C, A, B, A)", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			a := commitDry(dryA)
+			b := commitDry(dryB)
+			commitDry(dryC)
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+			g := newOps()
+			_, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", a)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", b)
+			Expect(err).NotTo(HaveOccurred())
+			again, err := g.RestoreActiveBranch(GinkgoT().Context(), "environment/development", "", a)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again.BlockedDrySha).To(Equal(dryB))
+
+			gate, err := g.RestoreBlockState(GinkgoT().Context(), again.ActiveSha, "environment/development", "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gate.IsRestore).To(BeTrue())
+			Expect(gate.BlockedDrySha).To(Equal(dryB))
+			Expect(gate.BlockedDryShas).To(Equal([]string{dryB, dryC}))
+		})
 	})
 
 	Describe("BackfillRestoreNotes", func() {
@@ -1414,6 +1437,9 @@ var _ = Describe("rollbackFromHistory", func() {
 		Entry("A>B>C>A>B puts B back but keeps C rolled back", []string{"B", "A", "C", "B", "A"}, true, "B@3", []string{"C@2"}),
 		Entry("A>B>C>B>A>C puts C back, which is not a rollback", []string{"C", "A", "B", "C", "B", "A"}, false, "C@3", nil),
 		Entry("rolling back twice keeps both versions moved off", []string{"A", "B", "C", "B", "A"}, true, "A@4", []string{"B@1", "C@2"}),
+		Entry("A>B>C>A>B>A keeps C rolled back after B is put back and rolled back again", []string{"A", "B", "A", "C", "B", "A"}, true, "A@2", []string{"B@1", "C@3"}),
+		Entry("A>B>C>D>B>C>A keeps every newer version rolled back", []string{"A", "C", "B", "D", "C", "B", "A"}, true, "A@6", []string{"C@1", "B@2", "D@3"}),
+		Entry("A>B>A>C>A drops B once the promotion of C followed its rollback", []string{"A", "C", "A", "B", "A"}, true, "A@2", []string{"C@1"}),
 		Entry("a commit that does not change content stays part of the rollback", []string{"A", "A", "B", "A"}, true, "A@3", []string{"B@2"}),
 		Entry("only one state", []string{"A", "A"}, false, "", nil),
 		Entry("missing subtree ends the walk", []string{"A", "B", "", "A"}, false, "", nil),
