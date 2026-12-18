@@ -1768,7 +1768,7 @@ type RestoreResult struct {
 //
 //	# dry SHA the restore keeps off active: RestoreBlockState on the restore commit (R).
 //	# The blob is hydrator.metadata, or <activePath>/hydrator.metadata when activePath is set.
-//	git rev-list --first-parent --max-count=100 R [-- <activePath>]            # rollback detection walk
+//	git rev-list --first-parent --max-count=100 R [-- ':(literal)<activePath>'] # rollback detection walk
 //	git cat-file --batch-check <<< '<each>:<activePath>'                       # content IDs (or <each>^{tree})
 //	git log -1 --format=%P R                                                   # only when the walk does not recognize R
 //	git cat-file --batch <<< '<rolledBack>:<path>/hydrator.metadata'           # .drySha -> BlockedDrySha
@@ -2410,7 +2410,8 @@ func (g *EnvironmentOperations) rollbackWalk(ctx context.Context, tip, activePat
 }
 
 // rollbackWalkCommits lists the commits rollbackWalk compares. Limiting rev-list to a path compares
-// trees only, which a blob-less partial clone already has.
+// trees only, which a blob-less partial clone already has. The path is passed as a literal pathspec,
+// so a directory whose name reads as pathspec magic is still matched by name.
 func (g *EnvironmentOperations) rollbackWalkCommits(ctx context.Context, tip, activePath string) ([]string, error) {
 	cleaned := treePath(activePath)
 	if cleaned == "" {
@@ -2420,7 +2421,7 @@ func (g *EnvironmentOperations) rollbackWalkCommits(ctx context.Context, tip, ac
 	if gitPath == "" {
 		return nil, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
 	}
-	stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-list", "--first-parent", "--max-count="+strconv.Itoa(maxRollbackDetectionWalk), tip, "--", cleaned)
+	stdout, stderr, err := g.runCmd(ctx, gitPath, "rev-list", "--first-parent", "--max-count="+strconv.Itoa(maxRollbackDetectionWalk), tip, "--", ":(literal)"+cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the commits that changed %q from %q: %w (stderr: %s)", cleaned, tip, err, stderr)
 	}
