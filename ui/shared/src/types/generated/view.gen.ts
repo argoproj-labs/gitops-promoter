@@ -274,7 +274,7 @@ export type components = {
         };
         /** @description ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git (promotion-history notes and hydrator.metadata), never this struct, so it can be stale after a failed reconcile and is rebuilt on the next one. */
         ChangeTransferPolicyRestoreStatus: {
-            /** @description BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was rolled back more than once in a row, every version rolled back over is listed. While the rollback is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has been released. Dry SHAs whose hydrator.metadata could not be read are left out. */
+            /** @description BlockedDryShas are the dry SHAs the rollback moved off of, most recently active first. When the environment was restored more than once in a row, every version rolled back over is listed. While the rollback is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has been released. Dry SHAs whose hydrator.metadata could not be read are left out. */
             blockedDryShas?: string[];
             /** @description ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by hand. Nil while the rollback is not released. */
             releasedAt?: components["schemas"]["Time"];

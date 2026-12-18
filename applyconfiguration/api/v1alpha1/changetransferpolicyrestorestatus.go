@@ -39,10 +39,11 @@ type ChangeTransferPolicyRestoreStatusApplyConfiguration struct {
 	// RestoredFrom is the earlier hydrated commit whose activePath content RestoreSha put back. It is
 	// read from Promoter-restored-from when the commit is marked, otherwise from content detection.
 	RestoredFrom *string `json:"restoredFrom,omitempty"`
-	// BlockedDryShas are the dry SHAs the rollback moved off of, newest first. When the environment was
-	// rolled back more than once in a row, every version rolled back over is listed. While the rollback
-	// is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has
-	// been released. Dry SHAs whose hydrator.metadata could not be read are left out.
+	// BlockedDryShas are the dry SHAs the rollback moved off of, most recently active first. When the
+	// environment was restored more than once in a row, every version rolled back over is listed.
+	// While the rollback is in force, no pull request opens and nothing auto-merges for any of them,
+	// whether or not it has been released. Dry SHAs whose hydrator.metadata could not be read are left
+	// out.
 	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
 	// State is where the rollback is: restoring while a RestoreActiveCommit is pending, restored while
 	// the rollback is in force and not released, released once it is. Nothing auto-merges in this
