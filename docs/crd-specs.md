@@ -63,13 +63,30 @@ creating a new RestoreActiveCommit.
 
 The restore is a new commit on top of the active branch, not a force-push. `status.activeSha` records the active
 commit after the restore and `status.blockedDrySha` the dry SHA that was live before it. The environment is held from
-the moment the object is created; once the restore is recorded, the rollback commit holds it until it is released by
-stamping `Promoter-restore-unblocked-at` on its promotion-history note (see [Lift the block](advanced-usage/rolling-back.md#lift-the-block)). Deleting a RestoreActiveCommit cancels the restore only when the controller sees the deletion before it starts a pass over it; a pass that is already running is not stopped and can still push the restore.
+the moment the object is created; once the restore is recorded, the rollback commit holds it until it is released with
+a [ReleaseRestoredCommit](#releaserestoredcommit). Deleting a RestoreActiveCommit cancels the restore only when the
+controller sees the deletion before it starts a pass over it; a pass that is already running is not stopped and can
+still push the restore.
 A commit that carries `Promoter-restored-from` cannot be restored to. That trailer is on the restore commit only. See
 [Rolling Back an Environment](advanced-usage/rolling-back.md) for the full workflow.
 
 ```yaml
 {!internal/controller/testdata/RestoreActiveCommit.yaml!}
+```
+
+### ReleaseRestoredCommit
+
+A ReleaseRestoredCommit releases the rollback in force on one environment, then deletes itself. It stamps
+`Promoter-restore-unblocked-at` on the rollback commit's promotion-history note, which lets auto-merge resume. The dry
+SHAs the rollback moved off of stay blocked while it is in force. `spec.promotionStrategyRef` and `spec.branch` select
+the environment the same way as on a RestoreActiveCommit. With an `activePath`, the rollback released is the one in
+force for that path, not commits other applications pushed on top. That is usually the latest commit that changed the
+path, but not always: it can be the second parent of a merge, or a restore that changed nothing. The
+ChangeTransferPolicy reports it as `status.restore.restoreSha`. The spec is immutable. See
+[Resuming promotion](advanced-usage/rolling-back.md#resuming-promotion).
+
+```yaml
+{!internal/controller/testdata/ReleaseRestoredCommit.yaml!}
 ```
 
 ### CommitStatus

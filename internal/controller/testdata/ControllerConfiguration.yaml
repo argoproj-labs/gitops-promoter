@@ -231,6 +231,15 @@ spec:
           baseDelay: "500ms"
           maxDelay: "1m"
 
+  releaseRestoredCommit:
+    workQueue:
+      requeueDuration: "5m"
+      maxConcurrentReconciles: 5
+      rateLimiter:
+        exponentialFailure:
+          baseDelay: "500ms"
+          maxDelay: "1m"
+
   # ClusterScmProvider support can be disabled to avoid cluster-scoped access
   clusterScmProvider:
     mode: Enabled

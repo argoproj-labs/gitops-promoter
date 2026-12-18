@@ -38,7 +38,7 @@ spec:
         description: |-
           RestoreActiveCommit restores one environment's active branch to a previously hydrated commit, then
           deletes itself. It is a one-shot git operation: the hold it puts on the environment lives in git (the
-          restore commit's promotion-history note) and is lifted by pushing Promoter-restore-unblocked-at onto that note.
+          restore commit's promotion-history note) and is lifted with a ReleaseRestoredCommit.
           Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the
           strategy's namespace can restore that environment, and the controller's git credentials perform the push.
         properties:
@@ -103,7 +103,7 @@ spec:
                   branch already has that content, nothing is written. The proposed branch is left as the hydrator
                   wrote it.
 
-                  The restore holds the environment until it is released by pushing Promoter-restore-unblocked-at onto its note: nothing is
+                  The restore holds the environment until it is released with a ReleaseRestoredCommit: nothing is
                   auto-merged, and the dry SHAs the restore moved off of get no pull request. The hold is read from
                   git, not from this object, which deletes itself once the restore is written.
                 maxLength: 64

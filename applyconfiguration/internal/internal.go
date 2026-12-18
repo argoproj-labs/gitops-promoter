@@ -703,6 +703,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: pullRequest
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestConfiguration
+    - name: releaseRestoredCommit
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseRestoredCommitConfiguration
     - name: restoreActiveCommit
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RestoreActiveCommitConfiguration
@@ -1649,6 +1652,56 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: fastSlow
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.FastSlow
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseRestoredCommit
+  map:
+    fields:
+    - name: apiVersion
+      type:
+        scalar: string
+    - name: kind
+      type:
+        scalar: string
+    - name: metadata
+      type:
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
+    - name: spec
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseRestoredCommitSpec
+    - name: status
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseRestoredCommitStatus
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseRestoredCommitConfiguration
+  map:
+    fields:
+    - name: workQueue
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.WorkQueue
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseRestoredCommitSpec
+  map:
+    fields:
+    - name: branch
+      type:
+        scalar: string
+    - name: promotionStrategyRef
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ObjectReference
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseRestoredCommitStatus
+  map:
+    fields:
+    - name: conditions
+      type:
+        list:
+          elementType:
+            namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Condition
+          elementRelationship: associative
+          keys:
+          - type
+    - name: instanceID
+      type:
+        scalar: string
+    - name: observedGeneration
+      type:
+        scalar: numeric
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ResponseOutputSpec
   map:
     fields:
