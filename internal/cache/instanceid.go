@@ -87,6 +87,9 @@ func OptionsForInstanceID(instanceID *string, controllerNamespace string) cache.
 	return cache.Options{
 		ByObject:             byObject,
 		DefaultLabelSelector: sel,
+		// No controller reads managedFields. Server-side apply gives every promoter resource one entry per field
+		// manager, which every cached Get and List would otherwise deep copy.
+		DefaultTransform: cache.TransformStripManagedFields(),
 	}
 }
 
