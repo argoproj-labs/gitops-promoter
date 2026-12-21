@@ -375,8 +375,8 @@ you must set it: the rollback in force is not always the latest commit that chan
 parent of a merge, or a restore that changed nothing), and a stamp on any other commit releases nothing.
 
 The commit does not need `Promoter-restored-from`: a rollback written outside Promoter is released by the stamp alone.
-The script adds the stamp to the commit's existing note, or, when it has none, writes a note built from the commit's
-trailers plus the stamp. Stamping a commit that is not a rollback has no effect on promotion.
+The script adds the stamp to the commit's existing note, or, when it has none Promoter can read, writes a note built
+from the commit's trailers plus the stamp. Stamping a commit that is not a rollback has no effect on promotion.
 
 ```bash
 #!/bin/bash
@@ -422,10 +422,11 @@ fi
 RESTORE_SHA=$(git rev-parse --verify "${RESTORE_SHA}^{commit}")
 
 raw=$(git notes --ref="$NOTES_REF" show "$RESTORE_SHA" 2>/dev/null || true)
-if printf '%s' "$raw" | jq -e 'type == "object" and length > 0' >/dev/null 2>&1; then
+# Promoter reads a note only as a JSON object of string arrays and ignores any other note.
+if printf '%s' "$raw" | jq -e 'type == "object" and length > 0 and all(.[]; type == "array" and all(.[]; type == "string"))' >/dev/null 2>&1; then
   note=$raw
 else
-  # No note yet: keep the commit's own trailers (none for a git revert) alongside the stamp.
+  # No note Promoter can read: keep the commit's own trailers (none for a git revert) alongside the stamp.
   note=$(trailer_json "$RESTORE_SHA")
 fi
 
