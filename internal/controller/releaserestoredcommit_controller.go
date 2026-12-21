@@ -119,7 +119,7 @@ func (r *ReleaseRestoredCommitReconciler) release(ctx context.Context, rrc *prom
 		return fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
 	}
 	// A clone of its own, removed when this reconcile ends: the release runs once.
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, rrc.Namespace+"/"+rrc.Name+"-release")
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, "release/"+rrc.Namespace+"/"+rrc.Name)
 	defer func() {
 		if rmErr := gitOperations.RemoveClone(); rmErr != nil {
 			logger.Error(rmErr, "failed to remove ReleaseRestoredCommit clone")
