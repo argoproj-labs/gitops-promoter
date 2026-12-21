@@ -74,6 +74,10 @@ when several PromotionStrategies share one active branch, each with its own `act
 - A restore commit that changes other files but not an `activePath` is not a restore of that `activePath`, even when
   its content there matches the commit it restores. A restore written as an empty commit names no path, so it is in
   force for every `activePath` whose content matches the commit it restores.
+- A release applies to the rollback commit, not to one PromotionStrategy. When a single commit rolls back several
+  `activePath`s (a commit written by hand that changes more than one of them, or an empty restore that is in force
+  for several), releasing it for one PromotionStrategy releases it for all of them. To release them one at a time,
+  roll each back in a commit of its own, for example with a RestoreActiveCommit per PromotionStrategy.
 
 ## Rolling back
 
