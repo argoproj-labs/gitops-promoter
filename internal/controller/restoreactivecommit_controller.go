@@ -161,7 +161,7 @@ func (r *RestoreActiveCommitReconciler) restore(ctx context.Context, rc *promote
 	// the restore clone independent of the policy's long-lived clone of the same repo. The restore
 	// runs once, so the clone is removed when this reconcile ends rather than kept for the life of
 	// the process.
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, rc.Namespace+"/"+rc.Name+"-revert")
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, "restore/"+rc.Namespace+"/"+rc.Name)
 	defer func() {
 		if rmErr := gitOperations.RemoveClone(); rmErr != nil {
 			logger.Error(rmErr, "failed to remove RestoreActiveCommit clone")
