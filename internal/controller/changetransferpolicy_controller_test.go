@@ -6046,6 +6046,7 @@ var _ = Describe("restore decisions under later commits that leave activePath al
 
 	BeforeEach(func() {
 		ctx = context.Background()
+		gitOps = nil
 		var err error
 		bareDir, err = os.MkdirTemp("", "neutral-restore-bare-*")
 		Expect(err).NotTo(HaveOccurred())
@@ -6086,7 +6087,9 @@ var _ = Describe("restore decisions under later commits that leave activePath al
 	})
 
 	AfterEach(func() {
-		_ = gitOps.RemoveClone()
+		if gitOps != nil {
+			_ = gitOps.RemoveClone()
+		}
 		_ = os.RemoveAll(bareDir)
 		_ = os.RemoveAll(workDir)
 	})
