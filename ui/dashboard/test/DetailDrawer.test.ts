@@ -212,7 +212,7 @@ describe('restoreCommand helpers', () => {
     it('escapes the characters YAML reads as line breaks or cannot print', () => {
       // All valid in a git branch name. U+0085 is a YAML 1.1 line break, folded to a space
       // inside a double-quoted scalar, so a literal one would not round-trip.
-      const branch = 'env/a\u0085b\u2028c\u2029d\ufeffe\u0090f';
+      const branch = 'env/a\u0085b\u2028c\u2029d\ufeffe\u0090f\ufffeg\uffffh';
       const cmd = buildReleaseRestoredCommitApplyCommand({
         namespace: 'promoter-system',
         promotionStrategyName: 'ps',
@@ -220,8 +220,10 @@ describe('restoreCommand helpers', () => {
         restoreSha: HYDRATED_SHA,
       });
 
-      expect(cmd).toContain('  branch: "env/a\\u0085b\\u2028c\\u2029d\\ufeffe\\u0090f"\n');
-      expect(cmd).not.toMatch(/[\u0080-\u009f\u2028\u2029\ufeff]/);
+      expect(cmd).toContain(
+        '  branch: "env/a\\u0085b\\u2028c\\u2029d\\ufeffe\\u0090f\\ufffeg\\uffffh"\n',
+      );
+      expect(cmd).not.toMatch(/[\u0080-\u009f\u2028\u2029\ufeff\ufffe\uffff]/);
     });
   });
 
