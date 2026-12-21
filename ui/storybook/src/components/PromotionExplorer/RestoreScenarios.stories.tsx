@@ -39,7 +39,12 @@ function strategyWith(
             commitStatuses: [],
           },
           pullRequest,
-          restoreActiveCommit: { name: RESTORE_ACTIVE_COMMIT, blockedDrySha: BLOCKED_DRY },
+          restoreActiveCommit: { name: RESTORE_ACTIVE_COMMIT },
+          restore: {
+            state: 'restored',
+            restoreSha: '256c2953acb6f30a0fdec506b494cab4c3345978',
+            blockedDryShas: [BLOCKED_DRY],
+          },
           history: [
             {
               active: {
