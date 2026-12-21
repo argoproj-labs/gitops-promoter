@@ -146,12 +146,13 @@ function metadata(name: string, input: { namespace: string; instanceId?: string 
  * valid YAML ones. A single quote or backslash is written as a `\u` escape so the command body
  * never holds either (see applyCommand). So are the characters JSON leaves literal that YAML does
  * not: C1 controls (U+0085 NEL is a YAML 1.1 line break, folded to a space inside quotes; the rest
- * are not printable), U+2028 and U+2029 (also line breaks), and U+FEFF. Git allows all of them in
- * a branch name.
+ * are not printable), U+2028 and U+2029 (also line breaks), U+FEFF, and the noncharacters U+FFFE and
+ * U+FFFF, which YAML does not allow at all. Git allows all of them in a branch name.
  */
 function yamlString(value: string): string {
-  return JSON.stringify(value).replace(/\\\\|'|[\u0080-\u009f\u2028\u2029\ufeff]/g, (m) =>
-    m === '\\\\' ? '\\u005c' : `\\u${m.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  return JSON.stringify(value).replace(
+    /\\\\|'|[\u0080-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,
+    (m) => (m === '\\\\' ? '\\u005c' : `\\u${m.charCodeAt(0).toString(16).padStart(4, '0')}`),
   );
 }
 
