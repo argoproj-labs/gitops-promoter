@@ -1773,7 +1773,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				// The promotion is still pending, so the moment this PullRequest object disappears the CTP
 				// creates another one with the same name and copies that successor's open status over the
-				// unknown state. Hold the original with a test finalizer: createOrUpdatePullRequest skips a
+				// unknown state. Hold the original with a test finalizer: reconcilePullRequest skips a
 				// terminating PullRequest, so unknown stays on the CTP for the assertions below.
 				retainPullRequest(ctx, prKey)
 
@@ -2677,10 +2677,9 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 		//   2. Create the CTP with AutoMerge=true.
 		//   3. The first reconcile reads the proposed branch tip S_old, detects a conflict,
 		//      runs MergeWithOursStrategy (which pushes a new merge commit S_new on the
-		//      proposed branch), and *in the same reconcile cycle* calls
-		//      createOrUpdatePullRequest with PR.Spec.MergeSha = ctp.Status.Proposed.Hydrated.Sha
-		//      = S_old (the value calculateStatus set before the merge ran). mergePullRequests
-		//      then flips PR.Spec.State to merged.
+		//      proposed branch), and *in the same reconcile cycle* applies the PullRequest
+		//      with PR.Spec.MergeSha = ctp.Status.Proposed.Hydrated.Sha = S_old (the value
+		//      calculateStatus set before the merge ran) and PR.Spec.State flipped to merged.
 		//   4. The PullRequest controller picks up state=merged and asks the SCM provider to
 		//      merge. The SCM provider compares actualSha (origin/<proposed> = S_new) against
 		//      PR.Spec.MergeSha (S_old) and rejects the merge. We count this in the fake SCM
@@ -5135,7 +5134,7 @@ var _ = Describe("handlePRFinalizerRemoval early promotion history note", func()
 	})
 })
 
-var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullRequest", func() {
+var _ = Describe("reconcilePullRequest with a merged or terminating PullRequest", func() {
 	var name string
 	var scmSecret *v1.Secret
 	var scmProvider *promoterv1alpha1.ScmProvider
@@ -5188,6 +5187,8 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 		// before the merged PullRequest finished finalizing. The UID is faked because owner references built
 		// from the CTP must be non-empty for SSA to accept them.
 		ctp.UID = types.UID("11111111-1111-1111-1111-111111111111")
+		// The API server defaults autoMerge. This object never goes through it.
+		ctp.Spec.AutoMerge = new(true)
 		ctp.Status.Active.Dry.Sha = strings.Repeat("c", 40)
 		ctp.Status.Active.Hydrated.Sha = originalMergeSha
 		ctp.Status.Proposed.Dry.Sha = strings.Repeat("d", 40)
@@ -5275,7 +5276,7 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 			g.Expect(livePR.Status.State).To(Equal(promoterv1alpha1.PullRequestMerged))
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.createOrUpdatePullRequest(ctx, ctp, gitOps, revertGate{})
+		returnedPR, err := reconciler.reconcilePullRequest(ctx, ctp, gitOps, revertGate{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
@@ -5291,7 +5292,7 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 			g.Expect(livePR.DeletionTimestamp.IsZero()).To(BeFalse())
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.createOrUpdatePullRequest(ctx, ctp, gitOps, revertGate{})
+		returnedPR, err := reconciler.reconcilePullRequest(ctx, ctp, gitOps, revertGate{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
@@ -5306,7 +5307,7 @@ var _ = Describe("createOrUpdatePullRequest with a merged or terminating PullReq
 			g.Expect(k8sClient.Status().Update(ctx, &livePR)).To(Succeed())
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.createOrUpdatePullRequest(ctx, ctp, gitOps, revertGate{})
+		returnedPR, err := reconciler.reconcilePullRequest(ctx, ctp, gitOps, revertGate{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
