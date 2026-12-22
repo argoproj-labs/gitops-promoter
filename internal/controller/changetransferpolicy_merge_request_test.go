@@ -481,7 +481,7 @@ var _ = Describe("ChangeTransferPolicy pull request state decisions", func() {
 
 	DescribeTable("pullRequestSpecState withdraws only a stale merge request",
 		func(existing *promoterv1alpha1.PullRequest, ctp *promoterv1alpha1.ChangeTransferPolicy, wantState promoterv1alpha1.PullRequestState, wantWithdrawn bool) {
-			state, withdrawReason := pullRequestSpecState(ctp, existing, existing != nil)
+			state, withdrawReason := pullRequestSpecState(ctp, existing)
 			Expect(state).To(Equal(wantState))
 			if wantWithdrawn {
 				Expect(withdrawReason).To(ContainSubstring("proposed commit moved from"))
@@ -489,8 +489,6 @@ var _ = Describe("ChangeTransferPolicy pull request state decisions", func() {
 				Expect(withdrawReason).To(BeEmpty())
 			}
 		},
-		Entry("a new pull request starts open",
-			nil, policy(), promoterv1alpha1.PullRequestOpen, false),
 		Entry("an open pull request stays open even when its mergeSha is older",
 			pullRequest(promoterv1alpha1.PullRequestOpen, "earlier-proposed-sha"), policy(), promoterv1alpha1.PullRequestOpen, false),
 		Entry("a merge request is kept while it still names the current proposed commit",

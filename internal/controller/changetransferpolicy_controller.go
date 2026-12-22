@@ -1448,13 +1448,10 @@ func pullRequestStatusFreezesSpec(pr *promoterv1alpha1.PullRequest) bool {
 	}
 }
 
-// pullRequestSpecState returns the spec.state createOrUpdatePullRequest applies: open for a new pull
-// request (prExists is false), the existing state otherwise. withdrawReason is set when that takes
-// back a merge request because it still names an older proposed commit.
-func pullRequestSpecState(ctp *promoterv1alpha1.ChangeTransferPolicy, existingPR *promoterv1alpha1.PullRequest, prExists bool) (state promoterv1alpha1.PullRequestState, withdrawReason string) {
-	if !prExists {
-		return promoterv1alpha1.PullRequestOpen, ""
-	}
+// pullRequestSpecState returns the spec.state to apply to an existing pull request: its current state,
+// except that withdrawReason is set, and the state is open, when that takes back a merge request
+// because it still names an older proposed commit.
+func pullRequestSpecState(ctp *promoterv1alpha1.ChangeTransferPolicy, existingPR *promoterv1alpha1.PullRequest) (state promoterv1alpha1.PullRequestState, withdrawReason string) {
 	if existingPR.Spec.State != promoterv1alpha1.PullRequestMerged {
 		return existingPR.Spec.State, ""
 	}
@@ -1493,7 +1490,7 @@ func (r *ChangeTransferPolicyReconciler) withdrawStaleMergeRequest(ctx context.C
 	}
 
 	pullRequest := &prl.Items[0]
-	state, reason := pullRequestSpecState(ctp, pullRequest, true)
+	state, reason := pullRequestSpecState(ctp, pullRequest)
 	if reason == "" || state != promoterv1alpha1.PullRequestOpen ||
 		pullRequestStatusFreezesSpec(pullRequest) || !pullRequest.DeletionTimestamp.IsZero() {
 		return nil
@@ -1626,7 +1623,11 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		commitMessage = assembleCommitMessageWithTrailers(baseCommitMessage, commitTrailers)
 	}
 
-	prState, withdrawReason := pullRequestSpecState(ctp, existingPR, prExists)
+	// A new pull request starts open.
+	prState, withdrawReason := promoterv1alpha1.PullRequestOpen, ""
+	if prExists {
+		prState, withdrawReason = pullRequestSpecState(ctp, existingPR)
+	}
 
 	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
 	if err != nil {
