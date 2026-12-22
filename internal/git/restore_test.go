@@ -667,6 +667,108 @@ var _ = Describe("RestoreActiveBranch", func() {
 			Expect(note).To(HaveKey(constants.TrailerRestoredFrom))
 		})
 
+		// pushNote writes note on sha from another clone, as another writer would.
+		pushNote := func(sha, note string) {
+			GinkgoHelper()
+			mustGit(workDir, "notes", "--ref="+git.PromoterHistoryNotesRef, "add", "-f", "-m", note, sha)
+			mustGit(workDir, "push", "--no-verify", "origin", "+"+git.PromoterHistoryNotesRef+":"+git.PromoterHistoryNotesRef)
+		}
+		// pushNoteDuringNextPush has another clone write note on sha while g's next push is in flight, so
+		// that push is rejected and g has to retry on top of it.
+		pushNoteDuringNextPush := func(g *git.EnvironmentOperations, sha, note string) (raced string) {
+			GinkgoHelper()
+			raced = filepath.Join(GinkgoT().TempDir(), "raced")
+			hooks := strings.TrimSpace(mustGit(g.ClonePath(), "rev-parse", "--git-path", "hooks"))
+			if !filepath.IsAbs(hooks) {
+				hooks = filepath.Join(g.ClonePath(), hooks)
+			}
+			Expect(os.MkdirAll(hooks, 0o755)).To(Succeed())
+			ref := git.PromoterHistoryNotesRef
+			script := "#!/bin/sh\nset -e\n[ -e '" + raced + "' ] && exit 0\n" +
+				"unset $(git rev-parse --local-env-vars)\ncd '" + workDir + "'\n" +
+				"git notes --ref=" + ref + " add -f -m '" + note + "' " + sha + "\n" +
+				"git push --no-verify origin +" + ref + ":" + ref + "\ntouch '" + raced + "'\n"
+			Expect(os.WriteFile(filepath.Join(hooks, "pre-push"), []byte(script), 0o755)).To(Succeed())
+			return raced
+		}
+		readNote := func(sha string) map[string][]string {
+			GinkgoHelper()
+			reader := newOps()
+			Expect(reader.FetchNotes(GinkgoT().Context())).To(Succeed())
+			note, err := reader.GetHistoryNote(GinkgoT().Context(), sha)
+			Expect(err).NotTo(HaveOccurred())
+			return note
+		}
+		stamp := `{"` + constants.TrailerRestoreUnblockedAt + `":["2024-08-01T00:00:00Z"]}`
+
+		It("keeps a release pushed after the caller read the rollback's note", func() {
+			v1 := commitFile("version.txt", "v1\n", "version v1")
+			v2 := commitFile("version.txt", "v2\n", "version v2")
+			mustGit(workDir, "branch", "-M", "environment/development")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+			g := newOps()
+			pushNote(v2, `{"Some-key":["old"]}`)
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+			Expect(g.LoadHistoryNotes(GinkgoT().Context(), v2)).To(Succeed())
+			pushNote(v2, stamp)
+
+			Expect(g.WriteRestoreNote(GinkgoT().Context(), v2, v1)).To(Succeed())
+			Expect(readNote(v2)).To(Equal(map[string][]string{
+				constants.TrailerRestoredFrom:       {v1},
+				constants.TrailerRestoreUnblockedAt: {"2024-08-01T00:00:00Z"},
+			}))
+		})
+
+		It("keeps a release pushed while the restore note's own push is in flight", func() {
+			v1 := commitFile("version.txt", "v1\n", "version v1")
+			v2 := commitFile("version.txt", "v2\n", "version v2")
+			mustGit(workDir, "branch", "-M", "environment/development")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+			g := newOps()
+			raced := pushNoteDuringNextPush(g, v2, stamp)
+			Expect(g.WriteRestoreNote(GinkgoT().Context(), v2, v1)).To(Succeed())
+			Expect(raced).To(BeAnExistingFile())
+			Expect(readNote(v2)).To(Equal(map[string][]string{
+				constants.TrailerRestoredFrom:       {v1},
+				constants.TrailerRestoreUnblockedAt: {"2024-08-01T00:00:00Z"},
+			}))
+		})
+
+		It("does not replace a note pushed while the backfill's push is in flight", func() {
+			mustGit(workDir, "checkout", "-b", "environment/development")
+			a := writeDry(dryA, "promote a")
+			writeDry(dryB, "promote b")
+			first := writeDry(dryA, "Revert b")
+			writeDry(dryC, "promote c")
+			second := writeDry(dryA, "Revert c")
+			writeDry(strings.Repeat("d", 40), "promote d")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+			tip := strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+
+			g := newOps()
+			raced := pushNoteDuringNextPush(g, first, stamp)
+			_, err := g.BackfillRestoreNotes(GinkgoT().Context(), tip, "environment/development", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(raced).To(BeAnExistingFile())
+			Expect(readNote(first)).To(Equal(map[string][]string{constants.TrailerRestoreUnblockedAt: {"2024-08-01T00:00:00Z"}}))
+			Expect(readNote(second)).To(HaveKey(constants.TrailerRestoredFrom))
+			Expect(readNote(a)).To(BeEmpty())
+		})
+
+		It("replaces the whole note, release included, when a promotion's note is written (N2)", func() {
+			v1 := commitFile("version.txt", "v1\n", "version v1")
+			mustGit(workDir, "branch", "-M", "environment/development")
+			mustGit(workDir, "push", "-u", "origin", "environment/development")
+
+			g := newOps()
+			pushNote(v1, stamp)
+			promotion := map[string][]string{constants.TrailerPullRequestID: {"9"}}
+			Expect(g.SetHistoryNote(GinkgoT().Context(), v1, promotion)).To(Succeed())
+			Expect(readNote(v1)).To(Equal(promotion))
+		})
+
 		It("does not carry a released restore's Promoter-restore-unblocked-at to the restore that copies it", func() {
 			v1 := commitFile("version.txt", "v1\n", "version v1")
 			v2 := commitFile("version.txt", "v2\n", "version v2")
