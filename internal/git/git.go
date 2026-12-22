@@ -1340,18 +1340,41 @@ const setHistoryNoteRetryBaseDelay = 50 * time.Millisecond
 //
 // Writes only the notes ref and its objects; never mutates the clone's index/worktree/HEAD.
 func (g *EnvironmentOperations) SetHistoryNote(ctx context.Context, sha string, payload map[string][]string) error {
-	return g.SetHistoryNotes(ctx, map[string]map[string][]string{sha: payload})
+	return g.writeHistoryNotes(ctx, map[string]map[string][]string{sha: payload}, nil)
 }
 
-// SetHistoryNotes is SetHistoryNote for several commits at once: every note is added locally and the
-// notes ref is pushed once, with the same fetch/add/push retry.
+// historyNoteMerge returns the note to write on a commit, given the note on it as just fetched (nil when
+// it has none Promoter can read) and the payload the caller built. Returning nil leaves the commit alone.
+type historyNoteMerge func(current, payload map[string][]string) map[string][]string
+
+// keepRelease is the historyNoteMerge for the restore note: payload, plus the
+// Promoter-restore-unblocked-at the commit already carries. A person or a controller can release a
+// rollback after the caller read its note, and that release must survive. payload is not modified.
+func keepRelease(current, payload map[string][]string) map[string][]string {
+	released := current[constants.TrailerRestoreUnblockedAt]
+	if len(released) == 0 {
+		return payload
+	}
+	merged := maps.Clone(payload)
+	merged[constants.TrailerRestoreUnblockedAt] = released
+	return merged
+}
+
+// keepExistingNote is the historyNoteMerge for backfill, which only annotates commits without a note.
+func keepExistingNote(current, payload map[string][]string) map[string][]string {
+	if len(current) > 0 {
+		return nil
+	}
+	return payload
+}
+
+// writeHistoryNotes writes several promotion-history notes: every note is added locally and the notes
+// ref is pushed once, with the fetch/add/push retry SetHistoryNote describes.
 //
-// Known limitation: payloads are built by the caller before the first fetch and replace each note
-// whole. A note another writer pushed for one of these commits after the caller read it, and before
-// the fetch below, is overwritten: the push still succeeds because it builds on the fetched ref. See
-// WriteRestoreNote and BackfillRestoreNotes for what that can lose. Closing it means building each
-// payload from the note as fetched, on every attempt.
-func (g *EnvironmentOperations) SetHistoryNotes(ctx context.Context, payloads map[string]map[string][]string) error {
+// Without merge, each payload replaces the commit's note whole. With merge, each note is decided from
+// the one on the commit after the fetch, on every attempt, so a note another writer pushed since the
+// caller built its payload is taken into account.
+func (g *EnvironmentOperations) writeHistoryNotes(ctx context.Context, payloads map[string]map[string][]string, merge historyNoteMerge) error {
 	logger := log.FromContext(ctx)
 	if len(payloads) == 0 {
 		return nil
@@ -1362,14 +1385,6 @@ func (g *EnvironmentOperations) SetHistoryNotes(ctx context.Context, payloads ma
 	}
 
 	shas := slices.Sorted(maps.Keys(payloads))
-	payloadJSON := make(map[string]string, len(shas))
-	for _, sha := range shas {
-		encoded, err := json.Marshal(payloads[sha])
-		if err != nil {
-			return fmt.Errorf("failed to marshal history note payload for sha %q: %w", sha, err)
-		}
-		payloadJSON[sha] = string(encoded)
-	}
 	label := shas[0]
 	if len(shas) > 1 {
 		label = fmt.Sprintf("%s and %d more", shas[0], len(shas)-1)
@@ -1383,17 +1398,36 @@ func (g *EnvironmentOperations) SetHistoryNotes(ctx context.Context, payloads ma
 			return err
 		}
 
+		added := false
 		for _, sha := range shas {
-			// -f overwrites an existing note, which keeps retried reconciles idempotent.
-			_, stderr, err := g.runCmd(ctx, gitPath, "notes", "--ref="+PromoterHistoryNotesRef, "add", "-f", "-m", payloadJSON[sha], sha)
-			g.forgetLocalRef(PromoterHistoryNotesRef)
-			// LoadHistoryNotes may have cached the previous note for this commit. Drop it so a later
-			// GetHistoryNote reads the note just written instead of the pre-write text.
+			// LoadHistoryNotes may have cached an earlier note for this commit. Drop it so merge reads the
+			// note just fetched, and a later GetHistoryNote the one written here.
 			delete(g.historyNotes, strings.ToLower(sha))
+			payload := payloads[sha]
+			if merge != nil {
+				current, err := g.GetHistoryNote(ctx, sha)
+				if err != nil {
+					return err
+				}
+				if payload = merge(current, payload); payload == nil {
+					continue
+				}
+			}
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				return fmt.Errorf("failed to marshal history note payload for sha %q: %w", sha, err)
+			}
+			// -f overwrites an existing note, which keeps retried reconciles idempotent.
+			_, stderr, err := g.runCmd(ctx, gitPath, "notes", "--ref="+PromoterHistoryNotesRef, "add", "-f", "-m", string(encoded), sha)
+			g.forgetLocalRef(PromoterHistoryNotesRef)
 			if err != nil {
 				logger.Error(err, "Failed to add history note", "sha", sha, "stderr", stderr)
 				return fmt.Errorf("failed to add history note for sha %q: %w", sha, err)
 			}
+			added = true
+		}
+		if !added {
+			return nil
 		}
 
 		start := time.Now()
@@ -2574,8 +2608,8 @@ var (
 // (see RestoreBlockState); they are never marked, so Promoter's own note can still be written. Empty
 // values are ignored.
 //
-// Known limitation (see SetHistoryNotes): a note another writer pushes for a commit between the
-// no-note check here and the write is replaced by the backfilled one.
+// A note another writer pushes for a commit between the no-note check here and the write is kept, and
+// that commit still counts as marked below: its history changed too.
 //
 // All new notes are pushed at once. Returns how many commits were marked for tip. A tip whose backfill
 // finished in this repository is not walked or written again; later calls, for example from another
@@ -2608,7 +2642,7 @@ func (g *EnvironmentOperations) BackfillRestoreNotes(ctx context.Context, tip, a
 	if err != nil {
 		return 0, err
 	}
-	if err := g.SetHistoryNotes(ctx, payloads); err != nil {
+	if err := g.writeHistoryNotes(ctx, payloads, keepExistingNote); err != nil {
 		return 0, fmt.Errorf("failed to write restore notes for earlier rollbacks: %w", err)
 	}
 
@@ -3005,17 +3039,14 @@ func (g *EnvironmentOperations) restoresPath(ctx context.Context, sha, activePat
 // RestoreActiveBranch calls it for the restore commit it creates; the ChangeTransferPolicy calls it to
 // mark a rollback that something other than Promoter wrote.
 //
-// Known limitation (see SetHistoryNotes): when marking a rollback written outside Promoter, a
-// Promoter-restore-unblocked-at pushed for restoreSha while this reconcile is running, after the gate
-// read the note and before this write, is replaced by a note without it. The rollback is then held
-// again until it is released a second time. The window is one reconcile, the first that sees the
-// rollback; once the marker is written the ChangeTransferPolicy does not write this note again.
+// A Promoter-restore-unblocked-at already on restoreSha's own note is kept (see keepRelease): a rollback
+// written outside Promoter can be released while the reconcile that marks it is running.
 func (g *EnvironmentOperations) WriteRestoreNote(ctx context.Context, restoreSha, targetSha string) error {
 	payload, err := g.restoreNotePayload(ctx, targetSha)
 	if err != nil {
 		return err
 	}
-	if err := g.SetHistoryNote(ctx, restoreSha, payload); err != nil {
+	if err := g.writeHistoryNotes(ctx, map[string]map[string][]string{restoreSha: payload}, keepRelease); err != nil {
 		return fmt.Errorf("write restore note for %q: %w", restoreSha, err)
 	}
 	return nil
