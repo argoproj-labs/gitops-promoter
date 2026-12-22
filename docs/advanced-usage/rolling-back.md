@@ -252,7 +252,8 @@ restore moved off of) cannot open a pull request. Release it with a ReleaseResto
 [Lift the block](#lift-the-block).
 
 The new commit message copies the target commit's [message trailers](../debugging/git-trailers.md). The new note copies
-the target's promotion-history note, with `Promoter-restored-from` set to the target SHA. When that note is missing,
+the target's promotion-history note, with `Promoter-restored-from` set to the target SHA and any
+`Promoter-restore-unblocked-at` left out, so the new restore starts held. When the target's note is missing,
 empty, or not JSON, the note is built from the message trailers instead. `Promoter-restored-from` is the last line of
 the commit message. In the note it is one more key in the JSON object.
 
@@ -353,8 +354,9 @@ msg_file=$(mktemp "${TMPDIR:-/tmp}/promoter-restore.XXXXXX")
 RESTORE_SHA=$(git commit-tree "$WANT_TREE" -p "$ACTIVE_TIP" -F "$msg_file")
 rm -f "$msg_file"
 
+# A release stamp on the target's note must not carry over: this restore starts held.
 note=$(promotion_json "$TARGET_SHA" | jq -c --arg sha "$TARGET_SHA" '
-  . + {"Promoter-restored-from": [$sha]} | to_entries | sort_by(.key) | from_entries
+  del(."Promoter-restore-unblocked-at") + {"Promoter-restored-from": [$sha]} | to_entries | sort_by(.key) | from_entries
 ')
 git notes --ref="$NOTES_REF" add -f -m "$note" "$RESTORE_SHA"
 git push origin "${NOTES_REF}:${NOTES_REF}"
