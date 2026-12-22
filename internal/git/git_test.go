@@ -1232,7 +1232,7 @@ var _ = Describe("gitChildEnv", func() {
 
 		got := envMap(git.GitChildEnv("user", "token", nil))
 		Expect(got["GIT_HTTP_LOW_SPEED_LIMIT"]).To(Equal("1"))
-		Expect(got["GIT_HTTP_LOW_SPEED_TIME"]).To(Equal("60"))
+		Expect(got["GIT_HTTP_LOW_SPEED_TIME"]).To(Equal("300"))
 	})
 
 	It("uses the controller's own low-speed limit when it is set", func() {

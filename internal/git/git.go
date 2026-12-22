@@ -147,16 +147,17 @@ func mustLookPathGit() string {
 }
 
 // gitWaitDelay bounds how long a git command may keep its output pipes open once its context has
-// ended or git has exited. It is a backstop: stopWholeCommandOnCancel already kills git's helpers
+// ended or git has exited. It is a backstop: stopWholeCommandOnCancel already stops git's helpers
 // along with git, which closes the pipes.
 const gitWaitDelay = 10 * time.Second
 
-// gitCommandContext returns a git command that stops, helpers included, when ctx ends.
-func gitCommandContext(ctx context.Context, args ...string) *exec.Cmd {
+// gitCommandContext returns a git command that stops, helpers included, when ctx ends. The caller must
+// call the returned function once the command has finished.
+func gitCommandContext(ctx context.Context, args ...string) (*exec.Cmd, func()) {
 	cmd := exec.CommandContext(ctx, gitBin, args...)
-	stopWholeCommandOnCancel(cmd)
+	finished := stopWholeCommandOnCancel(cmd)
 	cmd.WaitDelay = gitWaitDelay
-	return cmd
+	return cmd, finished
 }
 
 // NewEnvironmentOperations creates a new EnvironmentOperations instance. The identity parameter is an opaque,
@@ -734,12 +735,17 @@ func proxyRelatedEnvVars() []string {
 // By default git gives up on an HTTP request that receives less than gitHTTPLowSpeedLimit bytes per
 // second for gitHTTPLowSpeedTime seconds. Without a limit, a remote that accepts the connection and
 // then stops answering holds the git command, and the reconcile worker running it, until the remote
-// hangs up. A server that is still preparing its answer sends keepalive packets, so only a remote
-// that has gone quiet is cut off. The operator can set GIT_HTTP_LOW_SPEED_LIMIT and
+// hangs up.
+//
+// The time is generous because keepalives do not reliably count as progress. A server that is still
+// preparing a pack sends 5 bytes slightly less often than every 5 seconds, which curl can round down
+// to 0 bytes per second. curl restarts its clock only when two keepalives land in one of its
+// measurements, which can take more than a minute or two. 1 is the lowest limit there is, so only the
+// time can make room for that. The operator can set GIT_HTTP_LOW_SPEED_LIMIT and
 // GIT_HTTP_LOW_SPEED_TIME on the controller to change the limit; a limit of 0 turns it off.
 const (
 	gitHTTPLowSpeedLimit = "1"
-	gitHTTPLowSpeedTime  = "60"
+	gitHTTPLowSpeedTime  = "300"
 )
 
 // gitHTTPLowSpeedEnv returns git's low-speed limit: the controller's own GIT_HTTP_LOW_SPEED_LIMIT and
@@ -812,7 +818,8 @@ func runCmdWithEnvAndStdin(ctx context.Context, gap scms.GitOperationsProvider, 
 		}
 	}
 
-	cmd := gitCommandContext(ctx, args...)
+	cmd, finished := gitCommandContext(ctx, args...)
+	defer finished()
 	cmd.Env = env
 	var stdoutBuf bytes.Buffer
 	var stderrBuf bytes.Buffer
@@ -1078,7 +1085,8 @@ func (g *EnvironmentOperations) GetRevListFirstParent(ctx context.Context, revis
 func AddTrailerToCommitMessage(ctx context.Context, commitMessage, trailerKey, trailerValue string) (string, error) {
 	trailerLine := fmt.Sprintf("%s: %s", trailerKey, trailerValue)
 
-	cmd := gitCommandContext(ctx, "interpret-trailers", "--trailer", trailerLine)
+	cmd, finished := gitCommandContext(ctx, "interpret-trailers", "--trailer", trailerLine)
+	defer finished()
 	cmd.Stdin = strings.NewReader(commitMessage)
 
 	var stdoutBuf bytes.Buffer
@@ -1545,7 +1553,8 @@ func ParseTrailersFromMessage(ctx context.Context, commitMessage string) (map[st
 	logger := log.FromContext(ctx)
 
 	// Pipe the message to git interpret-trailers using stdin
-	cmd := gitCommandContext(ctx, "interpret-trailers", "--only-trailers")
+	cmd, finished := gitCommandContext(ctx, "interpret-trailers", "--only-trailers")
+	defer finished()
 	cmd.Stdin = strings.NewReader(commitMessage)
 
 	var stdoutBuf bytes.Buffer

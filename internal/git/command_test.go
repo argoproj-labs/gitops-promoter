@@ -3,8 +3,15 @@ package git_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -90,7 +97,7 @@ var _ = Describe("A git command against a remote that does not answer", func() {
 
 	BeforeEach(func() {
 		remote = newSilentRemote()
-		// The default limit is a minute. Each spec that relies on it sets a shorter one.
+		// The default limit is five minutes. Each spec that relies on it sets a shorter one.
 		GinkgoT().Setenv("GIT_HTTP_LOW_SPEED_LIMIT", "")
 		GinkgoT().Setenv("GIT_HTTP_LOW_SPEED_TIME", "")
 	})
@@ -129,3 +136,125 @@ var _ = Describe("A git command against a remote that does not answer", func() {
 		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeFalse())
 	})
 })
+
+var _ = Describe("A git command whose context ends while it holds a ref lock", func() {
+	var (
+		remoteDir     string
+		defaultBranch string
+		remoteSha     string
+		g             *git.EnvironmentOperations
+		// stall, when it exists, makes the next ref transaction in the clone wait with its locks held.
+		stall string
+		// hookPid receives the pid of the hook process that is holding the transaction open.
+		hookPid string
+	)
+
+	BeforeEach(func() {
+		if runtime.GOOS == "windows" {
+			Skip("uses a shell hook and process groups")
+		}
+		remoteDir = GinkgoT().TempDir()
+		mustGit(remoteDir, "init", "--bare")
+		workDir := GinkgoT().TempDir()
+		mustGit(workDir, "clone", remoteDir, ".")
+		mustGit(workDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "first")
+		defaultBranch = strings.TrimSpace(mustGit(workDir, "rev-parse", "--abbrev-ref", "HEAD"))
+		remoteSha = strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		mustGit(workDir, "push", "origin", defaultBranch)
+
+		g = git.NewEnvironmentOperations(newTestGitRepository(), &fakeGitProvider{tempDirPath: remoteDir}, "default/locks")
+		Expect(g.CloneRepo(GinkgoT().Context())).To(Succeed())
+		DeferCleanup(func() { Expect(g.RemoveClone()).To(Succeed()) })
+
+		hookDir := GinkgoT().TempDir()
+		stall = filepath.Join(hookDir, "stall")
+		hookPid = filepath.Join(hookDir, "hook.pid")
+	})
+
+	// installHook makes the clone's next ref transaction wait, with its ref locks held, until it is
+	// stopped. git runs reference-transaction with "prepared" once every ref in the transaction is
+	// locked. With ignoreTerm, the hook ignores SIGTERM, as a hung helper might.
+	installHook := func(ignoreTerm bool) {
+		trap := ""
+		if ignoreTerm {
+			trap = "trap '' TERM\n"
+		}
+		script := "#!/bin/sh\n" +
+			"cat >/dev/null\n" +
+			"[ \"$1\" = prepared ] && [ -e '" + stall + "' ] || exit 0\n" +
+			"rm -f '" + stall + "'\n" +
+			trap +
+			"echo $$ > '" + hookPid + "'\n" +
+			"exec sleep 120\n"
+		hooks := filepath.Join(g.ClonePath(), "hooks")
+		Expect(os.MkdirAll(hooks, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte(script), 0o755)).To(Succeed())
+		Expect(os.WriteFile(stall, nil, 0o644)).To(Succeed())
+	}
+
+	// fetchUntilLocked starts FetchBranch, waits until it holds its ref locks, and returns a channel
+	// that receives FetchBranch's error and a function that ends its context.
+	fetchUntilLocked := func() (chan error, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(GinkgoT().Context())
+		returned := make(chan error, 1)
+		go func() { returned <- g.FetchBranch(ctx, defaultBranch) }()
+		Eventually(hookPid, 10*time.Second).Should(BeAnExistingFile(), "the fetch never reached its ref transaction")
+		Expect(lockFiles(g.ClonePath())).NotTo(BeEmpty(), "the fetch does not hold a ref lock")
+		return returned, cancel
+	}
+
+	It("lets git remove its ref locks, so the next fetch succeeds", func() {
+		installHook(false)
+		returned, cancel := fetchUntilLocked()
+		cancel()
+		Eventually(returned, 15*time.Second).Should(Receive(HaveOccurred()))
+
+		// git removes its lock files when it gets a signal it can handle. SIGKILL is not one.
+		locks := lockFiles(g.ClonePath())
+		Expect(g.FetchBranch(GinkgoT().Context(), defaultBranch)).To(Succeed(),
+			"the clone is unusable after a cancelled fetch; lock files left behind: %v", locks)
+		Expect(locks).To(BeEmpty(), "the cancelled fetch left lock files in the clone")
+		Expect(strings.TrimSpace(mustGit(g.ClonePath(), "rev-parse", "refs/remotes/origin/"+defaultBranch))).To(Equal(remoteSha))
+	})
+
+	It("still stops a helper that ignores SIGTERM", func() {
+		installHook(true)
+		returned, cancel := fetchUntilLocked()
+		cancel()
+		Eventually(returned, 30*time.Second).Should(Receive(HaveOccurred()))
+
+		content, err := os.ReadFile(hookPid)
+		Expect(err).NotTo(HaveOccurred())
+		pid, err := strconv.Atoi(strings.TrimSpace(string(content)))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() bool { return processExists(pid) }, 30*time.Second).Should(BeFalse(),
+			"the hook was still running after the command returned")
+	})
+})
+
+// lockFiles lists the git lock files in a clone.
+func lockFiles(dir string) []string {
+	GinkgoHelper()
+	var locks []string
+	Expect(filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(entry.Name(), ".lock") {
+			locks = append(locks, strings.TrimPrefix(path, dir+string(filepath.Separator)))
+		}
+		return nil
+	})).To(Succeed())
+	return locks
+}
+
+// processExists reports whether a process with this pid is still running (and not a zombie).
+func processExists(pid int) bool {
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	// The state is the field after the parenthesized command name. Z is a zombie, X is dead.
+	fields := strings.Fields(string(status[strings.LastIndexByte(string(status), ')')+1:]))
+	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+}
