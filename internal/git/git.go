@@ -1355,7 +1355,8 @@ func keepRelease(current, payload map[string][]string) map[string][]string {
 	if len(released) == 0 {
 		return payload
 	}
-	merged := maps.Clone(payload)
+	merged := make(map[string][]string, len(payload)+1)
+	maps.Copy(merged, payload)
 	merged[constants.TrailerRestoreUnblockedAt] = released
 	return merged
 }
