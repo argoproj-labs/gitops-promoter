@@ -44,6 +44,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
@@ -156,19 +157,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					_ = k8sClient.Get(ctx, typeNamespacedName, promotionStrategy)
 
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -289,7 +290,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Checking that the CTPs have reconciled and picked up the new commits")
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -354,7 +355,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Checking that the pull request for the development, staging, and production environments are closed and their statuses preserved")
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -364,7 +365,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -374,7 +375,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -459,19 +460,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					_ = k8sClient.Get(ctx, typeNamespacedName, promotionStrategy)
 
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -670,19 +671,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					_ = k8sClient.Get(ctx, typeNamespacedName, promotionStrategy)
 
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -909,19 +910,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					_ = k8sClient.Get(ctx, typeNamespacedName, promotionStrategy)
 
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -1068,19 +1069,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Get the latest CTP states
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -1191,7 +1192,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 		getCTP := func(g Gomega, branch string) promoterv1alpha1.ChangeTransferPolicy {
 			var ctp promoterv1alpha1.ChangeTransferPolicy
 			err := k8sClient.Get(ctx, types.NamespacedName{
-				Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, branch)),
+				Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, branch),
 				Namespace: promotionStrategy.Namespace,
 			}, &ctp)
 			g.Expect(err).To(Succeed())
@@ -1271,7 +1272,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 			}
 
 			By("Nudging only development so it records the hydrator note and wakes the PromotionStrategy")
-			devName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchDevelopment))
+			devName := utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchDevelopment)
 			enqueueCTP(promotionStrategy.Namespace, devName)
 
 			By("Expecting the PromotionStrategy to enqueue the noteless siblings")
@@ -1324,19 +1325,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 		It("should build CTP branches using activePath convention", func() {
 			Eventually(func(g Gomega) {
 				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpDev)
 				g.Expect(err).To(Succeed())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpStaging)
 				g.Expect(err).To(Succeed())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpProd)
 				g.Expect(err).To(Succeed())
@@ -1392,19 +1393,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 		It("should use per-environment activePath override for staging and global default for dev and prod", func() {
 			Eventually(func(g Gomega) {
 				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpDev)
 				g.Expect(err).To(Succeed())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpStaging)
 				g.Expect(err).To(Succeed())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpProd)
 				g.Expect(err).To(Succeed())
@@ -1580,7 +1581,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 						var ctp promoterv1alpha1.ChangeTransferPolicy
 						getErr = k8sClient.Get(ctx, types.NamespacedName{
-							Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotedPS.Name, testBranchDevelopment)),
+							Name:      utils.ChangeTransferPolicyNameForEnvironment(promotedPS.Name, testBranchDevelopment),
 							Namespace: promotedPS.Namespace,
 						}, &ctp)
 						g.Expect(getErr).To(Succeed())
@@ -1616,7 +1617,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 		getCTP := func(g Gomega, ps *promoterv1alpha1.PromotionStrategy) promoterv1alpha1.ChangeTransferPolicy {
 			var ctp promoterv1alpha1.ChangeTransferPolicy
 			err := k8sClient.Get(ctx, types.NamespacedName{
-				Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(ps.Name, testBranchDevelopment)),
+				Name:      utils.ChangeTransferPolicyNameForEnvironment(ps.Name, testBranchDevelopment),
 				Namespace: ps.Namespace,
 			}, &ctp)
 			g.Expect(err).To(Succeed())
@@ -1724,8 +1725,8 @@ var _ = Describe("PromotionStrategy Controller", func() {
 			// SCMs don't emit webhooks for git notes, so drive reconciliation in-process
 			// via enqueueCTP (the same trigger PromotionStrategy.enqueueOutOfSyncCTPs uses).
 			nudge := func() {
-				enqueueCTP(promotionStrategyOne.Namespace, utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategyOne.Name, testBranchDevelopment)))
-				enqueueCTP(promotionStrategyTwo.Namespace, utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategyTwo.Name, testBranchDevelopment)))
+				enqueueCTP(promotionStrategyOne.Namespace, utils.ChangeTransferPolicyNameForEnvironment(promotionStrategyOne.Name, testBranchDevelopment))
+				enqueueCTP(promotionStrategyTwo.Namespace, utils.ChangeTransferPolicyNameForEnvironment(promotionStrategyTwo.Name, testBranchDevelopment))
 			}
 
 			// First PROVE both notes actually load and carry their OWN app's dry SHA. This
@@ -1835,7 +1836,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 		It("should keep an unchanged app at steady state while the other app receives a change", func() {
 			activeRef := "origin/" + testBranchDevelopment
-			ctpOneName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategyOne.Name, testBranchDevelopment))
+			ctpOneName := utils.ChangeTransferPolicyNameForEnvironment(promotionStrategyOne.Name, testBranchDevelopment)
 
 			gitPath, err := cloneTestRepo(ctx, gitRepo)
 			Expect(err).NotTo(HaveOccurred())
@@ -1977,25 +1978,25 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Make sure ctp's are created and the associated PRs
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpDev.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch))))
+					g.Expect(ctpDev.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpStaging.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch))))
+					g.Expect(ctpStaging.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpProd.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch))))
+					g.Expect(ctpProd.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Adding a pending commit")
@@ -2057,7 +2058,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -2092,7 +2093,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -2107,7 +2108,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -2147,19 +2148,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Checking that all the ChangeTransferPolicies and PRs are created and in their proper state")
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -2283,7 +2284,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						g.Expect(err).To(Succeed())
 
 						err = k8sClient.Get(ctx, types.NamespacedName{
-							Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+							Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 							Namespace: typeNamespacedName.Namespace,
 						}, &ctpDev)
 						g.Expect(err).To(Succeed())
@@ -2338,7 +2339,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 						sha = strings.TrimSpace(sha)
 
 						err = k8sClient.Get(ctx, types.NamespacedName{
-							Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+							Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 							Namespace: typeNamespacedName.Namespace,
 						}, &ctpStaging)
 						g.Expect(err).To(Succeed())
@@ -2439,25 +2440,25 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Make sure ctp's are created and the associated PRs
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpDev.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch))))
+					g.Expect(ctpDev.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpStaging.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch))))
+					g.Expect(ctpStaging.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpProd.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch))))
+					g.Expect(ctpProd.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Adding a pending commit")
@@ -2477,7 +2478,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Dev CTP's active dry sha should be the one we committed.
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -2501,7 +2502,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Updating the commit status for the development environment to success")
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -2547,7 +2548,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -2562,7 +2563,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -2661,7 +2662,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Make sure proposed commits are created and the associated PRs
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -2671,7 +2672,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpDev.Status.PullRequest.Url).To(ContainSubstring("localhost"))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -2681,7 +2682,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpStaging.Status.PullRequest.Url).To(ContainSubstring("localhost"))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -2723,7 +2724,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -2754,7 +2755,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -2769,7 +2770,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -2783,7 +2784,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -2916,19 +2917,19 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Make sure proposed commits are created and the associated PRs
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -2966,7 +2967,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3125,25 +3126,25 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Make sure CTP's are created
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpDev.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch))))
+					g.Expect(ctpDev.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpStaging.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch))))
+					g.Expect(ctpStaging.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpProd.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch))))
+					g.Expect(ctpProd.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Adding a pending commit")
@@ -3192,7 +3193,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Updating the development Argo CD application to synced and health we should close staging PR")
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3241,7 +3242,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				lastTransitionTime := metav1.Now()
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -3383,25 +3384,25 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Make sure CTP's are created
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpDev.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch))))
+					g.Expect(ctpDev.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpStaging.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch))))
+					g.Expect(ctpStaging.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
-					g.Expect(ctpProd.Name).To(Equal(utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch))))
+					g.Expect(ctpProd.Name).To(Equal(utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Adding a pending commit")
@@ -3450,7 +3451,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				By("Updating the development Argo CD application to synced and health we should close staging PR")
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3499,7 +3500,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				lastTransitionTime := metav1.Now()
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -3601,7 +3602,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				Eventually(func(g Gomega) {
 					// Make sure proposed commits are created and the associated PRs
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3611,7 +3612,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpDev.Status.PullRequest.Url).To(ContainSubstring("localhost"))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -3621,7 +3622,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(ctpStaging.Status.PullRequest.Url).To(ContainSubstring("localhost"))
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -3655,7 +3656,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3672,7 +3673,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3703,7 +3704,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3718,7 +3719,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -3732,7 +3733,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -3749,7 +3750,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 
 					// Check that the proposed commit has the correct sha, aka it has reconciled at least once since adding new commits
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -3779,7 +3780,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
@@ -3795,7 +3796,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(errors.IsNotFound(err)).To(BeTrue())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -3810,7 +3811,7 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpProd)
 					g.Expect(err).To(Succeed())
@@ -3877,6 +3878,176 @@ var _ = Describe("PromotionStrategy Controller", func() {
 					g.Expect(promotionStrategy.Status.Environments[2].PullRequest).To(Not(BeNil()))
 				}, constants.EventuallyTimeout).Should(Succeed())
 			})
+		})
+	})
+
+	// docs/upgrading.md (0.52, ChangeTransferPolicy names) describes this transition; keep the two in step.
+	Context("When ChangeTransferPolicies move from legacy names", func() {
+		It("keeps a busy legacy policy until its promotion merges, switches, and survives a rollback", func() {
+			name, scmSecret, scmProvider, gitRepo, _, _, ps := promotionStrategyResource(ctx, "ctp-rename", "default")
+			ps.Spec.Environments[0].AutoMerge = new(false)
+			psKey := types.NamespacedName{Name: name, Namespace: "default"}
+			legacyName := utils.LegacyChangeTransferPolicyName(name, testBranchDevelopment)
+			newName := utils.ChangeTransferPolicyNameForEnvironment(name, testBranchDevelopment)
+			Expect(legacyName).NotTo(Equal(newName))
+			legacyKey := types.NamespacedName{Name: legacyName, Namespace: "default"}
+			newKey := types.NamespacedName{Name: newName, Namespace: "default"}
+
+			// rollBack makes the strategy, and the policy it creates, name objects the way releases before
+			// 0.52 did; upgrade undoes it.
+			rollBack := func() {
+				legacyChangeTransferPolicyNameStrategies.Store(psKey, struct{}{})
+				for _, env := range ps.Spec.Environments {
+					legacyPullRequestNamePolicies.Store(types.NamespacedName{
+						Name:      utils.LegacyChangeTransferPolicyName(name, env.Branch),
+						Namespace: "default",
+					}, struct{}{})
+				}
+			}
+			upgrade := func() {
+				legacyChangeTransferPolicyNameStrategies.Delete(psKey)
+				for _, env := range ps.Spec.Environments {
+					legacyPullRequestNamePolicies.Delete(types.NamespacedName{
+						Name:      utils.LegacyChangeTransferPolicyName(name, env.Branch),
+						Namespace: "default",
+					})
+				}
+			}
+			// collectGarbage deletes this strategy's PullRequests whose controlling policy is gone, as the garbage
+			// collector would; envtest runs none.
+			collectGarbage := func() {
+				var prs promoterv1alpha1.PullRequestList
+				Expect(k8sClient.List(ctx, &prs, client.InNamespace("default"),
+					client.MatchingLabels{promoterv1alpha1.PromotionStrategyLabel: utils.KubeSafeLabel(name)})).To(Succeed())
+				for i := range prs.Items {
+					owner := metav1.GetControllerOf(&prs.Items[i])
+					Expect(owner).NotTo(BeNil())
+					var ctp promoterv1alpha1.ChangeTransferPolicy
+					err := k8sClient.Get(ctx, types.NamespacedName{Name: owner.Name, Namespace: "default"}, &ctp)
+					if errors.IsNotFound(err) || (err == nil && ctp.UID != owner.UID) {
+						Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &prs.Items[i]))).To(Succeed())
+					}
+				}
+			}
+			DeferCleanup(upgrade)
+			setAutoMerge := func(autoMerge bool) {
+				Eventually(func(g Gomega) {
+					var live promoterv1alpha1.PromotionStrategy
+					g.Expect(k8sClient.Get(ctx, psKey, &live)).To(Succeed())
+					live.Spec.Environments[0].AutoMerge = new(autoMerge)
+					g.Expect(k8sClient.Update(ctx, &live)).To(Succeed())
+				}, constants.EventuallyTimeout).Should(Succeed())
+			}
+			// reconcileStrategy wakes the strategy through an update of a policy it owns.
+			reconcileStrategy := func(policy types.NamespacedName) {
+				patch := fmt.Sprintf(`{"metadata":{"annotations":{"test.promoter.argoproj.io/touched":%q}}}`, time.Now().String())
+				Expect(k8sClient.Patch(ctx, &promoterv1alpha1.ChangeTransferPolicy{Name: policy.Name, Namespace: policy.Namespace},
+					client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
+			}
+			openPullRequest := func(owner types.NamespacedName) promoterv1alpha1.PullRequest {
+				GinkgoHelper()
+				var pr promoterv1alpha1.PullRequest
+				Eventually(func(g Gomega) {
+					var ctp promoterv1alpha1.ChangeTransferPolicy
+					g.Expect(k8sClient.Get(ctx, owner, &ctp)).To(Succeed())
+					var prs promoterv1alpha1.PullRequestList
+					g.Expect(k8sClient.List(ctx, &prs, ctpPullRequestListOptions(&ctp))).To(Succeed())
+					g.Expect(prs.Items).To(HaveLen(1))
+					pr = prs.Items[0]
+					g.Expect(metav1.IsControlledBy(&pr, &ctp)).To(BeTrue())
+					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+					g.Expect(pr.Status.ID).NotTo(BeEmpty())
+				}, constants.EventuallyTimeout).Should(Succeed())
+				return pr
+			}
+			expectOnlyPolicy := func(live, gone types.NamespacedName, activeDrySha string) {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					g.Expect(errors.IsNotFound(k8sClient.Get(ctx, gone, &promoterv1alpha1.ChangeTransferPolicy{}))).To(BeTrue())
+					var ctp promoterv1alpha1.ChangeTransferPolicy
+					g.Expect(k8sClient.Get(ctx, live, &ctp)).To(Succeed())
+					g.Expect(ctp.Status.Active.Dry.Sha).To(Equal(activeDrySha))
+				}, constants.EventuallyTimeout).Should(Succeed())
+			}
+
+			rollBack()
+			setupInitialTestGitRepoOnServer(ctx, gitRepo)
+			Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+			Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+			Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
+			createDependentsSuccessfulCommitStatus(ctx, ps)
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+			gitPath, err := os.MkdirTemp("", "*")
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
+
+			By("Waiting for the strategy to create its policies under legacy names")
+			Eventually(func(g Gomega) {
+				for _, env := range ps.Spec.Environments {
+					var ctp promoterv1alpha1.ChangeTransferPolicy
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name:      utils.LegacyChangeTransferPolicyName(name, env.Branch),
+						Namespace: "default",
+					}, &ctp)).To(Succeed())
+					g.Expect(ctp.Status.Active.Hydrated.Sha).NotTo(BeEmpty())
+				}
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Opening a promotion under the legacy policy name")
+			firstDrySha, _ := makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+			legacyPR := openPullRequest(legacyKey)
+
+			By("Upgrading while that promotion is open")
+			upgrade()
+			reconcileStrategy(legacyKey)
+			Consistently(func(g Gomega) {
+				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, newKey, &promoterv1alpha1.ChangeTransferPolicy{}))).To(BeTrue())
+				var ctp promoterv1alpha1.ChangeTransferPolicy
+				g.Expect(k8sClient.Get(ctx, legacyKey, &ctp)).To(Succeed())
+				g.Expect(ctp.DeletionTimestamp.IsZero()).To(BeTrue())
+				var pr promoterv1alpha1.PullRequest
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(&legacyPR), &pr)).To(Succeed())
+				g.Expect(pr.UID).To(Equal(legacyPR.UID))
+				g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+			}, 5*time.Second).Should(Succeed())
+
+			By("Merging it, after which the strategy switches to the new policy name")
+			setAutoMerge(true)
+			expectOnlyPolicy(newKey, legacyKey, firstDrySha)
+
+			By("Checking the new policy's history is rebuilt from git and includes that promotion")
+			Eventually(func(g Gomega) {
+				var history promoterv1alpha1.ChangeTransferPolicyHistory
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      utils.GetChangeTransferPolicyHistoryName(newName),
+					Namespace: "default",
+				}, &history)).To(Succeed())
+				g.Expect(history.Status.History).NotTo(BeEmpty())
+				g.Expect(history.Status.History[0].Active.Dry.Sha).To(Equal(firstDrySha))
+				g.Expect(history.Status.History[0].PullRequest).NotTo(BeNil())
+				g.Expect(history.Status.History[0].PullRequest.ID).To(Equal(legacyPR.Status.ID))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Opening a promotion under the new policy name")
+			setAutoMerge(false)
+			secondDrySha, _ := makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+			newPR := openPullRequest(newKey)
+
+			By("Rolling back while that promotion is open")
+			rollBack()
+			reconcileStrategy(newKey)
+			Eventually(func(g Gomega) {
+				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, newKey, &promoterv1alpha1.ChangeTransferPolicy{}))).To(BeTrue())
+				g.Expect(k8sClient.Get(ctx, legacyKey, &promoterv1alpha1.ChangeTransferPolicy{})).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+			collectGarbage()
+
+			By("Checking the earlier release opens its own pull request and merges it")
+			rolledBackPR := openPullRequest(legacyKey)
+			Expect(rolledBackPR.UID).NotTo(Equal(newPR.UID))
+			setAutoMerge(true)
+			expectOnlyPolicy(legacyKey, newKey, secondDrySha)
 		})
 	})
 })
@@ -4186,7 +4357,7 @@ var _ = Describe("PromotionStrategy orderCommitStatusRef resolution", func() {
 
 		Eventually(func(g Gomega) {
 			var ctp promoterv1alpha1.ChangeTransferPolicy
-			ctpName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(name, testBranchDevelopment))
+			ctpName := utils.ChangeTransferPolicyNameForEnvironment(name, testBranchDevelopment)
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ctpName, Namespace: "default"}, &ctp)).To(Succeed())
 			found := false
 			for _, sel := range ctp.Spec.ProposedCommitStatuses {
@@ -4258,13 +4429,13 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				By("Waiting for ChangeTransferPolicies to be created")
 				Eventually(func(g Gomega) {
 					err := k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)
 					g.Expect(err).To(Succeed())
 
 					err = k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)
 					g.Expect(err).To(Succeed())
@@ -4497,9 +4668,9 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 					err := k8sClient.Get(ctx, typeNamespacedName, promotionStrategy)
 					g.Expect(err).To(Succeed())
 
-					oldCtpDevName = utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, "environments/development"))
-					oldCtpStagingName = utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, "environments/staging"))
-					oldCtpProdName = utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, "environments/production"))
+					oldCtpDevName = utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, "environments/development")
+					oldCtpStagingName = utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, "environments/staging")
+					oldCtpProdName = utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, "environments/production")
 
 					oldCtpDev := &promoterv1alpha1.ChangeTransferPolicy{}
 					err = k8sClient.Get(ctx, types.NamespacedName{
@@ -4554,7 +4725,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				newCtpProd := &promoterv1alpha1.ChangeTransferPolicy{}
 
 				Eventually(func(g Gomega) {
-					newCtpDevName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchDevelopment))
+					newCtpDevName := utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchDevelopment)
 					err := k8sClient.Get(ctx, types.NamespacedName{
 						Name:      newCtpDevName,
 						Namespace: "default",
@@ -4562,7 +4733,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 					g.Expect(err).To(Succeed())
 					g.Expect(newCtpDev.Spec.ActiveBranch).To(Equal(testBranchDevelopment))
 
-					newCtpStagingName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchStaging))
+					newCtpStagingName := utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchStaging)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      newCtpStagingName,
 						Namespace: "default",
@@ -4570,7 +4741,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 					g.Expect(err).To(Succeed())
 					g.Expect(newCtpStaging.Spec.ActiveBranch).To(Equal(testBranchStaging))
 
-					newCtpProdName := utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchProduction))
+					newCtpProdName := utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchProduction)
 					err = k8sClient.Get(ctx, types.NamespacedName{
 						Name:      newCtpProdName,
 						Namespace: "default",
@@ -4689,7 +4860,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				g.Expect(err).To(Succeed())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchDevelopment)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchDevelopment),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpDev)
 				g.Expect(err).To(Succeed())
@@ -4698,7 +4869,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				g.Expect(ctpDev.Status.PullRequest.ID).ToNot(BeZero())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchStaging)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchStaging),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpStaging)
 				g.Expect(err).To(Succeed())
@@ -4707,7 +4878,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				g.Expect(ctpStaging.Status.PullRequest.ID).ToNot(BeZero())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchProduction)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchProduction),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpProd)
 				g.Expect(err).To(Succeed())
@@ -4729,7 +4900,7 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 				}, &pullRequestStaging)
 				g.Expect(err).To(Succeed())
 
-				ctpProdName = utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, testBranchProduction))
+				ctpProdName = utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, testBranchProduction)
 				prProdName = scmTarget.prName(gitRepo, ctpProd.Spec.ProposedBranch, ctpProd.Spec.ActiveBranch)
 				err = k8sClient.Get(ctx, types.NamespacedName{
 					Name:      prProdName,
@@ -4868,14 +5039,14 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 			By("Waiting for ChangeTransferPolicies to be created and reconciled")
 			Eventually(func(g Gomega) {
 				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpDev)
 				g.Expect(err).To(Succeed())
 				g.Expect(ctpDev.Status.Active.Dry.Sha).NotTo(BeEmpty())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpStaging)
 				g.Expect(err).To(Succeed())
@@ -5043,14 +5214,14 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 			By("Waiting for ChangeTransferPolicies to be created and reconciled")
 			Eventually(func(g Gomega) {
 				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpDev)
 				g.Expect(err).To(Succeed())
 				g.Expect(ctpDev.Status.Active.Dry.Sha).NotTo(BeEmpty())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpStaging)
 				g.Expect(err).To(Succeed())
@@ -5187,21 +5358,21 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 			var ctpProd promoterv1alpha1.ChangeTransferPolicy
 			Eventually(func(g Gomega) {
 				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpDev)
 				g.Expect(err).To(Succeed())
 				g.Expect(ctpDev.Status.Active.Dry.Sha).NotTo(BeEmpty())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpStaging)
 				g.Expect(err).To(Succeed())
 				g.Expect(ctpStaging.Status.Active.Dry.Sha).NotTo(BeEmpty())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpProd)
 				g.Expect(err).To(Succeed())
@@ -5373,21 +5544,21 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 			var ctpProd promoterv1alpha1.ChangeTransferPolicy
 			Eventually(func(g Gomega) {
 				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpDev)
 				g.Expect(err).To(Succeed())
 				g.Expect(ctpDev.Status.Active.Dry.Sha).NotTo(BeEmpty())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpStaging)
 				g.Expect(err).To(Succeed())
 				g.Expect(ctpStaging.Status.Active.Dry.Sha).NotTo(BeEmpty())
 
 				err = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+					Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch),
 					Namespace: typeNamespacedName.Namespace,
 				}, &ctpProd)
 				g.Expect(err).To(Succeed())
@@ -5548,12 +5719,12 @@ var _ = Describe("PromotionStrategy Bug Tests", func() {
 			waitForCTPs := func() {
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpDev)).To(Succeed())
 					g.Expect(ctpDev.Status.Active.Dry.Sha).NotTo(BeEmpty())
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-						Name:      utils.KubeSafeUniqueName(utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Name:      utils.ChangeTransferPolicyNameForEnvironment(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch),
 						Namespace: typeNamespacedName.Namespace,
 					}, &ctpStaging)).To(Succeed())
 					g.Expect(ctpStaging.Status.Active.Dry.Sha).NotTo(BeEmpty())
@@ -6781,4 +6952,117 @@ var _ = Describe("Child creation instance-id label propagation", func() {
 		// History, pull request, and an adopted RestoreActiveCommit.
 		Entry("changetransferpolicy_controller.go", "changetransferpolicy_controller.go", 3),
 	)
+})
+
+var _ = Describe("PromotionStrategy changeTransferPolicyName", func() {
+	const (
+		namespace = "default"
+		branch    = "environment/dev"
+	)
+	var (
+		ps         *promoterv1alpha1.PromotionStrategy
+		newName    string
+		legacyName string
+	)
+
+	BeforeEach(func() {
+		ps = &promoterv1alpha1.PromotionStrategy{Name: "app", Namespace: namespace, UID: "app-uid"}
+		newName = utils.ChangeTransferPolicyNameForEnvironment(ps.Name, branch)
+		legacyName = utils.LegacyChangeTransferPolicyName(ps.Name, branch)
+		Expect(newName).NotTo(Equal(legacyName))
+	})
+
+	policy := func(name, activeBranch string, controller *promoterv1alpha1.PromotionStrategy) *promoterv1alpha1.ChangeTransferPolicy {
+		return &promoterv1alpha1.ChangeTransferPolicy{
+			Name:      name,
+			Namespace: namespace,
+			UID:       types.UID(name + "-uid"),
+			Labels:    map[string]string{promoterv1alpha1.PromotionStrategyLabel: utils.KubeSafeLabel(controller.Name)},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: promoterv1alpha1.GroupVersion.String(),
+				Kind:       "PromotionStrategy",
+				Name:       controller.Name,
+				UID:        controller.UID,
+				Controller: new(true),
+			}},
+			Spec: promoterv1alpha1.ChangeTransferPolicySpec{ActiveBranch: activeBranch},
+		}
+	}
+	pullRequestOf := func(ctp *promoterv1alpha1.ChangeTransferPolicy) *promoterv1alpha1.PullRequest {
+		return &promoterv1alpha1.PullRequest{
+			Name:      ctp.Name + "-pr",
+			Namespace: namespace,
+			Labels: map[string]string{
+				promoterv1alpha1.PromotionStrategyLabel:    ctp.Labels[promoterv1alpha1.PromotionStrategyLabel],
+				promoterv1alpha1.ChangeTransferPolicyLabel: utils.KubeSafeLabel(ctp.Name),
+				promoterv1alpha1.EnvironmentLabel:          utils.KubeSafeLabel(ctp.Spec.ActiveBranch),
+			},
+		}
+	}
+	restoreFor := func(deleting bool) *promoterv1alpha1.RestoreActiveCommit {
+		rc := &promoterv1alpha1.RestoreActiveCommit{
+			Name:      "restore",
+			Namespace: namespace,
+			Spec: promoterv1alpha1.RestoreActiveCommitSpec{
+				PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: ps.Name},
+				Branch:               branch,
+			},
+		}
+		if deleting {
+			rc.Finalizers = []string{promoterv1alpha1.RestoreActiveCommitFinalizer}
+			rc.DeletionTimestamp = new(metav1.Now())
+		}
+		return rc
+	}
+	resolve := func(objs ...client.Object) string {
+		GinkgoHelper()
+		r := &PromotionStrategyReconciler{Client: ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(objs...).Build()}
+		got, err := r.changeTransferPolicyName(context.Background(), ps, branch)
+		Expect(err).NotTo(HaveOccurred())
+		return got
+	}
+
+	It("uses the new name when no policy exists", func() {
+		Expect(resolve()).To(Equal(newName))
+	})
+
+	It("keeps a legacy-named policy that has a PullRequest", func() {
+		legacy := policy(legacyName, branch, ps)
+		Expect(resolve(legacy, pullRequestOf(legacy))).To(Equal(legacyName))
+	})
+
+	It("keeps a legacy-named policy that a RestoreActiveCommit selects", func() {
+		Expect(resolve(policy(legacyName, branch, ps), restoreFor(false))).To(Equal(legacyName))
+	})
+
+	It("keeps a legacy-named policy while a RestoreActiveCommit that selects it is being deleted", func() {
+		Expect(resolve(policy(legacyName, branch, ps), restoreFor(true))).To(Equal(legacyName))
+	})
+
+	It("switches from an idle legacy-named policy", func() {
+		Expect(resolve(policy(legacyName, branch, ps))).To(Equal(newName))
+	})
+
+	It("does not keep a legacy-named policy that is being deleted", func() {
+		legacy := policy(legacyName, branch, ps)
+		legacy.Finalizers = []string{"test.promoter.argoproj.io/hold"}
+		legacy.DeletionTimestamp = new(metav1.Now())
+		Expect(resolve(legacy, pullRequestOf(legacy))).To(Equal(newName))
+	})
+
+	It("does not keep a legacy-named policy that another strategy controls", func() {
+		other := &promoterv1alpha1.PromotionStrategy{Name: "app.v2", Namespace: namespace, UID: "other-uid"}
+		legacy := policy(legacyName, branch, other)
+		Expect(resolve(legacy, pullRequestOf(legacy))).To(Equal(newName))
+	})
+
+	It("does not keep a legacy-named policy that this strategy uses for a colliding branch", func() {
+		legacy := policy(legacyName, "environment-dev", ps)
+		Expect(resolve(legacy, pullRequestOf(legacy))).To(Equal(newName))
+	})
+
+	It("uses the new name once a policy exists under it", func() {
+		legacy := policy(legacyName, branch, ps)
+		Expect(resolve(policy(newName, branch, ps), legacy, pullRequestOf(legacy))).To(Equal(newName))
+	})
 })

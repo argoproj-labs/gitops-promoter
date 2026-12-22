@@ -42,6 +42,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -106,9 +107,12 @@ var (
 	webhookReceiverPort int
 	scheme              = utils.GetScheme()
 	enqueueCTP          CTPEnqueueFunc // Function to enqueue CTP reconciliation requests
-	// legacyPullRequestNamePolicies holds the UIDs of ChangeTransferPolicies that name their PullRequest the
+	// legacyPullRequestNamePolicies holds the keys of ChangeTransferPolicies that name their PullRequest the
 	// way releases before 0.52 did, to test recovery from a rollback.
 	legacyPullRequestNamePolicies sync.Map
+	// legacyChangeTransferPolicyNameStrategies holds the keys of PromotionStrategies that name their
+	// ChangeTransferPolicies the way releases before 0.52 did, to test recovery from a rollback.
+	legacyChangeTransferPolicyNameStrategies sync.Map
 	// settingsMgr is the manager the suite's reconcilers use. It reads
 	// ControllerConfiguration from the informer cache, not the API.
 	settingsMgr *settings.Manager
@@ -248,7 +252,7 @@ var _ = SynchronizedBeforeSuite(func() {
 		EnqueuePR:   prReconciler.GetEnqueueFunc(),
 		EnqueueCTPH: ctphReconciler.GetEnqueueFunc(),
 		legacyPullRequestNameOnly: func(ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
-			_, ok := legacyPullRequestNamePolicies.Load(ctp.UID)
+			_, ok := legacyPullRequestNamePolicies.Load(types.NamespacedName{Namespace: ctp.Namespace, Name: ctp.Name})
 			return ok
 		},
 	}
@@ -289,6 +293,10 @@ var _ = SynchronizedBeforeSuite(func() {
 		Recorder:    k8sManager.GetEventRecorder("PromotionStrategy"),
 		SettingsMgr: settingsMgr,
 		EnqueueCTP:  ctpReconciler.GetEnqueueFunc(),
+		legacyChangeTransferPolicyNameOnly: func(ps *promoterv1alpha1.PromotionStrategy) bool {
+			_, ok := legacyChangeTransferPolicyNameStrategies.Load(types.NamespacedName{Namespace: ps.Namespace, Name: ps.Name})
+			return ok
+		},
 	}).SetupWithManager(ctx, k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
