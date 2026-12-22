@@ -228,7 +228,8 @@ const DetailDrawer: React.FC<{
       : null;
   const releaseRestoreSha = env?.restore?.restoreSha;
   const releaseCommand =
-    canShowReleaseCommand(cell, env?.restore) &&
+    env &&
+    canShowReleaseCommand(cell, env) &&
     releaseRestoreSha &&
     namespace &&
     promotionStrategyName

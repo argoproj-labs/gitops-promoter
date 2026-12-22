@@ -59,6 +59,11 @@ export interface EnvColumn {
   instanceId?: string;
   /** The ChangeTransferPolicy's status.restore, for the release command. */
   restore?: Environment['restore'];
+  /**
+   * True while a RestoreActiveCommit for this environment exists. It can be ahead of `restore`, which
+   * the ChangeTransferPolicy updates on its next successful reconcile.
+   */
+  restorePending?: boolean;
   autoMerge: boolean;
   color: string;
   liveCommit?: Commit;
