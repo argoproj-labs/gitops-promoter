@@ -1773,7 +1773,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 
 				// The promotion is still pending, so the moment this PullRequest object disappears the CTP
 				// creates another one with the same name and copies that successor's open status over the
-				// unknown state. Hold the original with a test finalizer: reconcilePullRequest skips a
+				// unknown state. Hold the original with a test finalizer: applyPullRequest skips a
 				// terminating PullRequest, so unknown stays on the CTP for the assertions below.
 				retainPullRequest(ctx, prKey)
 
@@ -5134,7 +5134,7 @@ var _ = Describe("handlePRFinalizerRemoval early promotion history note", func()
 	})
 })
 
-var _ = Describe("reconcilePullRequest with a merged or terminating PullRequest", func() {
+var _ = Describe("applyPullRequest with a merged or terminating PullRequest", func() {
 	var name string
 	var scmSecret *v1.Secret
 	var scmProvider *promoterv1alpha1.ScmProvider
@@ -5276,7 +5276,7 @@ var _ = Describe("reconcilePullRequest with a merged or terminating PullRequest"
 			g.Expect(livePR.Status.State).To(Equal(promoterv1alpha1.PullRequestMerged))
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.reconcilePullRequest(ctx, ctp, gitOps, revertGate{})
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
@@ -5292,7 +5292,7 @@ var _ = Describe("reconcilePullRequest with a merged or terminating PullRequest"
 			g.Expect(livePR.DeletionTimestamp.IsZero()).To(BeFalse())
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.reconcilePullRequest(ctx, ctp, gitOps, revertGate{})
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
@@ -5307,7 +5307,7 @@ var _ = Describe("reconcilePullRequest with a merged or terminating PullRequest"
 			g.Expect(k8sClient.Status().Update(ctx, &livePR)).To(Succeed())
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.reconcilePullRequest(ctx, ctp, gitOps, revertGate{})
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))

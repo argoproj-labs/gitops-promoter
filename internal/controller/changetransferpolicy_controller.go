@@ -245,7 +245,25 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 	}
 
-	pr, err := r.reconcilePullRequest(ctx, &ctp, gitOperations, gate)
+	if ctp.Status.Proposed.Dry.Sha == ctp.Status.Active.Dry.Sha {
+		logger.V(4).Info("No promotion needed - active branch already has proposed changes",
+			"activeDrySha", ctp.Status.Active.Dry.Sha,
+			"proposedDrySha", ctp.Status.Proposed.Dry.Sha)
+		// If there's a PullRequest resource, enqueue it so it quickly realizes it's already merged
+		// (thus the matching active/proposed dry shas) and gets cleaned up.
+		r.enqueuePullRequestsForCTP(ctx, &ctp)
+		return r.requeueResult(ctx)
+	}
+
+	skip, err := r.skipPullRequestAfterRevert(ctx, &ctp, gate, gitOperations)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to check whether a restore holds the pull request: %w", err)
+	}
+	if skip {
+		return r.requeueResult(ctx)
+	}
+
+	pr, err := r.applyPullRequest(ctx, &ctp, gate)
 	if pr != nil {
 		utils.InheritNotReadyConditionFromObjects(&ctp, promoterConditions.PullRequestNotReady, pr)
 	}
@@ -253,14 +271,16 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, err
 	}
 
+	return r.requeueResult(ctx)
+}
+
+// requeueResult is the result of a reconcile that finished its work: come back after the configured interval.
+func (r *ChangeTransferPolicyReconciler) requeueResult(ctx context.Context) (ctrl.Result, error) {
 	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.ChangeTransferPolicyConfiguration](ctx, r.SettingsMgr)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get global promotion configuration: %w", err)
 	}
-
-	return ctrl.Result{
-		RequeueAfter: requeueDuration,
-	}, nil
+	return ctrl.Result{RequeueAfter: requeueDuration}, nil
 }
 
 // getFirstTrailerValue returns the first value for a given trailer key, or an empty string if not found.
@@ -963,7 +983,7 @@ func (r *ChangeTransferPolicyReconciler) handlePRFinalizerRemoval(ctx context.Co
 		"prID", livePR.Status.ID,
 		"prState", livePR.Status.State)
 
-	prApply := pullRequestApplyOwnedByChangeTransferPolicy(&livePR, nil, false)
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(&livePR, false)
 	prObj := &promoterv1alpha1.PullRequest{}
 	prObj.Name = livePR.Name
 	prObj.Namespace = livePR.Namespace
@@ -1252,19 +1272,14 @@ func ownerReferenceToApply(ref metav1.OwnerReference) *acmetav1.OwnerReferenceAp
 // PullRequests it manages (labels, owner references, spec, and optionally the CTP PullRequest finalizer).
 // When includeCTPFinalizer is false, the CTP finalizer is omitted so SSA withdraws this field manager's claim and
 // the entry is removed from the live object.
-func pullRequestApplyOwnedByChangeTransferPolicy(pr *promoterv1alpha1.PullRequest, specStateOverride *promoterv1alpha1.PullRequestState, includeCTPFinalizer bool) *acv1alpha1.PullRequestApplyConfiguration {
-	specState := pr.Spec.State
-	if specStateOverride != nil {
-		specState = *specStateOverride
-	}
-
+func pullRequestApplyOwnedByChangeTransferPolicy(pr *promoterv1alpha1.PullRequest, includeCTPFinalizer bool) *acv1alpha1.PullRequestApplyConfiguration {
 	prSpec := acv1alpha1.PullRequestSpec().
 		WithRepositoryReference(acv1alpha1.ObjectReference().WithName(pr.Spec.RepositoryReference.Name)).
 		WithTitle(pr.Spec.Title).
 		WithTargetBranch(pr.Spec.TargetBranch).
 		WithSourceBranch(pr.Spec.SourceBranch).
 		WithMergeSha(pr.Spec.MergeSha).
-		WithState(specState)
+		WithState(pr.Spec.State)
 
 	if pr.Spec.Description != "" {
 		prSpec = prSpec.WithDescription(pr.Spec.Description)
@@ -1377,7 +1392,7 @@ func (r *ChangeTransferPolicyReconciler) handleCTPCleanupOnDelete(ctx context.Co
 		logger.Info("Removing ChangeTransferPolicy PullRequest finalizer during ChangeTransferPolicy deletion",
 			"pullRequest", livePR.Name)
 
-		prApply := pullRequestApplyOwnedByChangeTransferPolicy(&livePR, nil, false)
+		prApply := pullRequestApplyOwnedByChangeTransferPolicy(&livePR, false)
 		prObj := &promoterv1alpha1.PullRequest{}
 		prObj.Name = livePR.Name
 		prObj.Namespace = livePR.Namespace
@@ -1438,155 +1453,33 @@ func pullRequestStatusFreezesSpec(pr *promoterv1alpha1.PullRequest) bool {
 	}
 }
 
-// pullRequestPlan is what a reconcile wants for the spec of this policy's PullRequest, before the merge
-// decision.
-type pullRequestPlan struct {
-	// existing is the live PullRequest the plan is about. nil when there is none.
-	existing *promoterv1alpha1.PullRequest
-	// draft is the PullRequest to apply, carrying existing's spec.state (open for a new one). nil when
-	// this reconcile leaves the spec as it is.
-	draft *promoterv1alpha1.PullRequest
-	// frozen reports that existing has a terminal status or is terminating, so its spec is a history
-	// snapshot that must not be refreshed.
-	frozen bool
-}
-
-// findPullRequest returns the one PullRequest this policy owns, or nil when it has none.
-func (r *ChangeTransferPolicyReconciler) findPullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) (*promoterv1alpha1.PullRequest, error) {
-	prl := &promoterv1alpha1.PullRequestList{}
-	if err := r.List(ctx, prl, ctpPullRequestListOptions(ctp)); err != nil {
-		return nil, fmt.Errorf("failed to list PullRequests for ChangeTransferPolicy %s and Environment %s: %w", ctp.Name, ctp.Spec.ActiveBranch, err)
-	}
-	if len(prl.Items) > 1 {
-		return nil, tooManyPRsError(prl)
-	}
-	if len(prl.Items) == 0 {
-		return nil, nil
-	}
-	return &prl.Items[0], nil
-}
-
-// reconcilePullRequest is the only place a reconcile writes this policy's PullRequest. It reads the
-// PullRequest once, works out the spec it wants (planPullRequest) and whether to ask for the merge
-// (autoMergeAllowed, pullRequestReadyToMerge), and applies the result in one Server-Side Apply.
+// applyPullRequest creates or updates the PullRequest for the proposed change, and asks for its merge when
+// shouldMergePullRequest allows it. It is the only place a reconcile writes the PullRequest's spec, and it
+// writes it in one Server-Side Apply.
 //
 // It returns the PullRequest whose Ready condition the policy inherits, which can be non-nil together
 // with an error.
-func (r *ChangeTransferPolicyReconciler) reconcilePullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations, gate revertGate) (*promoterv1alpha1.PullRequest, error) {
+func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate) (*promoterv1alpha1.PullRequest, error) {
 	logger := log.FromContext(ctx)
-
-	listed, err := r.findPullRequest(ctx, ctp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to merge pull requests: %w", err)
-	}
-
-	plan, err := r.planPullRequest(ctx, ctp, gitOperations, gate, listed)
-	if err != nil {
-		return nil, fmt.Errorf("failed to set promotion state: %w", err)
-	}
-
-	// The merge decision reads the spec this reconcile is about to apply and the status the SCM last
-	// reported. A PullRequest created by this reconcile has no status yet, so it is never merged here.
-	desired := plan.draft
-	if desired == nil {
-		desired = plan.existing
-	}
-	var merge, mergeConsidered bool
-	var mergeErr error
-	if plan.existing != nil && r.autoMergeAllowed(ctx, ctp, gate) {
-		mergeConsidered = true
-		merge, mergeErr = pullRequestReadyToMerge(ctx, ctp, desired, plan.existing)
-		if mergeErr != nil {
-			mergeErr = fmt.Errorf("failed to merge pull requests: %w", mergeErr)
-		}
-	}
-
-	if plan.draft == nil && !merge {
-		// Nothing to write.
-		if mergeErr != nil {
-			return nil, mergeErr
-		}
-		if plan.frozen || mergeConsidered {
-			return plan.existing, nil
-		}
-		return nil, nil
-	}
-
-	var stateOverride *promoterv1alpha1.PullRequestState
-	if merge {
-		stateOverride = ptr.To(promoterv1alpha1.PullRequestMerged)
-	}
-	prApply := pullRequestApplyOwnedByChangeTransferPolicy(desired, stateOverride, true)
-
-	// Apply using Server-Side Apply with Patch to get the result directly
-	pr := &promoterv1alpha1.PullRequest{}
-	pr.Name = desired.Name
-	pr.Namespace = desired.Namespace
-	if err = r.Patch(ctx, pr, utils.ApplyPatch{ApplyConfig: prApply}, client.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), client.ForceOwnership); err != nil {
-		if plan.draft == nil {
-			return nil, fmt.Errorf("failed to merge pull requests: failed to apply PR %q state to merged: %w", desired.Name, err)
-		}
-		return nil, fmt.Errorf("failed to set promotion state: failed to apply PullRequest %q: %w", desired.Name, err)
-	}
-
-	// Log and emit events
-	if plan.existing == nil {
-		r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestCreatedReason, "CreatingPullRequest", constants.PullRequestCreatedMessage, pr.Name)
-		logger.V(4).Info("Created pull request", "pullRequest", pr.Name)
-	} else {
-		logger.V(4).Info("Applied pull request", "pullRequest", pr.Name)
-	}
-	if merge {
-		r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestMergedReason, "MergingPullRequest", constants.PullRequestMergedMessage, pr.Name)
-		logger.Info("Merged pull request")
-	}
-
-	return pr, mergeErr
-}
-
-// planPullRequest works out the spec this reconcile wants for the policy's PullRequest. listed is the
-// PullRequest findPullRequest returned. It writes nothing.
-func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations, gate revertGate, listed *promoterv1alpha1.PullRequest) (pullRequestPlan, error) {
-	logger := log.FromContext(ctx)
-	if ctp.Status.Proposed.Dry.Sha == ctp.Status.Active.Dry.Sha {
-		// If the proposed dry sha is the same as the active dry sha, no need to create a pull request
-		logger.V(4).Info("No promotion needed - active branch already has proposed changes",
-			"activeDrySha", ctp.Status.Active.Dry.Sha,
-			"proposedDrySha", ctp.Status.Proposed.Dry.Sha)
-		// If there's a PullRequest resource, enqueue it so it quickly realizes it's already merged
-		// (thus the matching active/proposed dry shas) and gets cleaned up.
-		r.enqueuePullRequestsForCTP(ctx, ctp)
-		return pullRequestPlan{existing: listed}, nil
-	}
-
-	logger.V(4).Info("Proposed dry sha, does not match active", "proposedDrySha", ctp.Status.Proposed.Dry.Sha, "activeDrySha", ctp.Status.Active.Dry.Sha)
-
-	skip, err := r.skipPullRequestAfterRevert(ctx, ctp, gate, gitOperations)
-	if err != nil {
-		return pullRequestPlan{}, err
-	}
-	if skip {
-		return pullRequestPlan{existing: listed}, nil
-	}
 
 	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
 	if err != nil {
-		return pullRequestPlan{}, fmt.Errorf("failed to get GitRepository %q: %w", ctp.Spec.RepositoryReference.Name, err)
+		return nil, fmt.Errorf("failed to get GitRepository %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
 
 	prName, err := r.pullRequestName(ctx, ctp, gitRepo)
 	if err != nil {
-		return pullRequestPlan{}, err
+		return nil, err
 	}
 
 	ps, err := r.getPromotionStrategy(ctx, ctp)
 	if err != nil {
-		return pullRequestPlan{}, fmt.Errorf("failed to get PromotionStrategy for template: %w", err)
+		return nil, fmt.Errorf("failed to get PromotionStrategy for template: %w", err)
 	}
 
 	templatePullRequestTemplate, err := r.SettingsMgr.GetPullRequestControllersTemplate(ctx)
 	if err != nil {
-		return pullRequestPlan{}, fmt.Errorf("failed to get pull request template from settings: %w", err)
+		return nil, fmt.Errorf("failed to get pull request template from settings: %w", err)
 	}
 
 	// Template receives the current CTP and its PromotionStrategy.
@@ -1596,22 +1489,18 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 	}
 	title, description, baseCommitMessage, err := templatePullRequestAndCommitMessage(templatePullRequestTemplate, templateData)
 	if err != nil {
-		return pullRequestPlan{}, err
+		return nil, err
 	}
 
-	// The listed PullRequest is the existing one when it has the name this policy applies. Otherwise look
-	// the name up, so a PullRequest that the label selector missed is still updated and not recreated.
-	existingPR := listed
-	if existingPR == nil || existingPR.Name != prName {
-		existingPR = nil
-		named := &promoterv1alpha1.PullRequest{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: prName}, named)
-		if err != nil && !k8s_errors.IsNotFound(err) {
-			return pullRequestPlan{}, fmt.Errorf("failed to get existing PullRequest: %w", err)
-		}
-		if err == nil {
-			existingPR = named
-		}
+	// existingPR stays nil when there is no PullRequest yet.
+	var existingPR *promoterv1alpha1.PullRequest
+	live := &promoterv1alpha1.PullRequest{}
+	err = r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: prName}, live)
+	if err != nil && !k8s_errors.IsNotFound(err) {
+		return nil, fmt.Errorf("failed to get existing PullRequest: %w", err)
+	}
+	if err == nil {
+		existingPR = live
 	}
 
 	// A PullRequest that has actually merged on the SCM (status, not spec — spec.State == merged only records
@@ -1624,7 +1513,7 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 		logger.V(4).Info("Skipping PullRequest apply because the existing PullRequest has terminal status or is terminating",
 			"pullRequest", existingPR.Name, "statusState", existingPR.Status.State,
 			"deletionTimestamp", metaTimeString(existingPR.DeletionTimestamp))
-		return pullRequestPlan{existing: existingPR, frozen: true}, nil
+		return existingPR, nil
 	}
 
 	// Build owner reference
@@ -1648,10 +1537,10 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 		commitTrailers[constants.TrailerPullRequestUrl] = existingPR.Status.Url
 
 		if err := addCommitStatusTrailers(commitTrailers, constants.TrailerCommitStatusActivePrefix, ctp.Status.Active.CommitStatuses); err != nil {
-			return pullRequestPlan{}, err
+			return nil, err
 		}
 		if err := addCommitStatusTrailers(commitTrailers, constants.TrailerCommitStatusProposedPrefix, ctp.Status.Proposed.CommitStatuses); err != nil {
-			return pullRequestPlan{}, err
+			return nil, err
 		}
 		commitTrailers[constants.TrailerShaHydratedActive] = ctp.Status.Active.Hydrated.Sha
 		commitTrailers[constants.TrailerShaHydratedProposed] = ctp.Status.Proposed.Hydrated.Sha
@@ -1661,15 +1550,19 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 		commitMessage = assembleCommitMessageWithTrailers(baseCommitMessage, commitTrailers)
 	}
 
-	// Determine the state: preserve existing state if PR exists, otherwise default to open
+	// Preserve the existing state, or ask for the merge; a new PullRequest starts open.
 	prState := promoterv1alpha1.PullRequestOpen
 	if existingPR != nil {
 		prState = existingPR.Spec.State
 	}
+	merge, mergeErr := shouldMergePullRequest(ctx, ctp, gate, existingPR)
+	if merge {
+		prState = promoterv1alpha1.PullRequestMerged
+	}
 
 	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
 	if err != nil {
-		return pullRequestPlan{}, fmt.Errorf("failed to evaluate pull request labels: %w", err)
+		return nil, fmt.Errorf("failed to evaluate pull request labels: %w", err)
 	}
 
 	prLabels := utils.StampInstanceIDLabel(map[string]string{
@@ -1709,7 +1602,29 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 		draftPR.Spec.Labels = existingPR.Spec.Labels
 	}
 
-	return pullRequestPlan{existing: existingPR, draft: draftPR}, nil
+	prApply := pullRequestApplyOwnedByChangeTransferPolicy(draftPR, true)
+
+	// Apply using Server-Side Apply with Patch to get the result directly
+	pr := &promoterv1alpha1.PullRequest{}
+	pr.Name = prName
+	pr.Namespace = ctp.Namespace
+	if err = r.Patch(ctx, pr, utils.ApplyPatch{ApplyConfig: prApply}, client.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), client.ForceOwnership); err != nil {
+		return nil, fmt.Errorf("failed to apply PullRequest %q: %w", prName, err)
+	}
+
+	// Log and emit events
+	if existingPR == nil {
+		r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestCreatedReason, "CreatingPullRequest", constants.PullRequestCreatedMessage, pr.Name)
+		logger.V(4).Info("Created pull request", "pullRequest", pr.Name)
+	} else {
+		logger.V(4).Info("Applied pull request", "pullRequest", pr.Name)
+	}
+	if merge {
+		r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestMergedReason, "MergingPullRequest", constants.PullRequestMergedMessage, pr.Name)
+		logger.Info("Merged pull request")
+	}
+
+	return pr, mergeErr
 }
 
 func ctpStatusShowsPullRequestExists(ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
@@ -1754,7 +1669,7 @@ func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoter
 	return desiredLabels, true, nil
 }
 
-// skipPullRequestAfterRevert reports whether planPullRequest must not open a pull request
+// skipPullRequestAfterRevert reports whether Reconcile must not open a pull request
 // because of a restore. An already-open pull request is for a different proposed commit and is
 // left alone in both cases.
 //
@@ -2018,23 +1933,33 @@ func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context,
 	}, nil
 }
 
-// autoMergeAllowed reports whether the policy lets this reconcile ask for a merge: every proposed
-// commit status passed, the environment is set to auto merge, and no restore holds promotion. A pending
-// RestoreActiveCommit, or a restore tip whose note lacks Promoter-restore-unblocked-at, blocks auto-merge
-// for every proposed dry SHA. Deleting the RestoreActiveCommit stamps that trailer and is what lets an
-// open pull request merge, such as one opened for a dry SHA that arrived after the restore.
-func (r *ChangeTransferPolicyReconciler) autoMergeAllowed(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate) bool {
+// shouldMergePullRequest reports whether to ask the SCM to merge existing, the PullRequest as it was before
+// this reconcile: every proposed commit status passed, the environment is set to auto merge, no restore
+// holds promotion, and the PullRequest is open on the SCM and has not been asked to merge yet. A new
+// PullRequest (existing is nil) has no SCM status yet, so it is never merged in the reconcile that creates it.
+//
+// A pending RestoreActiveCommit, or a restore tip whose note lacks Promoter-restore-unblocked-at, blocks
+// auto-merge for every proposed dry SHA. Deleting the RestoreActiveCommit stamps that trailer and is what
+// lets an open pull request merge, such as one opened for a dry SHA that arrived after the restore.
+//
+// The apply that carries the merge also sets spec.mergeSha to the current proposed commit, so the merge
+// is always for the commit whose checks passed.
+func shouldMergePullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate, existing *promoterv1alpha1.PullRequest) (bool, error) {
 	logger := log.FromContext(ctx)
+
+	if existing == nil {
+		return false, nil
+	}
 
 	for i, status := range ctp.Status.Proposed.CommitStatuses {
 		if status.Phase != string(promoterv1alpha1.CommitPhaseSuccess) {
 			logger.V(4).Info("Proposed commit status is not success", "key", ctp.Spec.ProposedCommitStatuses[i].Key, "sha", ctp.Status.Proposed.Hydrated.Sha, "phase", status.Phase)
-			return false
+			return false, nil
 		}
 	}
 
 	if !*ctp.Spec.AutoMerge {
-		return false
+		return false, nil
 	}
 
 	if gate.pendingRevert != "" {
@@ -2042,23 +1967,15 @@ func (r *ChangeTransferPolicyReconciler) autoMergeAllowed(ctx context.Context, c
 			"restoreActiveCommit", gate.pendingRevert,
 			"branch", ctp.Spec.ActiveBranch,
 			"drySha", ctp.Status.Proposed.Dry.Sha)
-		return false
+		return false, nil
 	}
 	if gate.isRestoreTip && !gate.unblocked {
 		logger.Info("Restore commit blocks auto-merge until Promoter-restore-unblocked-at is stamped",
 			"branch", ctp.Spec.ActiveBranch,
 			"active", ctp.Status.Active.Hydrated.Sha,
 			"drySha", ctp.Status.Proposed.Dry.Sha)
-		return false
+		return false, nil
 	}
-	return true
-}
-
-// pullRequestReadyToMerge reports whether a pull request the policy may merge (autoMergeAllowed) should
-// have spec.state set to merged. desired carries the spec this reconcile applies, and existing the
-// status the SCM last reported.
-func pullRequestReadyToMerge(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, desired, existing *promoterv1alpha1.PullRequest) (bool, error) {
-	logger := log.FromContext(ctx)
 
 	if existing.Status.State != promoterv1alpha1.PullRequestOpen {
 		// Nothing to do, the PR has to be open to be merged.
@@ -2069,22 +1986,9 @@ func pullRequestReadyToMerge(ctx context.Context, ctp *promoterv1alpha1.ChangeTr
 		"proposedCommitStatuses", ctp.Status.Proposed.CommitStatuses,
 		"activeDryCommitTime", ctp.Status.Active.Dry.CommitTime)
 
-	if desired.Spec.State != promoterv1alpha1.PullRequestOpen {
+	if existing.Spec.State != promoterv1alpha1.PullRequestOpen {
 		// This is for the case where the PR is set to merge in k8s but something else is blocking it, like an external commit status check.
 		logger.Info("Pull request can not be merged, probably due to SCM", "pr", existing.Name)
-		return false, nil
-	}
-
-	if desired.Spec.MergeSha != ctp.Status.Proposed.Hydrated.Sha {
-		// The checks passed for the current proposed commit, but this pull request still names another one:
-		// this reconcile does not refresh its spec (for example the proposed and active dry SHAs match after
-		// the DRY branch was rewound to the live version). Marking it merged would ask the SCM for a merge it
-		// refuses, and spec.state stays merged when a later dry commit refreshes mergeSha, so that commit
-		// would merge without its own checks.
-		logger.Info("Pull request mergeSha is not the proposed commit; not marking it merged",
-			"pr", existing.Name,
-			"mergeSha", desired.Spec.MergeSha,
-			"proposed", ctp.Status.Proposed.Hydrated.Sha)
 		return false, nil
 	}
 
@@ -2153,10 +2057,10 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 
 // handleFinalizer ensures ChangeTransferPolicyPullRequestCleanupFinalizer is on the CTP while it exists so deletion
 // runs handleCTPCleanupOnDelete (strip ChangeTransferPolicyPullRequestFinalizer from PullRequests) before the policy
-// is removed. This is reconciled at entry, separate from PullRequest SSA in reconcilePullRequest.
+// is removed. This is reconciled at entry, separate from PullRequest SSA in applyPullRequest.
 //
 // The first bool is true when Reconcile should not run normal promotion work (for example the CTP is deleting, so we
-// must not re-add PR finalizers via reconcilePullRequest).
+// must not re-add PR finalizers via applyPullRequest).
 func (r *ChangeTransferPolicyReconciler) handleFinalizer(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy) (bool, error) {
 	finalizer := promoterv1alpha1.ChangeTransferPolicyPullRequestCleanupFinalizer
 
