@@ -20,13 +20,14 @@ export function canShowRestoreCommand(
 /**
  * Whether the detail drawer should offer a command that releases the rollback holding this
  * environment. Only on the live cell, and only while the environment's status.restore is restored.
- * While a RestoreActiveCommit is still restoring, there is nothing to release yet.
+ * While a RestoreActiveCommit is still restoring, there is nothing to release yet. restorePending covers
+ * the time before status.restore says so, when a release could land on the new restore instead.
  */
 export function canShowReleaseCommand(
   cell: Pick<CellState, 'isLive'>,
-  restore: { state?: string } | undefined,
+  env: { restore?: { state?: string }; restorePending?: boolean } | undefined,
 ): boolean {
-  return !!cell.isLive && restore?.state === 'restored';
+  return !!cell.isLive && env?.restore?.state === 'restored' && !env.restorePending;
 }
 
 /** DNS-1123 label: lowercase, hyphens for everything else, no leading or trailing hyphen. */

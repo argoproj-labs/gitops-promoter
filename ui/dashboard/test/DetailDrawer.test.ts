@@ -301,11 +301,19 @@ describe('restoreCommand helpers', () => {
 
   it('offers the release command only on the live cell of a restored rollback', () => {
     const restored = { state: 'restored', restoreSha: HYDRATED_SHA };
-    expect(canShowReleaseCommand({ isLive: true }, restored)).toBe(true);
-    expect(canShowReleaseCommand({ isLive: false }, restored)).toBe(false);
-    expect(canShowReleaseCommand({ isLive: true }, { ...restored, state: 'released' })).toBe(false);
+    expect(canShowReleaseCommand({ isLive: true }, { restore: restored })).toBe(true);
+    expect(canShowReleaseCommand({ isLive: false }, { restore: restored })).toBe(false);
+    expect(
+      canShowReleaseCommand({ isLive: true }, { restore: { ...restored, state: 'released' } }),
+    ).toBe(false);
     // A RestoreActiveCommit still restoring: nothing recorded to release yet.
-    expect(canShowReleaseCommand({ isLive: true }, { state: 'restoring' })).toBe(false);
+    expect(canShowReleaseCommand({ isLive: true }, { restore: { state: 'restoring' } })).toBe(
+      false,
+    );
+    // A new RestoreActiveCommit the ChangeTransferPolicy has not reported in status.restore yet.
+    expect(
+      canShowReleaseCommand({ isLive: true }, { restore: restored, restorePending: true }),
+    ).toBe(false);
     expect(canShowReleaseCommand({ isLive: true }, undefined)).toBe(false);
   });
 });
@@ -558,6 +566,25 @@ describe('DetailDrawer restore command', () => {
     expect(command).toContain('kind: ReleaseRestoredCommit');
     expect(command).toContain('  name: release-production-abcdef0');
     expect(command).toContain('  branch: "production"');
+  });
+
+  it('hides the release command while a new RestoreActiveCommit is pending', () => {
+    render(
+      makeCell([], {
+        kind: 'live',
+        health: 'success',
+        isLive: true,
+        hydrated: { sha: HYDRATED_SHA },
+      }),
+      [
+        {
+          ...envs[0]!,
+          restore: { state: 'restored', restoreSha: HYDRATED_SHA, blockedDryShas: [] },
+          restorePending: true,
+        },
+      ],
+    );
+    expect(container.textContent).not.toContain('Release the rollback');
   });
 
   it('hides the release command once the rollback is released', () => {
