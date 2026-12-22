@@ -1602,16 +1602,15 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 	// The listed PullRequest is the existing one when it has the name this policy applies. Otherwise look
 	// the name up, so a PullRequest that the label selector missed is still updated and not recreated.
 	existingPR := listed
-	prExists := existingPR != nil && existingPR.Name == prName
-	if !prExists {
-		existingPR = &promoterv1alpha1.PullRequest{}
-		prExists = true
-		if err := r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: prName}, existingPR); err != nil {
-			if !k8s_errors.IsNotFound(err) {
-				return pullRequestPlan{}, fmt.Errorf("failed to get existing PullRequest: %w", err)
-			}
-			prExists = false
-			existingPR = nil
+	if existingPR == nil || existingPR.Name != prName {
+		existingPR = nil
+		named := &promoterv1alpha1.PullRequest{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: ctp.Namespace, Name: prName}, named)
+		if err != nil && !k8s_errors.IsNotFound(err) {
+			return pullRequestPlan{}, fmt.Errorf("failed to get existing PullRequest: %w", err)
+		}
+		if err == nil {
+			existingPR = named
 		}
 	}
 
@@ -1621,7 +1620,7 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 	// released. Overwriting its spec here (MergeSha, dry-sha trailers) would point the note-writing logic at a
 	// merge that never happened for this PR, silently losing the history entry. Leave it alone; a new
 	// PullRequest is created once this one is gone.
-	if prExists && (pullRequestStatusFreezesSpec(existingPR) || !existingPR.DeletionTimestamp.IsZero()) {
+	if existingPR != nil && (pullRequestStatusFreezesSpec(existingPR) || !existingPR.DeletionTimestamp.IsZero()) {
 		logger.V(4).Info("Skipping PullRequest apply because the existing PullRequest has terminal status or is terminating",
 			"pullRequest", existingPR.Name, "statusState", existingPR.Status.State,
 			"deletionTimestamp", metaTimeString(existingPR.DeletionTimestamp))
@@ -1636,7 +1635,7 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 	// The rendered commitMessage template is the whole human-readable message; there is no fallback
 	// to title or description. An empty template stays empty.
 	var commitMessage string
-	if !prExists {
+	if existingPR == nil {
 		// New PR
 		commitMessage = baseCommitMessage
 	} else {
@@ -1664,7 +1663,7 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 
 	// Determine the state: preserve existing state if PR exists, otherwise default to open
 	prState := promoterv1alpha1.PullRequestOpen
-	if prExists {
+	if existingPR != nil {
 		prState = existingPR.Spec.State
 	}
 
@@ -1706,7 +1705,7 @@ func (r *ChangeTransferPolicyReconciler) planPullRequest(ctx context.Context, ct
 	}
 	if manageLabels {
 		draftPR.Spec.Labels = desiredLabels
-	} else if prExists {
+	} else if existingPR != nil {
 		draftPR.Spec.Labels = existingPR.Spec.Labels
 	}
 
