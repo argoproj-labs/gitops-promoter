@@ -932,6 +932,14 @@ var _ = Describe("HasConflict", func() {
 		Expect(resolvedSha).To(Equal(proposed), "resolvedSha names the tip the merge was built on")
 		Expect(commitSha).To(Equal(resolved), "commitSha names the commit now at the tip")
 		Expect(mustGit(tempRepoDir, "show", resolved+":apps/app-one/config.yaml")).To(Equal("version: proposed\n"))
+
+		By("recognizing the pushed commit as a conflict resolution of the commit it was built on")
+		Expect(g.IsConflictResolutionOf(GinkgoT().Context(), commitSha, resolvedSha, "")).To(BeTrue())
+		active := strings.TrimSpace(mustGit(tempRepoDir, "rev-parse", "refs/heads/active"))
+		Expect(g.IsConflictResolutionOf(GinkgoT().Context(), commitSha, active, "")).To(BeFalse(),
+			"the second parent is not the commit that was resolved")
+		Expect(g.IsConflictResolutionOf(GinkgoT().Context(), resolvedSha, active, "")).To(BeFalse(),
+			"an ordinary commit is not a conflict resolution")
 	})
 })
 
@@ -1165,6 +1173,10 @@ var _ = Describe("ActivePath support", func() {
 		Expect(parents[1:]).To(ConsistOf(proposedTip, activeTip), "merge commit parents must be [proposed, active]")
 		Expect(resolvedSha).To(Equal(proposedTip), "resolvedSha names the tip the resolution was built on")
 		Expect(commitSha).To(Equal(parents[0]), "commitSha names the commit now at the tip")
+
+		Expect(g.IsConflictResolutionOf(GinkgoT().Context(), commitSha, resolvedSha, "apps/app-one")).To(BeTrue())
+		Expect(g.IsConflictResolutionOf(GinkgoT().Context(), commitSha, resolvedSha, "")).To(BeFalse(),
+			"a path-scoped resolution does not keep the first parent's whole tree")
 
 		_, err = runGitCmd(workDir, "checkout", "-B", "proposed-app-one-next", "origin/proposed-app-one-next")
 		Expect(err).NotTo(HaveOccurred())

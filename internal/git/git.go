@@ -1056,6 +1056,63 @@ func (g *EnvironmentOperations) MergeWithOursStrategyForPath(ctx context.Context
 	return proposedSha, commitSha, nil
 }
 
+// maxConflictResolutionChain bounds how many stacked resolution commits IsConflictResolutionOf walks.
+const maxConflictResolutionChain = 8
+
+// IsConflictResolutionOf reports whether tipSha was built on baseSha only by conflict-resolution
+// commits, as MergeWithOursStrategy and MergeWithOursStrategyForPath create them (activePath selects
+// which). Each commit from tipSha back to baseSha must have exactly two parents, the next commit as its
+// first parent, and the tree a resolution of those two parents produces: the first parent's tree, or
+// with activePath the second parent's tree with activePath taken from the first parent.
+//
+// Read-only: never mutates the clone's index/worktree/HEAD. Requires tipSha to have been fetched.
+// Costs two local git commands per resolution commit (six with activePath), and no network.
+func (g *EnvironmentOperations) IsConflictResolutionOf(ctx context.Context, tipSha, baseSha, activePath string) (bool, error) {
+	gitPath := g.ClonePath()
+	if gitPath == "" {
+		return false, fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
+	}
+	if tipSha == "" || baseSha == "" {
+		return false, nil
+	}
+
+	cur := tipSha
+	for range maxConflictResolutionChain {
+		stdout, stderr, err := g.runCmd(ctx, gitPath, "log", "-1", "--format=%T %P", cur)
+		if err != nil {
+			return false, fmt.Errorf("failed to read commit %q: %w (stderr: %s)", cur, err, stderr)
+		}
+		fields := strings.Fields(stdout)
+		if len(fields) != 3 {
+			// Not a two-parent commit.
+			return false, nil
+		}
+		tree, first, second := fields[0], fields[1], fields[2]
+
+		var want string
+		if activePath == "" {
+			want, stderr, err = g.runCmd(ctx, gitPath, "rev-parse", first+"^{tree}")
+			if err != nil {
+				return false, fmt.Errorf("failed to resolve tree of %q: %w (stderr: %s)", first, err, stderr)
+			}
+			want = strings.TrimSpace(want)
+		} else {
+			want, err = g.overlayPathTree(ctx, second, first, activePath)
+			if err != nil {
+				return false, fmt.Errorf("failed to rebuild path-scoped tree for %q: %w", cur, err)
+			}
+		}
+		if tree != want {
+			return false, nil
+		}
+		if first == baseSha {
+			return true, nil
+		}
+		cur = first
+	}
+	return false, nil
+}
+
 // GetRevListFirstParent retrieves the first-parent commit SHAs starting at revision using git rev-list.
 // revision may be a branch ref (e.g. origin/main) or a commit SHA.
 //

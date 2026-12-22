@@ -42,29 +42,6 @@ import (
 // Nothing reports it, so the provider keeps refusing the merge until the protection is removed.
 const unreportedRequiredStatus = "scm-merge-gate"
 
-var _ = Describe("replaceProposedHydratedShaTrailer", func() {
-	It("changes only the proposed hydrated SHA trailer that names the old commit", func() {
-		message := "Promote to `env`\n\n" + trailers{
-			constants.TrailerShaHydratedActive:   "aaa",
-			constants.TrailerShaHydratedProposed: "aaa",
-			constants.TrailerShaDryProposed:      "ddd",
-		}.String()
-
-		Expect(replaceProposedHydratedShaTrailer(message, "aaa", "bbb")).To(Equal(
-			"Promote to `env`\n\n" + trailers{
-				constants.TrailerShaHydratedActive:   "aaa",
-				constants.TrailerShaHydratedProposed: "bbb",
-				constants.TrailerShaDryProposed:      "ddd",
-			}.String()))
-	})
-
-	It("leaves the message alone when the trailer names another value or is missing", func() {
-		message := "Promote\n\n" + trailers{constants.TrailerShaHydratedProposed: "ccc"}.String()
-		Expect(replaceProposedHydratedShaTrailer(message, "aaa", "bbb")).To(Equal(message))
-		Expect(replaceProposedHydratedShaTrailer("Promote", "aaa", "bbb")).To(Equal("Promote"))
-	})
-})
-
 var _ = DescribeTable("restoreHoldsPromotion",
 	func(gate revertGate, holds bool) {
 		Expect(restoreHoldsPromotion(gate)).To(Equal(holds))
