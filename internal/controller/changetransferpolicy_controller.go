@@ -245,25 +245,12 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 	}
 
-	if ctp.Status.Proposed.Dry.Sha == ctp.Status.Active.Dry.Sha {
-		logger.V(4).Info("No promotion needed - active branch already has proposed changes",
-			"activeDrySha", ctp.Status.Active.Dry.Sha,
-			"proposedDrySha", ctp.Status.Proposed.Dry.Sha)
-		// If there's a PullRequest resource, enqueue it so it quickly realizes it's already merged
-		// (thus the matching active/proposed dry shas) and gets cleaned up.
-		r.enqueuePullRequestsForCTP(ctx, &ctp)
-		return r.requeueResult(ctx)
-	}
-
-	skip, err := r.skipPullRequestAfterRevert(ctx, &ctp, gate, gitOperations)
+	action, err := r.pullRequestActionFor(ctx, &ctp, gate, gitOperations)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to check whether a restore holds the pull request: %w", err)
-	}
-	if skip {
-		return r.requeueResult(ctx)
+		return ctrl.Result{}, fmt.Errorf("failed to decide what to do with the pull request: %w", err)
 	}
 
-	pr, err := r.applyPullRequest(ctx, &ctp, gate)
+	pr, err := r.applyPullRequest(ctx, &ctp, gate, action)
 	if pr != nil {
 		utils.InheritNotReadyConditionFromObjects(&ctp, promoterConditions.PullRequestNotReady, pr)
 	}
@@ -1453,13 +1440,21 @@ func pullRequestStatusFreezesSpec(pr *promoterv1alpha1.PullRequest) bool {
 	}
 }
 
-// applyPullRequest creates or updates the PullRequest for the proposed change, and asks for its merge when
-// shouldMergePullRequest allows it. It is the only place a reconcile writes the PullRequest's spec, and it
-// writes it in one Server-Side Apply.
+// applyPullRequest writes the PullRequest that action asks for, in one Server-Side Apply. It is the only
+// place a reconcile writes the PullRequest's spec.
+//
+//   - pullRequestPropose creates or updates the PullRequest for the proposed change, and asks for its merge
+//     when shouldMergePullRequest allows it.
+//   - pullRequestKeep updates an existing PullRequest the same way, but does not create one.
+//   - pullRequestClose sets an existing PullRequest's spec.state to closed, and does not create one. A
+//     PullRequest already asked to merge is left alone: see pullRequestClose.
+//
+// Closing a PullRequest that has no status.id yet is rejected by the API server. The reconcile then fails
+// and is retried with backoff; the PullRequest getting its ID also wakes this policy.
 //
 // It returns the PullRequest whose Ready condition the policy inherits, which can be non-nil together
 // with an error.
-func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate) (*promoterv1alpha1.PullRequest, error) {
+func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate, action pullRequestAction) (*promoterv1alpha1.PullRequest, error) {
 	logger := log.FromContext(ctx)
 
 	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
@@ -1516,6 +1511,22 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 		return existingPR, nil
 	}
 
+	if action != pullRequestPropose {
+		if existingPR == nil {
+			logger.V(4).Info("Not creating a PullRequest", "action", action)
+			// A PullRequest under another name (see pullRequestName) may still be open; wake it so it
+			// notices it was merged or closed on the SCM.
+			r.enqueuePullRequestsForCTP(ctx, ctp)
+			return nil, nil
+		}
+		if action == pullRequestClose && existingPR.Spec.State == promoterv1alpha1.PullRequestMerged {
+			logger.V(4).Info("Not closing a PullRequest that was asked to merge", "pullRequest", existingPR.Name)
+			// Wake it so it notices the merge on the SCM sooner.
+			r.enqueuePullRequestsForCTP(ctx, ctp)
+			return existingPR, nil
+		}
+	}
+
 	// Build owner reference
 	kind := reflect.TypeFor[promoterv1alpha1.ChangeTransferPolicy]().Name()
 	gvk := promoterv1alpha1.GroupVersion.WithKind(kind)
@@ -1550,14 +1561,20 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 		commitMessage = assembleCommitMessageWithTrailers(baseCommitMessage, commitTrailers)
 	}
 
-	// Preserve the existing state, or ask for the merge; a new PullRequest starts open.
+	// Close, preserve the existing state, or ask for the merge; a new PullRequest starts open.
 	prState := promoterv1alpha1.PullRequestOpen
 	if existingPR != nil {
 		prState = existingPR.Spec.State
 	}
-	merge, mergeErr := shouldMergePullRequest(ctx, ctp, gate, existingPR)
-	if merge {
-		prState = promoterv1alpha1.PullRequestMerged
+	var merge bool
+	var mergeErr error
+	if action == pullRequestClose {
+		prState = promoterv1alpha1.PullRequestClosed
+	} else {
+		merge, mergeErr = shouldMergePullRequest(ctx, ctp, gate, existingPR)
+		if merge {
+			prState = promoterv1alpha1.PullRequestMerged
+		}
 	}
 
 	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
@@ -1617,7 +1634,7 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 		r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestCreatedReason, "CreatingPullRequest", constants.PullRequestCreatedMessage, pr.Name)
 		logger.V(4).Info("Created pull request", "pullRequest", pr.Name)
 	} else {
-		logger.V(4).Info("Applied pull request", "pullRequest", pr.Name)
+		logger.V(4).Info("Applied pull request", "pullRequest", pr.Name, "action", action)
 	}
 	if merge {
 		r.Recorder.Eventf(ctp, nil, "Normal", constants.PullRequestMergedReason, "MergingPullRequest", constants.PullRequestMergedMessage, pr.Name)
@@ -1669,51 +1686,80 @@ func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoter
 	return desiredLabels, true, nil
 }
 
-// skipPullRequestAfterRevert reports whether Reconcile must not open a pull request
-// because of a restore. An already-open pull request is for a different proposed commit and is
-// left alone in both cases.
+// pullRequestAction is what this reconcile does with the policy's PullRequest. applyPullRequest acts on it.
+type pullRequestAction string
+
+const (
+	// pullRequestPropose creates or updates the PullRequest for the proposed change and merges it when
+	// shouldMergePullRequest allows.
+	pullRequestPropose pullRequestAction = "propose"
+	// pullRequestKeep updates an existing PullRequest but does not create one.
+	pullRequestKeep pullRequestAction = "keep"
+	// pullRequestClose closes an existing PullRequest and does not create one: the proposed branch has
+	// nothing this environment should promote. A PullRequest already asked to merge is left alone, since
+	// the merge may have already happened on the SCM and this policy's informer has not seen it yet;
+	// closing it would race the PullRequest controller recording that merge.
+	pullRequestClose pullRequestAction = "close"
+)
+
+// pullRequestActionFor decides what this reconcile does with the policy's PullRequest. The SCM pull
+// request is always the proposed branch into the active branch, so an existing one carries whatever the
+// proposed branch holds now, whatever its title says.
 //
-// A pending RestoreActiveCommit (status.restoredFrom still empty) blocks every proposed SHA without
-// touching git. Once the restore is recorded, the gate is the active tip's promotion-history note:
-// Promoter-restored-from without Promoter-restore-unblocked-at blocks the dry SHA the restore moved off
-// of. A restore commit is parented on the old active tip and the proposed branch is left where it
-// was, so the proposed SHA can already be contained in active. Creating a pull request then is
-// rejected by the SCM ("No commits between <branch> and <branch>-next"). That ancestor check runs
-// whenever the tip is a restore commit, blocked or unblocked, so the blocked dry SHA stays
-// unproposed until the hydrator writes a new commit to the proposed branch.
-func (r *ChangeTransferPolicyReconciler) skipPullRequestAfterRevert(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate, gitOperations *git.EnvironmentOperations) (bool, error) {
+// It closes the pull request when the proposed branch has nothing to promote:
+//   - The proposed and active dry SHAs match.
+//   - The active tip is a restore commit whose note lacks Promoter-restore-unblocked-at, and the proposed
+//     dry SHA is the one the restore moved off of.
+//   - The active tip is a restore commit and the proposed commit is already contained in it. A restore
+//     commit is parented on the old active tip and the proposed branch is left where it was. Creating a
+//     pull request then is rejected by the SCM ("No commits between <branch> and <branch>-next"). This check
+//     runs whenever the tip is a restore commit, blocked or unblocked, so the blocked dry SHA stays
+//     unproposed until the hydrator writes a new commit to the proposed branch.
+//
+// While a RestoreActiveCommit's restore is still pending (status.restoredFrom empty), it keeps an existing
+// pull request but does not open one, without touching git. A pull request for a dry SHA other than the
+// blocked one stays open through the restore; shouldMergePullRequest holds its merge.
+func (r *ChangeTransferPolicyReconciler) pullRequestActionFor(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gate revertGate, gitOperations *git.EnvironmentOperations) (pullRequestAction, error) {
 	logger := log.FromContext(ctx)
+
+	if ctp.Status.Proposed.Dry.Sha == ctp.Status.Active.Dry.Sha {
+		logger.V(4).Info("No promotion needed - active branch already has proposed changes",
+			"activeDrySha", ctp.Status.Active.Dry.Sha,
+			"proposedDrySha", ctp.Status.Proposed.Dry.Sha)
+		return pullRequestClose, nil
+	}
 
 	if gate.pendingRevert != "" {
 		logger.Info("RestoreActiveCommit restore is still pending; not opening a pull request",
 			"restoreActiveCommit", gate.pendingRevert,
 			"branch", ctp.Spec.ActiveBranch,
 			"drySha", ctp.Status.Proposed.Dry.Sha)
-		return true, nil
+		return pullRequestKeep, nil
 	}
 
 	if gate.isRestoreTip && !gate.unblocked && gate.blockedDrySha != "" && gate.blockedDrySha == ctp.Status.Proposed.Dry.Sha {
-		logger.Info("Restore commit blocks promotion of this dry SHA; not opening a pull request",
+		logger.Info("Restore commit blocks promotion of this dry SHA; closing any pull request",
 			"branch", ctp.Spec.ActiveBranch,
 			"drySha", ctp.Status.Proposed.Dry.Sha,
 			"active", ctp.Status.Active.Hydrated.Sha)
-		return true, nil
+		return pullRequestClose, nil
 	}
 
 	if !gate.isRestoreTip {
-		return false, nil
+		return pullRequestPropose, nil
 	}
 	contained, err := gitOperations.CommitIsAncestor(ctx, ctp.Status.Proposed.Hydrated.Sha, ctp.Status.Active.Hydrated.Sha)
 	if err != nil {
-		return false, fmt.Errorf("failed to check whether proposed commit is contained in active branch %q: %w", ctp.Spec.ActiveBranch, err)
+		return "", fmt.Errorf("failed to check whether proposed commit is contained in active branch %q: %w", ctp.Spec.ActiveBranch, err)
 	}
 	if contained {
-		logger.Info("Proposed commit is already contained in the active branch; not opening a pull request",
+		logger.Info("Proposed commit is already contained in the active branch; closing any pull request",
 			"branch", ctp.Spec.ActiveBranch,
 			"proposed", ctp.Status.Proposed.Hydrated.Sha,
 			"active", ctp.Status.Active.Hydrated.Sha)
+		return pullRequestClose, nil
 	}
-	return contained, nil
+	return pullRequestPropose, nil
 }
 
 // changeTransferPolicyNameForRevert is the ChangeTransferPolicy object name a RestoreActiveCommit selects:

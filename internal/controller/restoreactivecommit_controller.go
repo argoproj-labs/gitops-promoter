@@ -78,7 +78,7 @@ type RestoreActiveCommitReconciler struct {
 // stamps Promoter-restore-unblocked-at before the object can disappear. Deleting it while the field
 // is still true does not stamp the trailer, so deleting the PromotionStrategy cannot release the
 // hold. It does not by itself propose the blocked dry SHA again: see
-// ChangeTransferPolicyReconciler.skipPullRequestAfterRevert.
+// ChangeTransferPolicyReconciler.pullRequestActionFor.
 func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling RestoreActiveCommit")

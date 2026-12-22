@@ -898,7 +898,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				_ = os.RemoveAll(gitPath)
 			})
 
-			It("does not mark the stale pull request merged, and the next dry commit still waits for its checks", func() {
+			It("closes the stale pull request, and the next dry commit still waits for its checks", func() {
 				By("Proposing a new dry commit whose check is pending, so its pull request stays open")
 				makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
 
@@ -935,13 +935,23 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(changeTransferPolicy.Status.Proposed.CommitStatuses[0].Phase).To(Equal(string(promoterv1alpha1.CommitPhaseSuccess)))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
-				By("Leaving the pull request open: its mergeSha is not the commit whose checks passed")
-				Consistently(func(g Gomega) {
+				By("Closing the pull request instead of merging it: the proposed branch has nothing to promote")
+				Eventually(func(g Gomega) {
 					var pr promoterv1alpha1.PullRequest
-					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
-					g.Expect(pr.Spec.MergeSha).To(Equal(staleMergeSha))
-					g.Expect(pr.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
-				}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+					err := k8sClient.Get(ctx, prKey, &pr)
+					if errors.IsNotFound(err) {
+						return
+					}
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(pr.Spec.State).To(Equal(promoterv1alpha1.PullRequestClosed))
+					g.Expect(pr.Spec.MergeSha).To(Or(Equal(staleMergeSha), Equal(rewound)))
+				}, constants.EventuallyTimeout).Should(Succeed())
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
+					g.Expect(changeTransferPolicy.Status.PullRequest).NotTo(BeNil())
+					g.Expect(changeTransferPolicy.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestClosed))
+					g.Expect(changeTransferPolicy.Status.Active.Hydrated.Sha).To(Equal(activeTip))
+				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Proposing the next dry commit, whose check has not been reported")
 				nextDrySha, err := makeDryCommit(ctx, gitPath, "next dry commit")
@@ -954,6 +964,7 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					var pr promoterv1alpha1.PullRequest
 					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
 					g.Expect(pr.Spec.MergeSha).To(Equal(next))
+					g.Expect(pr.Status.State).To(Equal(promoterv1alpha1.PullRequestOpen))
 				}, constants.EventuallyTimeout).Should(Succeed())
 
 				By("Not merging it while its check is pending")
@@ -2051,8 +2062,9 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(changeTransferPolicy.Status.PullRequest.State).To(Equal(promoterv1alpha1.PullRequestMerged))
 					g.Expect(changeTransferPolicy.Status.PullRequest.MergedTargetSha).ToNot(BeEmpty())
 				}, constants.EventuallyTimeout).Should(Succeed())
-
-				Expect(fake.FindOpenCallCount(createdPR.UID)).To(BeNumerically(">=", 1))
+				// The merge leaves the proposed and active dry SHAs equal, so the policy closes the
+				// PullRequest. Closing it sends it to the terminating lane, whose Get finds it merged on the
+				// SCM: the merged state and mergedTargetSha above came from there.
 			})
 		})
 
@@ -5134,7 +5146,7 @@ var _ = Describe("handlePRFinalizerRemoval early promotion history note", func()
 	})
 })
 
-var _ = Describe("applyPullRequest with a merged or terminating PullRequest", func() {
+var _ = Describe("applyPullRequest with an existing PullRequest", func() {
 	var name string
 	var scmSecret *v1.Secret
 	var scmProvider *promoterv1alpha1.ScmProvider
@@ -5276,7 +5288,7 @@ var _ = Describe("applyPullRequest with a merged or terminating PullRequest", fu
 			g.Expect(livePR.Status.State).To(Equal(promoterv1alpha1.PullRequestMerged))
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{})
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, pullRequestPropose)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
@@ -5292,7 +5304,7 @@ var _ = Describe("applyPullRequest with a merged or terminating PullRequest", fu
 			g.Expect(livePR.DeletionTimestamp.IsZero()).To(BeFalse())
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{})
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, pullRequestPropose)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
@@ -5307,11 +5319,117 @@ var _ = Describe("applyPullRequest with a merged or terminating PullRequest", fu
 			g.Expect(k8sClient.Status().Update(ctx, &livePR)).To(Succeed())
 		}, constants.EventuallyTimeout).Should(Succeed())
 
-		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{})
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, pullRequestPropose)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Name).To(Equal(prKey.Name))
 		expectSpecUntouched()
+	})
+
+	It("closes an open PullRequest when asked to close", func() {
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, pullRequestClose)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(returnedPR).NotTo(BeNil())
+		Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestClosed))
+
+		By("Letting the PullRequest controller close it on the SCM")
+		Eventually(func(g Gomega) {
+			var livePR promoterv1alpha1.PullRequest
+			g.Expect(k8sClient.Get(ctx, prKey, &livePR)).To(Succeed())
+			g.Expect(livePR.Status.State).To(Equal(promoterv1alpha1.PullRequestClosed))
+		}, constants.EventuallyTimeout).Should(Succeed())
+	})
+
+	It("does not close a PullRequest that was asked to merge", func() {
+		By("Asking for a merge the SCM refuses, so the PullRequest stays open on the SCM")
+		Eventually(func(g Gomega) {
+			var livePR promoterv1alpha1.PullRequest
+			g.Expect(k8sClient.Get(ctx, prKey, &livePR)).To(Succeed())
+			livePR.Spec.State = promoterv1alpha1.PullRequestMerged
+			livePR.Spec.MergeSha = strings.Repeat("e", 40)
+			g.Expect(k8sClient.Update(ctx, &livePR)).To(Succeed())
+		}, constants.EventuallyTimeout).Should(Succeed())
+
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, pullRequestClose)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(returnedPR).NotTo(BeNil())
+		Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestMerged))
+
+		var livePR promoterv1alpha1.PullRequest
+		Expect(k8sClient.Get(ctx, prKey, &livePR)).To(Succeed())
+		Expect(livePR.Spec.State).To(Equal(promoterv1alpha1.PullRequestMerged))
+		Expect(livePR.Spec.MergeSha).To(Equal(strings.Repeat("e", 40)))
+	})
+
+	DescribeTable("does not create a PullRequest unless asked to propose",
+		func(action pullRequestAction) {
+			// Another environment, so the PullRequest from BeforeEach is not this policy's.
+			ctp.Spec.ActiveBranch = "environment/no-pull-request"
+			ctp.Spec.ProposedBranch = "environment/no-pull-request-next"
+			returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, action)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(returnedPR).To(BeNil())
+
+			absentKey := types.NamespacedName{Name: scmTarget.prName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch), Namespace: "default"}
+			var livePR promoterv1alpha1.PullRequest
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, absentKey, &livePR))).To(BeTrue())
+		},
+		Entry("keep", pullRequestKeep),
+		Entry("close", pullRequestClose),
+	)
+
+	It("fails to close a PullRequest without an SCM ID, and closes it once the ID is recorded", Label(fakeSCMOnlyLabel), func() {
+		// Another environment, with a PullRequest whose repository does not exist, so the PullRequest
+		// controller cannot create it on the SCM and status.id stays empty.
+		ctp.Spec.ActiveBranch = "environment/no-id"
+		ctp.Spec.ProposedBranch = "environment/no-id-next"
+		noIDKey := types.NamespacedName{Name: scmTarget.prName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch), Namespace: "default"}
+		noIDPR := &promoterv1alpha1.PullRequest{
+			Name:      noIDKey.Name,
+			Namespace: noIDKey.Namespace,
+			Spec: promoterv1alpha1.PullRequestSpec{
+				RepositoryReference: promoterv1alpha1.ObjectReference{Name: name + "-missing"},
+				Title:               "not created on the SCM",
+				TargetBranch:        ctp.Spec.ActiveBranch,
+				SourceBranch:        ctp.Spec.ProposedBranch,
+				MergeSha:            strings.Repeat("a", 40),
+				State:               promoterv1alpha1.PullRequestOpen,
+			},
+		}
+		Expect(k8sClient.Create(ctx, noIDPR)).To(Succeed())
+		DeferCleanup(func() {
+			Eventually(func(g Gomega) {
+				var livePR promoterv1alpha1.PullRequest
+				err := k8sClient.Get(ctx, noIDKey, &livePR)
+				if errors.IsNotFound(err) {
+					return
+				}
+				g.Expect(err).NotTo(HaveOccurred())
+				livePR.Finalizers = nil
+				g.Expect(k8sClient.Update(ctx, &livePR)).To(Succeed())
+				g.Expect(ctrlclient.IgnoreNotFound(k8sClient.Delete(ctx, &livePR))).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+
+		By("Failing the close while status.id is empty")
+		_, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, pullRequestClose)
+		Expect(err).To(MatchError(ContainSubstring("status.id is empty")))
+		var livePR promoterv1alpha1.PullRequest
+		Expect(k8sClient.Get(ctx, noIDKey, &livePR)).To(Succeed())
+		Expect(livePR.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+
+		By("Closing it once the PullRequest records an ID")
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, noIDKey, &livePR)).To(Succeed())
+			// An ID no pull request on the fake SCM has, so closing it touches nothing else.
+			livePR.Status.ID = "999999999"
+			livePR.Status.State = promoterv1alpha1.PullRequestOpen
+			g.Expect(k8sClient.Status().Update(ctx, &livePR)).To(Succeed())
+		}, constants.EventuallyTimeout).Should(Succeed())
+		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, pullRequestClose)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(returnedPR).NotTo(BeNil())
+		Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestClosed))
 	})
 })
 
@@ -5410,7 +5528,7 @@ var _ = Describe("commitNotInClone", func() {
 	)
 })
 
-var _ = Describe("skipPullRequestAfterRevert", func() {
+var _ = Describe("pullRequestActionFor", func() {
 	const proposedDry = "3333333333333333333333333333333333333333"
 
 	reconcilerWith := func(objs ...ctrlclient.Object) *ChangeTransferPolicyReconciler {
@@ -5418,7 +5536,7 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 		return &ChangeTransferPolicyReconciler{Client: c, Recorder: events.NewFakeRecorder(100)}
 	}
 
-	It("blocks without touching git while a RestoreActiveCommit's restore is still pending", func() {
+	It("keeps without touching git while a RestoreActiveCommit's restore is still pending", func() {
 		ctx := context.Background()
 		ctp := &promoterv1alpha1.ChangeTransferPolicy{
 			Name:      utils.ChangeTransferPolicyNameForEnvironment("skip-ps", "environment/dev"),
@@ -5442,9 +5560,9 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gate.pendingRevert).To(Equal(rc.Name))
 
-		skip, err := reconcilerWith(rc).skipPullRequestAfterRevert(ctx, ctp, gate, gitOps)
+		action, err := reconcilerWith(rc).pullRequestActionFor(ctx, ctp, gate, gitOps)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skip).To(BeTrue())
+		Expect(action).To(Equal(pullRequestKeep))
 	})
 
 	// The ancestor decision and the restore marker both come from the clone. parentSha is an
@@ -5553,33 +5671,33 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			Expect(gitOps.FetchNotes(ctx)).To(Succeed())
 		}
 
-		It("does not skip when the active tip is an ordinary commit, even if proposed is already contained", func() {
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gateFromGit(), gitOps)
+		It("proposes when the active tip is an ordinary commit, even if proposed is already contained", func() {
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gateFromGit(), gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeFalse())
+			Expect(action).To(Equal(pullRequestPropose))
 		})
 
 		It("ignores a restore trailer in the status body when the commit itself is not a restore", func() {
 			ctp.Status.Active.Hydrated.Body = constants.TrailerRestoredFrom + ": " + parentSha
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gateFromGit(), gitOps)
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gateFromGit(), gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeFalse())
+			Expect(action).To(Equal(pullRequestPropose))
 		})
 
-		It("skips when the history note marks the active tip as a restore and proposed is contained", func() {
+		It("closes when the history note marks the active tip as a restore and proposed is contained", func() {
 			pushNote(activeSha, fmt.Sprintf(`{"%s":["%s"]}`, constants.TrailerRestoredFrom, parentSha))
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gateFromGit(), gitOps)
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gateFromGit(), gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeTrue())
+			Expect(action).To(Equal(pullRequestClose))
 		})
 
-		It("does not skip a restore tip when proposed is not contained in active", func() {
+		It("proposes on a restore tip when proposed is not contained in active", func() {
 			pushNote(activeSha, fmt.Sprintf(`{"%s":["%s"]}`, constants.TrailerRestoredFrom, parentSha))
 			ctp.Status.Proposed.Hydrated.Sha = sideSha
 			ctp.Status.Proposed.Dry.Sha = "6666666666666666666666666666666666666666"
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gateFromGit(), gitOps)
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gateFromGit(), gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeFalse())
+			Expect(action).To(Equal(pullRequestPropose))
 		})
 
 		It("falls back to commit message trailers when the active tip has no history note", func() {
@@ -5590,9 +5708,9 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			Expect(gitOps.FetchBranch(ctx, branch)).To(Succeed())
 
 			ctp.Status.Active.Hydrated.Sha = restoreSha
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gateFromGit(), gitOps)
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gateFromGit(), gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeTrue())
+			Expect(action).To(Equal(pullRequestClose))
 		})
 
 		It("trusts a history note without the restore marker over a commit message and status body that have it", func() {
@@ -5605,9 +5723,9 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 
 			ctp.Status.Active.Hydrated.Sha = restoreSha
 			ctp.Status.Active.Hydrated.Body = constants.TrailerRestoredFrom + ": " + parentSha
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gateFromGit(), gitOps)
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gateFromGit(), gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeFalse())
+			Expect(action).To(Equal(pullRequestPropose))
 		})
 
 		It("does not block from a RestoreActiveCommit that already has status when the tip is not a restore", func() {
@@ -5626,12 +5744,12 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			Expect(gate.pendingRevert).To(BeEmpty())
 			Expect(gate.isRestoreTip).To(BeFalse())
 
-			skip, err := reconcilerWith(rc).skipPullRequestAfterRevert(ctx, ctp, gate, gitOps)
+			action, err := reconcilerWith(rc).pullRequestActionFor(ctx, ctp, gate, gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeFalse())
+			Expect(action).To(Equal(pullRequestPropose))
 		})
 
-		It("blocks the blocked dry SHA on a restore tip that lacks Promoter-restore-unblocked-at", func() {
+		It("closes for the blocked dry SHA on a restore tip that lacks Promoter-restore-unblocked-at", func() {
 			Expect(os.WriteFile(path.Join(workDir, "hydrator.metadata"), []byte(`{"drySha":"`+proposedDry+`"}`), 0o644)).To(Succeed())
 			mustRunGit(workDir, "add", "-A")
 			mustRunGit(workDir, "commit", "-m", "parent with dry")
@@ -5651,9 +5769,9 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			Expect(gate.unblocked).To(BeFalse())
 			Expect(gate.blockedDrySha).To(Equal(proposedDry))
 
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gate, gitOps)
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gate, gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeTrue())
+			Expect(action).To(Equal(pullRequestClose))
 		})
 
 		It("does not block the blocked dry SHA once Promoter-restore-unblocked-at is present", func() {
@@ -5676,9 +5794,9 @@ var _ = Describe("skipPullRequestAfterRevert", func() {
 			Expect(gate.isRestoreTip).To(BeTrue())
 			Expect(gate.unblocked).To(BeTrue())
 
-			skip, err := reconcilerWith().skipPullRequestAfterRevert(ctx, ctp, gate, gitOps)
+			action, err := reconcilerWith().pullRequestActionFor(ctx, ctp, gate, gitOps)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skip).To(BeFalse())
+			Expect(action).To(Equal(pullRequestPropose))
 		})
 
 		supersededRevert := func(name, activeSha string) *promoterv1alpha1.RestoreActiveCommit {
