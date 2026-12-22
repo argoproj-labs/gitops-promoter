@@ -28,6 +28,10 @@ import (
 type ReleaseRestoredCommitStatusApplyConfiguration struct {
 	// ObservedGeneration is the .metadata.generation that this status was reconciled from.
 	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
+	// RestoreSha is the rollback commit this object releases: the one in force when the controller first
+	// found a held rollback. It is recorded before the release is written, so a retry never releases a
+	// rollback made later. Empty until then.
+	RestoreSha *string `json:"restoreSha,omitempty"`
 	// Conditions represent the latest available observations of an object's state.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 	// InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each
@@ -47,6 +51,14 @@ func ReleaseRestoredCommitStatus() *ReleaseRestoredCommitStatusApplyConfiguratio
 // If called multiple times, the ObservedGeneration field is set to the value of the last call.
 func (b *ReleaseRestoredCommitStatusApplyConfiguration) WithObservedGeneration(value int64) *ReleaseRestoredCommitStatusApplyConfiguration {
 	b.ObservedGeneration = &value
+	return b
+}
+
+// WithRestoreSha sets the RestoreSha field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the RestoreSha field is set to the value of the last call.
+func (b *ReleaseRestoredCommitStatusApplyConfiguration) WithRestoreSha(value string) *ReleaseRestoredCommitStatusApplyConfiguration {
+	b.RestoreSha = &value
 	return b
 }
 

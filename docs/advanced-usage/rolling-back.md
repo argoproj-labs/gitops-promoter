@@ -169,8 +169,9 @@ Some requests need no new commit. The RestoreActiveCommit then writes nothing an
     ReleaseRestoredCommit writes nothing and deletes itself (`NothingToRelease` or `RestoreAlreadyReleased` event). If
     the git repository is unreachable, it stays with `Ready=False` and is retried.
 
-A ReleaseRestoredCommit names only the environment. It releases whichever rollback is in force when it runs, so
-create it after the restore it is meant for. The release is the note write, not the resource: you can also stamp the
+A ReleaseRestoredCommit names only the environment. It releases the rollback in force when it first reads the branch, so
+create it after the restore it is meant for. It records that rollback in `status.restoreSha`, and if another one replaces
+it before the release finishes, the new one stays held (`ReleaseSuperseded` event). The release is the note write, not the resource: you can also stamp the
 note yourself with the script under [Lift the block](#lift-the-block).
 
 ## Putting the rolled-back version back

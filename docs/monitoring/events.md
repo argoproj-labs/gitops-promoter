@@ -76,6 +76,7 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 | Normal     | RestoreReleased | `Promoter-restore-unblocked-at` was stamped on the promotion-history note of the rollback in force. Auto-merge may resume. |
 | Normal     | RestoreAlreadyReleased | The rollback in force already carries `Promoter-restore-unblocked-at`. Nothing was written. |
 | Normal     | NothingToRelease | No rollback is in force on the environment's active branch. Nothing was written. |
+| Normal     | ReleaseSuperseded | Another rollback replaced the one recorded in `status.restoreSha` before this request finished. The one in force was not released; create another ReleaseRestoredCommit to release it. |
 
 ## TimedCommitStatus
 
