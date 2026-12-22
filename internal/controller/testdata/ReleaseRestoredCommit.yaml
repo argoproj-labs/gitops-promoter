@@ -9,6 +9,8 @@ spec:
   branch: environment/production
 status:
   observedGeneration: 1
+  # The rollback this request releases, recorded before the release is written.
+  restoreSha: 6d2f1c0b9a8e7d6c5b4a39281706f5e4d3c2b1a0
   instanceID: example-instance
   conditions:
     - type: Ready

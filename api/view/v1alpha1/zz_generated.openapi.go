@@ -5821,6 +5821,13 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ReleaseRestoredCommitStat
 							Format:      "int64",
 						},
 					},
+					"restoreSha": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RestoreSha is the rollback commit this object releases: the one in force when the controller first found a held rollback. It is recorded before the release is written, so a retry never releases a rollback made later. Empty until then.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{

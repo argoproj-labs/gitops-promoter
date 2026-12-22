@@ -33,6 +33,15 @@ type ReleaseRestoredCommitStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// RestoreSha is the rollback commit this object releases: the one in force when the controller first
+	// found a held rollback. It is recorded before the release is written, so a retry never releases a
+	// rollback made later. Empty until then.
+	// +optional
+	// +kubebuilder:validation:MinLength=40
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	RestoreSha string `json:"restoreSha,omitempty"`
+
 	// Conditions represent the latest available observations of an object's state.
 	// +listType=map
 	// +listMapKey=type

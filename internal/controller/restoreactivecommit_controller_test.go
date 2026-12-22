@@ -1656,7 +1656,17 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 			Client:   ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(pr).Build(),
 			Recorder: events.NewFakeRecorder(10),
 		}
-		return r.releaseRollback(ctx, rrc, ctp, gitOps)
+		// The first pass records the rollback, the second one stamps it.
+		done, err := r.releaseRollback(ctx, rrc, ctp, gitOps)
+		if err != nil || done {
+			return err
+		}
+		Expect(rrc.Status.RestoreSha).NotTo(BeEmpty())
+		done, err = r.releaseRollback(ctx, rrc, ctp, gitOps)
+		if err == nil {
+			Expect(done).To(BeTrue())
+		}
+		return err
 	}
 
 	BeforeEach(func() {
@@ -1770,5 +1780,43 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 		Expect(err).NotTo(HaveOccurred())
 		Expect(note).To(HaveKey(constants.TrailerRestoreUnblockedAt))
 		Expect(note).To(HaveKey(constants.TrailerRestoredFrom))
+	})
+
+	It("does not release a rollback made after the one it recorded", func() {
+		// The release stamped mergeSha, but the object could not be deleted. Another rollback lands
+		// before the retry.
+		Expect(release(mergedPR())).To(Succeed())
+		Expect(rrc.Status.RestoreSha).To(Equal(mergeSha))
+		mustRunGit(workDir, "checkout", activeBranch)
+		commitVersion("dry-4-sha", "v4")
+		newRollback := commitVersion("dry-1-sha", "Roll back v4")
+		mustRunGit(workDir, "push", "origin", activeBranch)
+		Expect(gitOps.FetchBranch(ctx, activeBranch)).To(Succeed())
+
+		Expect(release(mergedPR())).To(Succeed())
+
+		Expect(gitOps.FetchNotes(ctx)).To(Succeed())
+		note, err := gitOps.GetHistoryNote(ctx, newRollback)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).NotTo(HaveKey(constants.TrailerRestoreUnblockedAt), "a retry released a rollback nobody asked to release")
+		state, err := gitOps.RestoreBlockState(ctx, newRollback, activeBranch, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(state.IsRestore).To(BeTrue())
+		Expect(state.Unblocked).To(BeFalse())
+	})
+
+	It("writes nothing until the rollback it releases is recorded", func() {
+		r := &ReleaseRestoredCommitReconciler{
+			Client:   ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build(),
+			Recorder: events.NewFakeRecorder(10),
+		}
+		done, err := r.releaseRollback(ctx, rrc, ctp, gitOps)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(done).To(BeFalse())
+		Expect(rrc.Status.RestoreSha).To(Equal(mergeSha))
+		Expect(gitOps.FetchNotes(ctx)).To(Succeed())
+		note, err := gitOps.GetHistoryNote(ctx, mergeSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(BeEmpty())
 	})
 })

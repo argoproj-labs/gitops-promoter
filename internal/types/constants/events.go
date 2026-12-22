@@ -129,6 +129,13 @@ const (
 	// Args: active branch, the commit that decides the restore state.
 	NothingToReleaseMessage = "No rollback is in force on %s at %s; nothing was released"
 
+	// ReleaseSupersededReason indicates that a ReleaseRestoredCommit did not release the rollback in force
+	// because it is not the one recorded in its status.restoreSha.
+	ReleaseSupersededReason = "ReleaseSuperseded"
+	// ReleaseSupersededMessage is the message for a release whose rollback was replaced by another one.
+	// Args: the recorded rollback commit, active branch, the rollback commit in force.
+	ReleaseSupersededMessage = "This request is for rollback %s, but the rollback in force on %s is now %s; the one in force was not released"
+
 	// RollbackMarkedReason indicates that the ChangeTransferPolicy wrote the restore note on a rollback in
 	// force that was pushed outside Promoter, so history and releases treat it like any other restore.
 	RollbackMarkedReason = "RollbackMarked"
