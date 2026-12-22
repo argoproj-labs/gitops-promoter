@@ -1701,6 +1701,8 @@ export type components = {
              * @description ObservedGeneration is the .metadata.generation that this status was reconciled from.
              */
             observedGeneration?: number;
+            /** @description RestoreSha is the rollback commit this object releases: the one in force when the controller first found a held rollback. It is recorded before the release is written, so a retry never releases a rollback made later. Empty until then. */
+            restoreSha?: string;
         };
         /** @description ResponseOutputSpec holds the expression that extracts data from the HTTP response into ResponseOutput. */
         ResponseOutputSpec: {

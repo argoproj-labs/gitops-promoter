@@ -82,7 +82,8 @@ SHAs the rollback moved off of stay blocked while it is in force. `spec.promotio
 the environment the same way as on a RestoreActiveCommit. With an `activePath`, the rollback released is the one in
 force for that path, not commits other applications pushed on top. That is usually the latest commit that changed the
 path, but not always: it can be the second parent of a merge, or a restore that changed nothing. The
-ChangeTransferPolicy reports it as `status.restore.restoreSha`. The spec is immutable. See
+ChangeTransferPolicy reports it as `status.restore.restoreSha`. The ReleaseRestoredCommit records that commit in its own
+`status.restoreSha` before it writes the release, and never releases a different one. The spec is immutable. See
 [Resuming promotion](advanced-usage/rolling-back.md#resuming-promotion).
 
 ```yaml
