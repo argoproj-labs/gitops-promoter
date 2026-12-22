@@ -43,6 +43,7 @@ secret.yaml
 
 junit.xml
 e2e-junit.xml
+known-violations-junit.xml
 
 release_dist
 

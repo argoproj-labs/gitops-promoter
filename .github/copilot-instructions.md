@@ -21,6 +21,14 @@ The project follows a standard Kubernetes operator pattern with:
 - Argo CD extension in `ui/extension/`
 - Shared UI components in `ui/components-lib/`
 
+## Invariants
+
+`INVARIANTS.md` at the repository root lists the properties the promotion controllers must keep
+(gating, pull request lifecycle, restores, trailers, tenancy) and which of them are currently
+violated. Read it before changing `internal/controller/`, `internal/git/` or `internal/scms/`.
+A change that touches an invariant needs a spec that fails when the invariant is broken, and the
+status tables in `INVARIANTS.md` are updated in the same pull request.
+
 ## Development Setup
 
 ### Prerequisites
