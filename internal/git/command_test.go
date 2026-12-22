@@ -3,11 +3,11 @@ package git_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -248,13 +248,17 @@ func lockFiles(dir string) []string {
 	return locks
 }
 
-// processExists reports whether a process with this pid is still running (and not a zombie).
+// processExists reports whether a process with this pid is still running (and not a zombie). It asks
+// ps, because macOS and the BSDs have no /proc.
 func processExists(pid int) bool {
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
+	GinkgoHelper()
+	output, err := exec.CommandContext(context.Background(), "ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) == 0 {
+		return false // ps found no such process
 	}
-	// The state is the field after the parenthesized command name. Z is a zombie, X is dead.
-	fields := strings.Fields(string(status[strings.LastIndexByte(string(status), ')')+1:]))
-	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+	Expect(err).NotTo(HaveOccurred(), "could not ask ps about the process")
+	// Z is a zombie, X is dead.
+	state := strings.TrimSpace(string(output))
+	return state != "" && !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X")
 }
