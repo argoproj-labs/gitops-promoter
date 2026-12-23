@@ -889,11 +889,12 @@ spec:
   success:
     when:
       expression: |
+        // Only read the body of a 200. An error body may not be JSON.
+        let runs = Response.StatusCode == 200 ? Response.Body.check_runs : [];
         // The promoter publishes this gate as a check run too. Skip it, or the gate waits for itself.
-        let others = filter(Response.Body.check_runs ?? [], .name != "github-all-check-runs/" + Branch);
-        Response.StatusCode == 200 &&
-        len(Response.Body.check_runs) == Response.Body.total_count &&
+        let others = filter(runs, .name != "github-all-check-runs/" + Branch);
         len(others) > 0 &&
+        len(runs) == Response.Body.total_count &&
         all(others, .status == "completed" && (.conclusion == "success" || .conclusion == "skipped"))
   mode:
     polling:
