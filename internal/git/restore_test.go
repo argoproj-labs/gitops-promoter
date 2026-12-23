@@ -1358,6 +1358,18 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		Expect(state(restored.ActiveSha, appTwo)).To(Equal(git.RestoreBlock{}))
 	})
 
+	It("does not report another path's restore for a path that was never on the branch", func() {
+		// A new application's first promotion must not be held by the restore at the tip.
+		const appThree = "apps/app-three"
+		Expect(state(restored.ActiveSha, appThree)).To(Equal(git.RestoreBlock{}))
+
+		By("Leaving other commits on top of the restore")
+		later := commitApp(appTwo, dryTwoV3)
+		pushTip(later)
+		Expect(state(later, appThree)).To(Equal(git.RestoreBlock{}))
+		Expect(state(later, appOne)).To(Equal(inForce()))
+	})
+
 	It("does not report a restore for a path that is unchanged since the restore target", func() {
 		// Application two is on the same version at the restore target and at the tip, so its content
 		// matches the target's although the restore never touched it.

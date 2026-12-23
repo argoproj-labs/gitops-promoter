@@ -2940,7 +2940,7 @@ func (e *RestoreAlreadyReleasedError) Error() string {
 //   - otherwise RestoreStateCommit(tip, activePath): the commit that moved activePath to tip's
 //     content, under commits that left activePath alone.
 //
-// It returns tip when no commit in tip's history changed activePath.
+// It returns tip with no trailers when no commit in tip's history changed activePath.
 func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip, activePath string) (string, map[string][]string, error) {
 	trailers, restores, err := g.restoresPath(ctx, tip, activePath)
 	if err != nil || restores {
@@ -2950,7 +2950,11 @@ func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip, activePa
 	if err != nil {
 		return "", nil, err
 	}
-	if pathCommit == "" || pathCommit == tip {
+	if pathCommit == "" {
+		// activePath was never on the branch, so any markers on tip are another path's restore.
+		return tip, nil, nil
+	}
+	if pathCommit == tip {
 		return tip, trailers, nil
 	}
 	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "--grep=^"+constants.TrailerRestoredFrom+":", pathCommit+".."+tip)
