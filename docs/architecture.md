@@ -22,6 +22,17 @@ branches.
 
 [![GitOps Promoter Architecture](./assets/architecture-diag.png)](./assets/architecture-diag.png)
 
+# State Storage
+
+All GitOps Promoter data is primary in Git. There are no databases to maintain or backup. If you `kubectl delete` all your
+GitOps Promoter resources and then recreate them, it will build everything back from Git state with nothing lost. The only
+side effect would be open PRs getting closed and reopened (we try to be tidy and close our automated PRs when the 
+corresponding CR is deleted). No data is lost.
+
+The GitOps Promoter CR specs themselves are of course primary wherever you store your Kubernetes specs. We strongly 
+recommend using GitOps to manage your GitOps Promoter install. The resources are safe to delete and recreate, but they
+probably wouldn't be fun to recreate by hand!
+
 # Separation of Concerns
 
 GitOps Promoter takes a "LEGO bricks" approach to designing APIs. Each API is meant to serve a clear, minimal purpose.

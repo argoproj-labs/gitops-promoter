@@ -663,6 +663,8 @@ func (r *ArgoCDCommitStatusReconciler) cleanupLegacyOrphanedCommitStatusesWithou
 	var commitStatusList promoterv1alpha1.CommitStatusList
 	err := r.localClient.List(ctx, &commitStatusList,
 		client.InNamespace(argoCDCommitStatus.Namespace),
+		// Only CommitStatuses this gate controls can be deleted below, so don't scan every gate's.
+		client.MatchingFields{utils.ControllerOwnerUIDField: string(argoCDCommitStatus.UID)},
 		// This label was present before we applied the other standard labels. It helps us avoid listing irrelevant CommitStatuses.
 		client.MatchingLabels{promoterv1alpha1.CommitStatusLabel: promoterv1alpha1.ArgoCDCommitStatusDefaultKey},
 	)
