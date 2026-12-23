@@ -7638,8 +7638,9 @@ spec:
                 default: open
                 description: |-
                   State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request.
-                  This value may not be changed to "merged" unless the pull request status.id is set. A pull request
-                  closed before it has an ID was never created on the SCM, and is deleted without calling it.
+                  This value may not be changed to "merged" unless the pull request status.id is set, nor to "closed"
+                  until the PullRequest controller has recorded a status (so a pull request cannot be created closed). A
+                  pull request closed before it has an ID was never created on the SCM, and is deleted without calling it.
                 enum:
                 - closed
                 - merged
@@ -7822,6 +7823,9 @@ spec:
         - message: Cannot transition to 'merged' state when status.id is empty
           rule: self.spec.state != 'merged' || has(self.status.id) && self.status.id
             != ""
+        - message: spec.state may only be 'closed' once the PullRequest controller
+            has recorded a status; create pull requests open
+          rule: self.spec.state != 'closed' || has(self.status)
         - message: mergedTargetSha may only be set when status.state is merged
           rule: '!has(self.status) || !has(self.status.mergedTargetSha) || (has(self.status.state)
             && self.status.state == ''merged'')'

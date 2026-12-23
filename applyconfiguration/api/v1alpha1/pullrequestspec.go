@@ -47,8 +47,9 @@ type PullRequestSpecApplyConfiguration struct {
 	// Supports both SHA-1 (40 chars) and SHA-256 (64 chars) Git hash formats.
 	MergeSha *string `json:"mergeSha,omitempty"`
 	// State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request.
-	// This value may not be changed to "merged" unless the pull request status.id is set. A pull request
-	// closed before it has an ID was never created on the SCM, and is deleted without calling it.
+	// This value may not be changed to "merged" unless the pull request status.id is set, nor to "closed"
+	// until the PullRequest controller has recorded a status (so a pull request cannot be created closed). A
+	// pull request closed before it has an ID was never created on the SCM, and is deleted without calling it.
 	State *apiv1alpha1.PullRequestState `json:"state,omitempty"`
 	// Labels is the desired set of SCM pull request labels (not Kubernetes metadata labels).
 	// Written by the ChangeTransferPolicy controller from pullRequest.labels.expression evaluation.

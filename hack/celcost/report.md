@@ -19,7 +19,7 @@ Estimated static CEL costs versus kube-apiserver limits, computed from `k8s.io/a
 | GitCommitStatus | v1alpha1 | 0 | 0.00% |
 | GitRepository | v1alpha1 | 16 | 0.00% |
 | PromotionStrategy | v1alpha1 | 7,903,503 | 7.90% |
-| PullRequest | v1alpha1 | 394 | 0.00% |
+| PullRequest | v1alpha1 | 399 | 0.00% |
 | RestoreActiveCommit | v1alpha1 | 165 | 0.00% |
 | ScheduledCommitStatus | v1alpha1 | 106,003 | 0.11% |
 | ScmProvider | v1alpha1 | 5,818 | 0.01% |
@@ -272,10 +272,11 @@ Source: `promoter.argoproj.io_pullrequests.yaml`
 | `(root)` | 17 | 0.00% | `!has(self.status) \|\| !has(self.status.state) \|\| self.status.state != 'merged-or-closed' && self.status.state != '...` |
 | `(root)` | 11 | 0.00% | `!has(self.status) \|\| !has(self.status.mergedTargetSha) \|\| (has(self.status.state) && self.status.state == 'merged')` |
 | `(root)` | 9 | 0.00% | `self.spec.state != 'merged' \|\| has(self.status.id) && self.status.id != ""` |
+| `(root)` | 5 | 0.00% | `self.spec.state != 'closed' \|\| has(self.status)` |
 | `.spec.sourceBranch` | 3 | 0.00% | `!self.startsWith('-')` |
 | `.spec.targetBranch` | 3 | 0.00% | `!self.startsWith('-')` |
 | `.status.url` | 3 | 0.00% | `self == '' \|\| isURL(self)` |
-| **Total** | **394** | **0.00%** | |
+| **Total** | **399** | **0.00%** | |
 
 #### RestoreActiveCommit
 

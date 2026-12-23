@@ -5543,6 +5543,13 @@ var _ = Describe("applyPullRequest with an existing PullRequest", func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 
+		By("Waiting for the PullRequest controller's first (failed) reconcile to record a status")
+		Eventually(func(g Gomega) {
+			var livePR promoterv1alpha1.PullRequest
+			g.Expect(k8sClient.Get(ctx, noIDKey, &livePR)).To(Succeed())
+			g.Expect(livePR.Status.Conditions).NotTo(BeEmpty())
+		}, constants.EventuallyTimeout).Should(Succeed())
+
 		By("Closing it although status.id is empty")
 		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, true)
 		Expect(err).NotTo(HaveOccurred())
