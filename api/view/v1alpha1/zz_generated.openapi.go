@@ -60,6 +60,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		apiv1alpha1.ChangeTransferPolicyHistorySpec{}.OpenAPIModelName():                      schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyHistorySpec(ref),
 		apiv1alpha1.ChangeTransferPolicyHistoryStatus{}.OpenAPIModelName():                    schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyHistoryStatus(ref),
 		apiv1alpha1.ChangeTransferPolicyList{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyList(ref),
+		apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName():                    schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyRestoreStatus(ref),
 		apiv1alpha1.ChangeTransferPolicySpec{}.OpenAPIModelName():                             schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicySpec(ref),
 		apiv1alpha1.ChangeTransferPolicyStatus{}.OpenAPIModelName():                           schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatus(ref),
 		apiv1alpha1.ClusterAzureDevOps{}.OpenAPIModelName():                                   schema_argoproj_labs_gitops_promoter_api_v1alpha1_ClusterAzureDevOps(ref),
@@ -1496,6 +1497,61 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyList(
 	}
 }
 
+func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyRestoreStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git (promotion-history notes and hydrator.metadata) and RestoreActiveCommits, never this struct, so it can be stale after a failed reconcile and is rebuilt on the next one.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"restoreSha": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RestoreSha is the restore commit at the tip of the active branch that the hold is read from. Empty while a RestoreActiveCommit is pending.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"restoredFrom": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RestoredFrom is the earlier hydrated commit whose content RestoreSha put back, read from Promoter-restored-from.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"blockedDryShas": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "BlockedDryShas are the dry SHAs the restore moved off of. While state is restored, no pull request opens for them, and an open one is closed. Dry SHAs whose hydrator.metadata could not be read are left out.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"state": {
+						SchemaProps: spec.SchemaProps{
+							Description: "State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the restore is at the active tip and not released, released once it is. Nothing auto-merges in this environment unless it is released; pull requests still open, except for BlockedDryShas.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"state"},
+			},
+		},
+	}
+}
+
 func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1628,6 +1684,12 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatu
 							Ref:         ref(apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName()),
 						},
 					},
+					"restore": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only state is set (restoring).",
+							Ref:         ref(apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1662,7 +1724,7 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ChangeTransferPolicyStatu
 			},
 		},
 		Dependencies: []string{
-			apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			apiv1alpha1.ChangeTransferPolicyRestoreStatus{}.OpenAPIModelName(), apiv1alpha1.CommitBranchState{}.OpenAPIModelName(), apiv1alpha1.PullRequestCommonStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

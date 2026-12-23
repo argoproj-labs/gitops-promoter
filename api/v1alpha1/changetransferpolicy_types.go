@@ -184,6 +184,12 @@ type ChangeTransferPolicyStatus struct {
 	// PullRequest is the state of the pull request that was created for this ChangeTransferPolicy.
 	PullRequest *PullRequestCommonStatus `json:"pullRequest,omitempty"`
 
+	// Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
+	// not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only
+	// state is set (restoring).
+	// +optional
+	Restore *ChangeTransferPolicyRestoreStatus `json:"restore,omitempty"`
+
 	// Conditions Represents the observations of the current state.
 	// +patchMergeKey=type
 	// +patchStrategy=merge
@@ -200,6 +206,51 @@ type ChangeTransferPolicyStatus struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$`
 	InstanceID *string `json:"instanceID,omitempty"`
 }
+
+// ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git
+// (promotion-history notes and hydrator.metadata) and RestoreActiveCommits, never this struct, so it can
+// be stale after a failed reconcile and is rebuilt on the next one.
+type ChangeTransferPolicyRestoreStatus struct {
+	// RestoreSha is the restore commit at the tip of the active branch that the hold is read from.
+	// Empty while a RestoreActiveCommit is pending.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	RestoreSha string `json:"restoreSha,omitempty"`
+
+	// RestoredFrom is the earlier hydrated commit whose content RestoreSha put back, read from
+	// Promoter-restored-from.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	RestoredFrom string `json:"restoredFrom,omitempty"`
+
+	// BlockedDryShas are the dry SHAs the restore moved off of. While state is restored, no pull request
+	// opens for them, and an open one is closed. Dry SHAs whose hydrator.metadata could not be read are
+	// left out.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=100
+	// +kubebuilder:validation:items:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
+	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
+
+	// State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
+	// restore is at the active tip and not released, released once it is. Nothing auto-merges in this
+	// environment unless it is released; pull requests still open, except for BlockedDryShas.
+	// +required
+	// +kubebuilder:validation:Enum=restoring;restored;released
+	State RestoreState `json:"state"`
+}
+
+// RestoreState is where an environment's restore is, from a pending RestoreActiveCommit to release.
+type RestoreState string
+
+const (
+	// RestoreStateRestoring indicates that a RestoreActiveCommit is pending and has not written its commit.
+	RestoreStateRestoring RestoreState = "restoring"
+	// RestoreStateRestored indicates that the restore is in force and not released, so nothing auto-merges.
+	RestoreStateRestored RestoreState = "restored"
+	// RestoreStateReleased indicates that the restore is released, so auto-merge resumes.
+	RestoreStateReleased RestoreState = "released"
+)
 
 const (
 	// MaxEnvironments is the maximum number of environments on a PromotionStrategy spec and status.

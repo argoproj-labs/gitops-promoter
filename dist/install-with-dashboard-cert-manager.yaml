@@ -1228,6 +1228,48 @@ spec:
                     - message: must be a valid URL
                       rule: self == '' || isURL(self)
                 type: object
+              restore:
+                description: |-
+                  Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
+                  not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only
+                  state is set (restoring).
+                properties:
+                  blockedDryShas:
+                    description: |-
+                      BlockedDryShas are the dry SHAs the restore moved off of. While state is restored, no pull request
+                      opens for them, and an open one is closed. Dry SHAs whose hydrator.metadata could not be read are
+                      left out.
+                    items:
+                      pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
+                      type: string
+                    maxItems: 100
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  restoreSha:
+                    description: |-
+                      RestoreSha is the restore commit at the tip of the active branch that the hold is read from.
+                      Empty while a RestoreActiveCommit is pending.
+                    pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
+                    type: string
+                  restoredFrom:
+                    description: |-
+                      RestoredFrom is the earlier hydrated commit whose content RestoreSha put back, read from
+                      Promoter-restored-from.
+                    pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
+                    type: string
+                  state:
+                    description: |-
+                      State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
+                      restore is at the active tip and not released, released once it is. Nothing auto-merges in this
+                      environment unless it is released; pull requests still open, except for BlockedDryShas.
+                    enum:
+                    - restoring
+                    - restored
+                    - released
+                    type: string
+                required:
+                - state
+                type: object
             type: object
         type: object
     served: true
@@ -12045,9 +12087,14 @@ spec:
         {{- end }}
       description: |
         This PR promotes changes to **`{{ .ChangeTransferPolicy.Spec.ActiveBranch }}`**{{ if .PromotionStrategy }} (PromotionStrategy `{{ .PromotionStrategy.Name }}`){{ end }}.
-        {{- with .PromotionHold }}
+        {{- with .ChangeTransferPolicy.Status.Restore }}
+        {{- if eq .State "restoring" }}
 
-        **Auto-merge is on hold:** {{ . }}.
+        **Auto-merge is on hold:** a RestoreActiveCommit has not restored the active branch yet.
+        {{- else if eq .State "restored" }}
+
+        **Auto-merge is on hold:** the active branch was restored{{ with .RestoredFrom }} to {{ trunc 7 . }}{{ end }}, and the restore has not been released (set spec.blockEnvironment to false on its RestoreActiveCommit).
+        {{- end }}
         {{- end }}
 
         ### Deployment commit

@@ -37,6 +37,10 @@ type ChangeTransferPolicyStatusApplyConfiguration struct {
 	Active *CommitBranchStateApplyConfiguration `json:"active,omitempty"`
 	// PullRequest is the state of the pull request that was created for this ChangeTransferPolicy.
 	PullRequest *PullRequestCommonStatusApplyConfiguration `json:"pullRequest,omitempty"`
+	// Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
+	// not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only
+	// state is set (restoring).
+	Restore *ChangeTransferPolicyRestoreStatusApplyConfiguration `json:"restore,omitempty"`
 	// Conditions Represents the observations of the current state.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 	// InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each
@@ -80,6 +84,14 @@ func (b *ChangeTransferPolicyStatusApplyConfiguration) WithActive(value *CommitB
 // If called multiple times, the PullRequest field is set to the value of the last call.
 func (b *ChangeTransferPolicyStatusApplyConfiguration) WithPullRequest(value *PullRequestCommonStatusApplyConfiguration) *ChangeTransferPolicyStatusApplyConfiguration {
 	b.PullRequest = value
+	return b
+}
+
+// WithRestore sets the Restore field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Restore field is set to the value of the last call.
+func (b *ChangeTransferPolicyStatusApplyConfiguration) WithRestore(value *ChangeTransferPolicyRestoreStatusApplyConfiguration) *ChangeTransferPolicyStatusApplyConfiguration {
+	b.Restore = value
 	return b
 }
 

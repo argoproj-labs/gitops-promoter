@@ -31,7 +31,6 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 |------------|---------------------|------------------------------------------------------------------------------------------------------------------|
 | Normal     | PromotionStarted    | A new dry sha was detected on the proposed branch and its promotion to the environment started.                  |
 | Normal/Warning | PromotionBlocked | A pending promotion is blocked by a proposed commit status that is not in the `success` phase. Warning when the gate phase is `failure`. |
-| Normal     | PromotionHeld       | A restore started holding auto-merge for the environment, or the reason for the hold changed. See [Rolling back](../advanced-usage/rolling-back.md). |
 | Normal     | PromotionCompleted  | The environment's active branch advanced to a new dry sha.                                                       |
 | Normal     | RestoreSuperseded    | A RestoreActiveCommit whose recorded restore is behind the active tip was deleted. The delete does not unblock that older restore commit. |
 | Normal     | ResolvedConflict    | A git merge conflict was resolved for a ChangeTransferPolicy.                                                    |
