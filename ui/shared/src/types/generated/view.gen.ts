@@ -1605,7 +1605,7 @@ export type components = {
              */
             sourceBranch: string;
             /**
-             * @description State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request. This value may not be changed to "closed" or "merged" unless the pull request status.id is set.
+             * @description State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request. This value may not be changed to "merged" unless the pull request status.id is set. A pull request closed before it has an ID was never created on the SCM, and is deleted without calling it.
              * @default
              */
             state: string;

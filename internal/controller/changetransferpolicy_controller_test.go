@@ -5412,6 +5412,84 @@ var _ = Describe("applyPullRequest with an existing PullRequest", func() {
 		Expect(livePR.Spec.MergeSha).To(Equal(strings.Repeat("e", 40)))
 	})
 
+	Context("spec.state follows spec.mergeSha", func() {
+		// SHAs no branch has, so the SCM refuses every merge and the PullRequest stays open on it.
+		askedSha, nextSha := strings.Repeat("e", 40), strings.Repeat("f", 40)
+
+		// askToMerge sets spec.state merged for askedSha, as another client would, and waits for the SCM to
+		// refuse it.
+		askToMerge := func() {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				var livePR promoterv1alpha1.PullRequest
+				g.Expect(k8sClient.Get(ctx, prKey, &livePR)).To(Succeed())
+				livePR.Spec.State = promoterv1alpha1.PullRequestMerged
+				livePR.Spec.MergeSha = askedSha
+				g.Expect(k8sClient.Update(ctx, &livePR)).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+		}
+		proposedCheck := func(phase promoterv1alpha1.CommitStatusPhase) {
+			ctp.Spec.ProposedCommitStatuses = []promoterv1alpha1.CommitStatusSelector{{Key: "check"}}
+			ctp.Status.Proposed.CommitStatuses = []promoterv1alpha1.ChangeRequestPolicyCommitStatusPhase{{Key: "check", Phase: string(phase)}}
+		}
+
+		It("keeps a merge request someone else made for the current commit, even when its check fails", func() {
+			askToMerge()
+			ctp.Status.Proposed.Hydrated.Sha = askedSha
+			proposedCheck(promoterv1alpha1.CommitPhaseFailure)
+
+			returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestMerged))
+			Expect(returnedPR.Spec.MergeSha).To(Equal(askedSha))
+		})
+
+		It("keeps a merge request for the current commit while a restore holds auto-merge", func() {
+			askToMerge()
+			ctp.Status.Proposed.Hydrated.Sha = askedSha
+			proposedCheck(promoterv1alpha1.CommitPhaseSuccess)
+
+			returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{pendingRevert: "restore-dev"}, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestMerged))
+			Expect(returnedPR.Spec.MergeSha).To(Equal(askedSha))
+		})
+
+		It("withdraws a merge request when the proposed commit changes and its check is pending", func() {
+			askToMerge()
+			ctp.Status.Proposed.Hydrated.Sha = nextSha
+			proposedCheck(promoterv1alpha1.CommitPhasePending)
+
+			returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+			Expect(returnedPR.Spec.MergeSha).To(Equal(nextSha))
+		})
+
+		It("asks again for a new proposed commit whose checks already pass", func() {
+			reconciler.Recorder = events.NewFakeRecorder(10)
+			askToMerge()
+			ctp.Status.Proposed.Hydrated.Sha = nextSha
+			proposedCheck(promoterv1alpha1.CommitPhaseSuccess)
+
+			returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestMerged))
+			Expect(returnedPR.Spec.MergeSha).To(Equal(nextSha))
+		})
+
+		It("withdraws a merge request when the proposed commit changes while a restore holds auto-merge", func() {
+			askToMerge()
+			ctp.Status.Proposed.Hydrated.Sha = nextSha
+			proposedCheck(promoterv1alpha1.CommitPhaseSuccess)
+
+			returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{isRestoreTip: true}, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
+			Expect(returnedPR.Spec.MergeSha).To(Equal(nextSha))
+		})
+	})
+
 	It("does not create a PullRequest when there is nothing to promote", func() {
 		// Another environment, so the PullRequest from BeforeEach is not this policy's.
 		ctp.Spec.ActiveBranch = "environment/no-pull-request"

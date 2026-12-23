@@ -75,7 +75,8 @@ type PullRequestSpec struct {
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	MergeSha string `json:"mergeSha"`
 	// State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request.
-	// This value may not be changed to "closed" or "merged" unless the pull request status.id is set.
+	// This value may not be changed to "merged" unless the pull request status.id is set. A pull request
+	// closed before it has an ID was never created on the SCM, and is deleted without calling it.
 	// +kubebuilder:default:=open
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:Enum=closed;merged;open

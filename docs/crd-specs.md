@@ -17,6 +17,12 @@ A ChangeTransferPolicy represents a pair hydrated environment branch pair: the p
 environment branch. When a new commit appears in the proposed branch, the ChangeTransferPolicy will open a PR against 
 the live branch. When all the configured checks pass, the ChangeTransferPolicy will merge the PR.
 
+A merge request is tied to the commit it names in the PullRequest's `spec.mergeSha`. Once the PullRequest's
+`spec.state` is `merged` for the current proposed commit, the ChangeTransferPolicy keeps it, whether it set it or
+something else did (for example `kubectl patch`), even if a check regresses before the SCM merges. When a new commit
+lands on the proposed branch, the ChangeTransferPolicy points the PullRequest at it and sets `spec.state` back to
+`open` until that commit's checks pass, so a merge request never carries over to a commit that has not been checked.
+
 A PromotionStrategy will create a ChangeTransferPolicy for each configured environment, copy the declared
 `activeCommitStatuses` / `proposedCommitStatuses` onto that CTP, and inject the ordering gate key from
 `orderCommitStatusRef`. Without a valid ordering gate reference, the PromotionStrategy controller fails its reconcile.

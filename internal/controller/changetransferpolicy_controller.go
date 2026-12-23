@@ -1546,14 +1546,22 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 		commitMessage = assembleCommitMessageWithTrailers(baseCommitMessage, commitTrailers)
 	}
 
-	// Preserve the existing state, or ask for the merge; a new PullRequest starts open.
+	// spec.state follows spec.mergeSha. While the PullRequest already names the current proposed commit, its
+	// state is kept: a merge request stands, whether this policy made it or something outside did, even if
+	// the checks regress. When the proposed commit changes (a new PullRequest, or a new hydrated commit, with
+	// or without a new dry SHA), the state is decided again for that commit, so a merge request never moves
+	// to a commit whose checks have not passed.
 	prState := promoterv1alpha1.PullRequestOpen
-	if existingPR != nil {
+	if existingPR != nil && existingPR.Spec.MergeSha == ctp.Status.Proposed.Hydrated.Sha {
 		prState = existingPR.Spec.State
 	}
 	merge, mergeErr := shouldMergePullRequest(ctx, ctp, gate, existingPR)
 	if merge {
 		prState = promoterv1alpha1.PullRequestMerged
+	}
+	if existingPR != nil && existingPR.Spec.State == promoterv1alpha1.PullRequestMerged && prState != promoterv1alpha1.PullRequestMerged {
+		logger.Info("Withdrawing the merge request: the proposed commit changed and has not passed its checks",
+			"pullRequest", existingPR.Name, "previousMergeSha", existingPR.Spec.MergeSha, "mergeSha", ctp.Status.Proposed.Hydrated.Sha)
 	}
 
 	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
@@ -2007,8 +2015,10 @@ func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context,
 
 // shouldMergePullRequest reports whether to ask the SCM to merge existing, the PullRequest as it was before
 // this reconcile: every proposed commit status passed, the environment is set to auto merge, no restore
-// holds promotion, and the PullRequest is open on the SCM and has not been asked to merge yet. A new
-// PullRequest (existing is nil) has no SCM status yet, so it is never merged in the reconcile that creates it.
+// holds promotion, and the PullRequest is open on the SCM and has not been asked to merge the current
+// proposed commit yet. A merge request for an earlier commit does not count: the proposed commit changed, so
+// the merge is decided again. A new PullRequest (existing is nil) has no SCM status yet, so it is never
+// merged in the reconcile that creates it.
 //
 // A pending RestoreActiveCommit, or a restore tip whose note lacks Promoter-restore-unblocked-at, blocks
 // auto-merge for every proposed dry SHA. Deleting the RestoreActiveCommit stamps that trailer and is what
@@ -2052,8 +2062,11 @@ func shouldMergePullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTra
 		"proposedCommitStatuses", ctp.Status.Proposed.CommitStatuses,
 		"activeDryCommitTime", ctp.Status.Active.Dry.CommitTime)
 
-	if existing.Spec.State != promoterv1alpha1.PullRequestOpen {
-		// This is for the case where the PR is set to merge in k8s but something else is blocking it, like an external commit status check.
+	if existing.Spec.State == promoterv1alpha1.PullRequestClosed {
+		return false, nil
+	}
+	if existing.Spec.State == promoterv1alpha1.PullRequestMerged && existing.Spec.MergeSha == ctp.Status.Proposed.Hydrated.Sha {
+		// Already asked to merge this commit; something else is blocking it, like an external commit status check.
 		logger.Info("Pull request can not be merged, probably due to SCM", "pr", existing.Name)
 		return false, nil
 	}
