@@ -8,6 +8,8 @@ The `webrequestsimulator` package lets you run a single `WebRequestCommitStatus`
 - Verify that URL, header, body, and description templates render correctly
 - Write regression tests for complex WRCS configurations
 
+For a full test suite that runs a real manifest through many reconciles, see the [GitHub required checks example](https://github.com/argoproj-labs/gitops-promoter/tree/main/wrcs-examples/github-required-checks).
+
 ## Quick start
 
 ```go
