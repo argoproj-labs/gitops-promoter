@@ -615,7 +615,6 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(k8sClient.Get(ctx, typeNamespacedName, changeTransferPolicy)).To(Succeed())
 					g.Expect(changeTransferPolicy.Status.Restore).NotTo(BeNil())
 					g.Expect(changeTransferPolicy.Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
-					g.Expect(changeTransferPolicy.Status.Restore.RestoreSha).To(Equal(changeTransferPolicy.Status.Active.Hydrated.Sha))
 					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
 					g.Expect(pr.Spec.Description).To(ContainSubstring("**Auto-merge is on hold:** the active branch was restored"))
 				}, constants.EventuallyTimeout).Should(Succeed())
@@ -3163,11 +3162,10 @@ var _ = Describe("TemplatePullRequest", func() {
 			Expect(render(revertGate{pendingRevert: "restore-dev"})).To(ContainSubstring(
 				promotes + "\n\n**Auto-merge is on hold:** a RestoreActiveCommit has not restored the active branch yet.\n\n### Deployment commit"))
 
-			restoredFrom := strings.Repeat("b", 40)
-			Expect(render(revertGate{isRestoreTip: true, restoreSha: strings.Repeat("a", 40), restoredFrom: restoredFrom})).To(ContainSubstring(
-				promotes + "\n\n**Auto-merge is on hold:** the active branch was restored to bbbbbbb, and the restore has not been released (set spec.blockEnvironment to false on its RestoreActiveCommit).\n\n### Deployment commit"))
+			Expect(render(revertGate{isRestoreTip: true})).To(ContainSubstring(
+				promotes + "\n\n**Auto-merge is on hold:** the active branch was restored, and the restore has not been released (set spec.blockEnvironment to false on its RestoreActiveCommit).\n\n### Deployment commit"))
 
-			for _, gate := range []revertGate{{}, {isRestoreTip: true, unblocked: true, restoredFrom: restoredFrom}} {
+			for _, gate := range []revertGate{{}, {isRestoreTip: true, unblocked: true}} {
 				description := render(gate)
 				Expect(description).NotTo(ContainSubstring("on hold"))
 				Expect(description).To(ContainSubstring(promotes + "\n\n### Deployment commit"))
@@ -5575,33 +5573,29 @@ var _ = Describe("nothingToPromote", func() {
 	}
 
 	It("reports the gate as status.restore", func() {
-		restoreSha, restoredFrom, blocked := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+		state := func(gate revertGate) promoterv1alpha1.RestoreState {
+			GinkgoHelper()
+			status := gate.restoreStatus()
+			Expect(status).NotTo(BeNil())
+			return status.State
+		}
 
 		Expect(revertGate{}.restoreStatus()).To(BeNil())
 		Expect(revertGate{}.holdsAutoMerge()).To(BeFalse())
 
-		pending := revertGate{pendingRevert: "restore-dev", isRestoreTip: true, restoreSha: restoreSha}
-		Expect(pending.restoreStatus()).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
-			State: promoterv1alpha1.RestoreStateRestoring,
-		}), "a pending RestoreActiveCommit wins over the tip, even when its commit is already there")
+		pending := revertGate{pendingRevert: "restore-dev", isRestoreTip: true, unblocked: true}
+		Expect(state(pending)).To(Equal(promoterv1alpha1.RestoreStateRestoring),
+			"a pending RestoreActiveCommit wins over the tip, even when its commit is already there")
 		Expect(pending.holdsAutoMerge()).To(BeTrue())
 
-		restored := revertGate{isRestoreTip: true, restoreSha: restoreSha, restoredFrom: restoredFrom, blockedDrySha: blocked}
-		Expect(restored.restoreStatus()).To(Equal(&promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
-			RestoreSha:     restoreSha,
-			RestoredFrom:   restoredFrom,
-			BlockedDryShas: []string{blocked},
-			State:          promoterv1alpha1.RestoreStateRestored,
-		}))
+		restored := revertGate{isRestoreTip: true, blockedDrySha: strings.Repeat("c", 40)}
+		Expect(state(restored)).To(Equal(promoterv1alpha1.RestoreStateRestored))
 		Expect(restored.holdsAutoMerge()).To(BeTrue())
 
 		released := restored
 		released.unblocked = true
-		Expect(released.restoreStatus().State).To(Equal(promoterv1alpha1.RestoreStateReleased))
+		Expect(state(released)).To(Equal(promoterv1alpha1.RestoreStateReleased))
 		Expect(released.holdsAutoMerge()).To(BeFalse())
-
-		noMetadata := revertGate{isRestoreTip: true, restoreSha: restoreSha}
-		Expect(noMetadata.restoreStatus().BlockedDryShas).To(BeNil())
 	})
 
 	// The ancestor decision and the restore marker both come from the clone. parentSha is an
@@ -5631,7 +5625,11 @@ var _ = Describe("nothingToPromote", func() {
 			GinkgoHelper()
 			state, err := gitOps.RestoreBlockState(ctx, ctp.Status.Active.Hydrated.Sha, ctp.Spec.ActivePath)
 			Expect(err).NotTo(HaveOccurred())
-			return newRevertGate("", ctp.Status.Active.Hydrated.Sha, state)
+			return revertGate{
+				isRestoreTip:  state.IsRestore,
+				unblocked:     state.Unblocked,
+				blockedDrySha: state.BlockedDrySha,
+			}
 		}
 
 		BeforeEach(func() {
@@ -5860,8 +5858,6 @@ var _ = Describe("nothingToPromote", func() {
 			Expect(gate.blockedDrySha).To(Equal(proposedDry))
 			Expect(gate.holdsAutoMerge()).To(BeTrue())
 			Expect(gate.restoreStatus().State).To(Equal(promoterv1alpha1.RestoreStateRestored))
-			Expect(gate.restoreStatus().RestoreSha).To(Equal(ctp.Status.Active.Hydrated.Sha))
-			Expect(gate.restoreStatus().BlockedDryShas).To(Equal([]string{proposedDry}))
 
 			closePR, err := reconcilerWith().nothingToPromote(ctx, ctp, gate, gitOps)
 			Expect(err).NotTo(HaveOccurred())

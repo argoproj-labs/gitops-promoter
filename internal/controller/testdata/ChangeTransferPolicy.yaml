@@ -70,8 +70,4 @@ status:
     # externallyMergedOrClosed: deprecated; use status.state merged-or-closed or unknown instead
   # restore is set while a RestoreActiveCommit is pending or the active tip is a restore commit, and omitted otherwise.
   restore:
-    state: restored # restoring (a RestoreActiveCommit is pending; no other field is set), restored, or released
-    restoreSha: "1234567890abcdef1234567890abcdef12345678" # the restore commit at the active tip
-    restoredFrom: "0987654321fedcba0987654321fedcba09876543" # the hydrated commit whose content it put back
-    blockedDryShas: # the dry SHAs the restore moved off of; no pull request opens for them while restored
-      - "fedcba0987654321fedcba0987654321fedcba09"
+    state: restored # restoring (a RestoreActiveCommit is pending), restored (auto-merge is held), or released

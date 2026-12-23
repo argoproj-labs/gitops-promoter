@@ -272,16 +272,10 @@ export type components = {
              */
             observedGeneration?: number;
         };
-        /** @description ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git (promotion-history notes and hydrator.metadata) and RestoreActiveCommits, never this struct, so it can be stale after a failed reconcile and is rebuilt on the next one. */
+        /** @description ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git (promotion-history notes) and RestoreActiveCommits, never this struct, so it can be stale after a failed reconcile and is rebuilt on the next one. */
         ChangeTransferPolicyRestoreStatus: {
-            /** @description BlockedDryShas are the dry SHAs the restore moved off of. While state is restored, no pull request opens for them, and an open one is closed. Dry SHAs whose hydrator.metadata could not be read are left out. */
-            blockedDryShas?: string[];
-            /** @description RestoreSha is the restore commit at the tip of the active branch that the hold is read from. Empty while a RestoreActiveCommit is pending. */
-            restoreSha?: string;
-            /** @description RestoredFrom is the earlier hydrated commit whose content RestoreSha put back, read from Promoter-restored-from. */
-            restoredFrom?: string;
             /**
-             * @description State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the restore is at the active tip and not released, released once it is. Nothing auto-merges in this environment unless it is released; pull requests still open, except for BlockedDryShas.
+             * @description State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the restore is at the active tip and not released, released once it is. Nothing auto-merges in this environment unless it is released; pull requests still open, except for the dry SHA the restore moved off of.
              * @default
              */
             state: string;
@@ -336,7 +330,7 @@ export type components = {
             proposed?: components["schemas"]["CommitBranchState"];
             /** @description PullRequest is the state of the pull request that was created for this ChangeTransferPolicy. */
             pullRequest?: components["schemas"]["PullRequestCommonStatus"];
-            /** @description Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only state is set (restoring). */
+            /** @description Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is not a restore and no RestoreActiveCommit is pending. */
             restore?: components["schemas"]["ChangeTransferPolicyRestoreStatus"];
         };
         /** @description ClusterAzureDevOps is the Azure DevOps configuration of a ClusterScmProvider. It extends AzureDevOps with authentication that is only safe on a cluster-scoped resource, which only cluster admins can create. */

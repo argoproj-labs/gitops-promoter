@@ -896,37 +896,14 @@ spec:
               restore:
                 description: |-
                   Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
-                  not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only
-                  state is set (restoring).
+                  not a restore and no RestoreActiveCommit is pending.
                 properties:
-                  blockedDryShas:
-                    description: |-
-                      BlockedDryShas are the dry SHAs the restore moved off of. While state is restored, no pull request
-                      opens for them, and an open one is closed. Dry SHAs whose hydrator.metadata could not be read are
-                      left out.
-                    items:
-                      pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
-                      type: string
-                    maxItems: 100
-                    type: array
-                    x-kubernetes-list-type: atomic
-                  restoreSha:
-                    description: |-
-                      RestoreSha is the restore commit at the tip of the active branch that the hold is read from.
-                      Empty while a RestoreActiveCommit is pending.
-                    pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
-                    type: string
-                  restoredFrom:
-                    description: |-
-                      RestoredFrom is the earlier hydrated commit whose content RestoreSha put back, read from
-                      Promoter-restored-from.
-                    pattern: ^([a-f0-9]{40}|[a-f0-9]{64})$
-                    type: string
                   state:
                     description: |-
                       State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
                       restore is at the active tip and not released, released once it is. Nothing auto-merges in this
-                      environment unless it is released; pull requests still open, except for BlockedDryShas.
+                      environment unless it is released; pull requests still open, except for the dry SHA the restore
+                      moved off of.
                     enum:
                     - restoring
                     - restored

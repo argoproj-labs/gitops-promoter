@@ -25,22 +25,13 @@ import (
 // with apply.
 //
 // ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git
-// (promotion-history notes and hydrator.metadata) and RestoreActiveCommits, never this struct, so it can
-// be stale after a failed reconcile and is rebuilt on the next one.
+// (promotion-history notes) and RestoreActiveCommits, never this struct, so it can be stale after a
+// failed reconcile and is rebuilt on the next one.
 type ChangeTransferPolicyRestoreStatusApplyConfiguration struct {
-	// RestoreSha is the restore commit at the tip of the active branch that the hold is read from.
-	// Empty while a RestoreActiveCommit is pending.
-	RestoreSha *string `json:"restoreSha,omitempty"`
-	// RestoredFrom is the earlier hydrated commit whose content RestoreSha put back, read from
-	// Promoter-restored-from.
-	RestoredFrom *string `json:"restoredFrom,omitempty"`
-	// BlockedDryShas are the dry SHAs the restore moved off of. While state is restored, no pull request
-	// opens for them, and an open one is closed. Dry SHAs whose hydrator.metadata could not be read are
-	// left out.
-	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
 	// State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
 	// restore is at the active tip and not released, released once it is. Nothing auto-merges in this
-	// environment unless it is released; pull requests still open, except for BlockedDryShas.
+	// environment unless it is released; pull requests still open, except for the dry SHA the restore
+	// moved off of.
 	State *apiv1alpha1.RestoreState `json:"state,omitempty"`
 }
 
@@ -48,32 +39,6 @@ type ChangeTransferPolicyRestoreStatusApplyConfiguration struct {
 // apply.
 func ChangeTransferPolicyRestoreStatus() *ChangeTransferPolicyRestoreStatusApplyConfiguration {
 	return &ChangeTransferPolicyRestoreStatusApplyConfiguration{}
-}
-
-// WithRestoreSha sets the RestoreSha field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the RestoreSha field is set to the value of the last call.
-func (b *ChangeTransferPolicyRestoreStatusApplyConfiguration) WithRestoreSha(value string) *ChangeTransferPolicyRestoreStatusApplyConfiguration {
-	b.RestoreSha = &value
-	return b
-}
-
-// WithRestoredFrom sets the RestoredFrom field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the RestoredFrom field is set to the value of the last call.
-func (b *ChangeTransferPolicyRestoreStatusApplyConfiguration) WithRestoredFrom(value string) *ChangeTransferPolicyRestoreStatusApplyConfiguration {
-	b.RestoredFrom = &value
-	return b
-}
-
-// WithBlockedDryShas adds the given value to the BlockedDryShas field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the BlockedDryShas field.
-func (b *ChangeTransferPolicyRestoreStatusApplyConfiguration) WithBlockedDryShas(values ...string) *ChangeTransferPolicyRestoreStatusApplyConfiguration {
-	for i := range values {
-		b.BlockedDryShas = append(b.BlockedDryShas, values[i])
-	}
-	return b
 }
 
 // WithState sets the State field in the declarative configuration to the given value

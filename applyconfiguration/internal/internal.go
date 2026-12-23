@@ -316,18 +316,6 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ChangeTransferPolicyRestoreStatus
   map:
     fields:
-    - name: blockedDryShas
-      type:
-        list:
-          elementType:
-            scalar: string
-          elementRelationship: atomic
-    - name: restoreSha
-      type:
-        scalar: string
-    - name: restoredFrom
-      type:
-        scalar: string
     - name: state
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RestoreState

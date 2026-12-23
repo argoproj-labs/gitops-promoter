@@ -38,8 +38,7 @@ type ChangeTransferPolicyStatusApplyConfiguration struct {
 	// PullRequest is the state of the pull request that was created for this ChangeTransferPolicy.
 	PullRequest *PullRequestCommonStatusApplyConfiguration `json:"pullRequest,omitempty"`
 	// Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
-	// not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only
-	// state is set (restoring).
+	// not a restore and no RestoreActiveCommit is pending.
 	Restore *ChangeTransferPolicyRestoreStatusApplyConfiguration `json:"restore,omitempty"`
 	// Conditions Represents the observations of the current state.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`

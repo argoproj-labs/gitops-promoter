@@ -185,8 +185,7 @@ type ChangeTransferPolicyStatus struct {
 	PullRequest *PullRequestCommonStatus `json:"pullRequest,omitempty"`
 
 	// Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
-	// not a restore and no RestoreActiveCommit is pending. While a RestoreActiveCommit is pending, only
-	// state is set (restoring).
+	// not a restore and no RestoreActiveCommit is pending.
 	// +optional
 	Restore *ChangeTransferPolicyRestoreStatus `json:"restore,omitempty"`
 
@@ -208,33 +207,13 @@ type ChangeTransferPolicyStatus struct {
 }
 
 // ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git
-// (promotion-history notes and hydrator.metadata) and RestoreActiveCommits, never this struct, so it can
-// be stale after a failed reconcile and is rebuilt on the next one.
+// (promotion-history notes) and RestoreActiveCommits, never this struct, so it can be stale after a
+// failed reconcile and is rebuilt on the next one.
 type ChangeTransferPolicyRestoreStatus struct {
-	// RestoreSha is the restore commit at the tip of the active branch that the hold is read from.
-	// Empty while a RestoreActiveCommit is pending.
-	// +optional
-	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
-	RestoreSha string `json:"restoreSha,omitempty"`
-
-	// RestoredFrom is the earlier hydrated commit whose content RestoreSha put back, read from
-	// Promoter-restored-from.
-	// +optional
-	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
-	RestoredFrom string `json:"restoredFrom,omitempty"`
-
-	// BlockedDryShas are the dry SHAs the restore moved off of. While state is restored, no pull request
-	// opens for them, and an open one is closed. Dry SHAs whose hydrator.metadata could not be read are
-	// left out.
-	// +optional
-	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=100
-	// +kubebuilder:validation:items:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
-	BlockedDryShas []string `json:"blockedDryShas,omitempty"`
-
 	// State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
 	// restore is at the active tip and not released, released once it is. Nothing auto-merges in this
-	// environment unless it is released; pull requests still open, except for BlockedDryShas.
+	// environment unless it is released; pull requests still open, except for the dry SHA the restore
+	// moved off of.
 	// +required
 	// +kubebuilder:validation:Enum=restoring;restored;released
 	State RestoreState `json:"state"`

@@ -69,7 +69,7 @@ spec:
         **Auto-merge is on hold:** a RestoreActiveCommit has not restored the active branch yet.
         {{- else if eq .State "restored" }}
 
-        **Auto-merge is on hold:** the active branch was restored{{ with .RestoredFrom }} to {{ trunc 7 . }}{{ end }}, and the restore has not been released (set spec.blockEnvironment to false on its RestoreActiveCommit).
+        **Auto-merge is on hold:** the active branch was restored, and the restore has not been released (set spec.blockEnvironment to false on its RestoreActiveCommit).
         {{- end }}
         {{- end }}
 

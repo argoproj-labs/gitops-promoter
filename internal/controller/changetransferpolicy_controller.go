@@ -1776,8 +1776,6 @@ func (r *ChangeTransferPolicyReconciler) restoreActiveCommitsForPolicy(ctx conte
 // blockedDrySha always come from the active tip's promotion-history note.
 type revertGate struct {
 	pendingRevert string
-	restoreSha    string
-	restoredFrom  string
 	blockedDrySha string
 	isRestoreTip  bool
 	unblocked     bool
@@ -1799,18 +1797,10 @@ func (gate revertGate) restoreStatus() *promoterv1alpha1.ChangeTransferPolicyRes
 	if !gate.isRestoreTip {
 		return nil
 	}
-	status := &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{
-		RestoreSha:   gate.restoreSha,
-		RestoredFrom: gate.restoredFrom,
-		State:        promoterv1alpha1.RestoreStateRestored,
-	}
-	if gate.blockedDrySha != "" {
-		status.BlockedDryShas = []string{gate.blockedDrySha}
-	}
 	if gate.unblocked {
-		status.State = promoterv1alpha1.RestoreStateReleased
+		return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{State: promoterv1alpha1.RestoreStateReleased}
 	}
-	return status
+	return &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{State: promoterv1alpha1.RestoreStateRestored}
 }
 
 // restoreActiveCommitSuperseded reports whether a recorded restore commit is strictly behind the active
@@ -1988,23 +1978,12 @@ func (r *ChangeTransferPolicyReconciler) evaluateRevertGate(ctx context.Context,
 	if err != nil {
 		return revertGate{}, fmt.Errorf("failed to read restore gate for active tip %q: %w", ctp.Status.Active.Hydrated.Sha, err)
 	}
-	return newRevertGate(pendingRevert, ctp.Status.Active.Hydrated.Sha, state), nil
-}
-
-// newRevertGate builds the gate from the pending RestoreActiveCommit's name (empty when none is pending), the
-// active tip, and that tip's restore state.
-func newRevertGate(pendingRevert, activeTip string, state git.RestoreBlock) revertGate {
-	gate := revertGate{
+	return revertGate{
 		pendingRevert: pendingRevert,
-		restoredFrom:  state.RestoredFrom,
 		isRestoreTip:  state.IsRestore,
 		unblocked:     state.Unblocked,
 		blockedDrySha: state.BlockedDrySha,
-	}
-	if state.IsRestore {
-		gate.restoreSha = activeTip
-	}
-	return gate
+	}, nil
 }
 
 // shouldMergePullRequest reports whether to ask the SCM to merge existing, the PullRequest as it was before
