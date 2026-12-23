@@ -261,11 +261,6 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 		return ctrl.Result{}, err
 	}
 
-	return r.requeueResult(ctx)
-}
-
-// requeueResult is the result of a reconcile that finished its work: come back after the configured interval.
-func (r *ChangeTransferPolicyReconciler) requeueResult(ctx context.Context) (ctrl.Result, error) {
 	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.ChangeTransferPolicyConfiguration](ctx, r.SettingsMgr)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get global promotion configuration: %w", err)
@@ -1449,13 +1444,10 @@ func pullRequestStatusFreezesSpec(pr *promoterv1alpha1.PullRequest) bool {
 // Unless closePR is set, it creates or updates the PullRequest for the proposed change, and asks for its
 // merge when shouldMergePullRequest allows it.
 //
-// With closePR (see nothingToPromote), it sets an existing PullRequest's spec.state to closed and does not
-// create one. A PullRequest already asked to merge is left alone: its merge may already have happened on
-// the SCM without this policy's informer seeing it yet, and closing it would race the PullRequest
-// controller recording that merge.
-//
-// Closing a PullRequest that has no status.id yet is rejected by the API server. The reconcile then fails
-// and is retried with backoff; the PullRequest getting its ID also wakes this policy.
+// With closePR (see nothingToPromote), it hands the existing PullRequest to closePullRequest before
+// rendering anything, and does not create one. A PullRequest already asked to merge is left alone: its merge
+// may already have happened on the SCM without this policy's informer seeing it yet, and closing it would
+// race the PullRequest controller recording that merge.
 //
 // It returns the PullRequest whose Ready condition the policy inherits, which can be non-nil together
 // with an error.
@@ -1468,26 +1460,6 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 	}
 
 	prName, err := r.pullRequestName(ctx, ctp, gitRepo)
-	if err != nil {
-		return nil, err
-	}
-
-	ps, err := r.getPromotionStrategy(ctx, ctp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get PromotionStrategy for template: %w", err)
-	}
-
-	templatePullRequestTemplate, err := r.SettingsMgr.GetPullRequestControllersTemplate(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get pull request template from settings: %w", err)
-	}
-
-	// Template receives the current CTP (status.restore included) and its PromotionStrategy.
-	templateData := map[string]any{
-		"ChangeTransferPolicy": ctp,
-		"PromotionStrategy":    ps,
-	}
-	title, description, baseCommitMessage, err := templatePullRequestAndCommitMessage(templatePullRequestTemplate, templateData)
 	if err != nil {
 		return nil, err
 	}
@@ -1517,19 +1489,27 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 	}
 
 	if closePR {
-		if existingPR == nil {
-			logger.V(4).Info("Nothing to promote; not creating a PullRequest")
-			// A PullRequest under another name (see pullRequestName) may still be open; wake it so it
-			// notices it was merged or closed on the SCM.
-			r.enqueuePullRequestsForCTP(ctx, ctp)
-			return nil, nil
-		}
-		if existingPR.Spec.State == promoterv1alpha1.PullRequestMerged {
-			logger.V(4).Info("Not closing a PullRequest that was asked to merge", "pullRequest", existingPR.Name)
-			// Wake it so it notices the merge on the SCM sooner.
-			r.enqueuePullRequestsForCTP(ctx, ctp)
-			return existingPR, nil
-		}
+		return r.closePullRequest(ctx, ctp, existingPR)
+	}
+
+	ps, err := r.getPromotionStrategy(ctx, ctp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get PromotionStrategy for template: %w", err)
+	}
+
+	templatePullRequestTemplate, err := r.SettingsMgr.GetPullRequestControllersTemplate(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get pull request template from settings: %w", err)
+	}
+
+	// Template receives the current CTP (status.restore included) and its PromotionStrategy.
+	templateData := map[string]any{
+		"ChangeTransferPolicy": ctp,
+		"PromotionStrategy":    ps,
+	}
+	title, description, baseCommitMessage, err := templatePullRequestAndCommitMessage(templatePullRequestTemplate, templateData)
+	if err != nil {
+		return nil, err
 	}
 
 	// Build owner reference
@@ -1566,20 +1546,14 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 		commitMessage = assembleCommitMessageWithTrailers(baseCommitMessage, commitTrailers)
 	}
 
-	// Close, preserve the existing state, or ask for the merge; a new PullRequest starts open.
+	// Preserve the existing state, or ask for the merge; a new PullRequest starts open.
 	prState := promoterv1alpha1.PullRequestOpen
 	if existingPR != nil {
 		prState = existingPR.Spec.State
 	}
-	var merge bool
-	var mergeErr error
-	if closePR {
-		prState = promoterv1alpha1.PullRequestClosed
-	} else {
-		merge, mergeErr = shouldMergePullRequest(ctx, ctp, gate, existingPR)
-		if merge {
-			prState = promoterv1alpha1.PullRequestMerged
-		}
+	merge, mergeErr := shouldMergePullRequest(ctx, ctp, gate, existingPR)
+	if merge {
+		prState = promoterv1alpha1.PullRequestMerged
 	}
 
 	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
@@ -1647,6 +1621,51 @@ func (r *ChangeTransferPolicyReconciler) applyPullRequest(ctx context.Context, c
 	}
 
 	return pr, mergeErr
+}
+
+// closePullRequest asks the SCM to close existing, the PullRequest as it was before this reconcile, because
+// there is nothing to promote. Only spec.state changes: the rest of the spec is applied as it stands, so the
+// commit message keeps the trailers recorded for the promotion it was opened for. If the SCM already merged
+// the pull request, the promotion-history note is built from those trailers, not from the status after the
+// merge. Closing renders no template and evaluates no labels, so a failure there cannot keep a stale pull
+// request open.
+//
+// With no PullRequest there is nothing to close. A PullRequest already asked to merge is left alone: the SCM
+// merge may be under way, and the PullRequest controller then records the outcome.
+//
+// A PullRequest with no status.id was never created on the SCM (the SCM may refuse to, once the proposed
+// branch holds nothing new). Closing it is allowed: the PullRequest controller deletes it and, finding no
+// ID, releases it without calling the SCM. A create already under way records its ID first, and the
+// PullRequest is then closed on the SCM like any other.
+func (r *ChangeTransferPolicyReconciler) closePullRequest(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, existing *promoterv1alpha1.PullRequest) (*promoterv1alpha1.PullRequest, error) {
+	logger := log.FromContext(ctx)
+
+	if existing == nil {
+		logger.V(4).Info("Nothing to promote; not creating a PullRequest")
+		// A PullRequest under another name (see pullRequestName) may still be open; wake it so it
+		// notices it was merged or closed on the SCM.
+		r.enqueuePullRequestsForCTP(ctx, ctp)
+		return nil, nil
+	}
+	if existing.Spec.State == promoterv1alpha1.PullRequestMerged {
+		logger.V(4).Info("Not closing a PullRequest that was asked to merge", "pullRequest", existing.Name)
+		// Wake it so it notices the merge on the SCM sooner.
+		r.enqueuePullRequestsForCTP(ctx, ctp)
+		return existing, nil
+	}
+
+	// A shallow copy is enough: only the state string changes.
+	closing := *existing
+	closing.Spec.State = promoterv1alpha1.PullRequestClosed
+	pr := &promoterv1alpha1.PullRequest{}
+	pr.Name = existing.Name
+	pr.Namespace = existing.Namespace
+	if err := r.Patch(ctx, pr, utils.ApplyPatch{ApplyConfig: pullRequestApplyOwnedByChangeTransferPolicy(&closing, true)},
+		client.FieldOwner(constants.ChangeTransferPolicyControllerFieldOwner), client.ForceOwnership); err != nil {
+		return nil, fmt.Errorf("failed to close PullRequest %q: %w", existing.Name, err)
+	}
+	logger.Info("Closing pull request: nothing to promote", "pullRequest", pr.Name)
+	return pr, nil
 }
 
 func ctpStatusShowsPullRequestExists(ctp *promoterv1alpha1.ChangeTransferPolicy) bool {

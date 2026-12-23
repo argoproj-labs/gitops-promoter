@@ -200,7 +200,7 @@ func (ps *PullRequest) SetStatusInstanceID(v *string) {
 // +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.spec.targetBranch`,priority=1
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="URL",type=string,JSONPath=`.status.url`,priority=1
-// +kubebuilder:validation:XValidation:rule=`self.spec.state == 'open' || has(self.status.id) && self.status.id != ""`,message="Cannot transition to 'closed' or 'merged' state when status.id is empty"
+// +kubebuilder:validation:XValidation:rule=`self.spec.state != 'merged' || has(self.status.id) && self.status.id != ""`,message="Cannot transition to 'merged' state when status.id is empty"
 // +kubebuilder:validation:XValidation:rule=`!has(self.status) || !has(self.status.mergedTargetSha) || (has(self.status.state) && self.status.state == 'merged')`,message="mergedTargetSha may only be set when status.state is merged"
 // +kubebuilder:validation:XValidation:rule=`!has(self.status) || !has(self.status.state) || self.status.state != 'merged-or-closed' && self.status.state != 'unknown' || !has(self.status.mergedTargetSha)`,message="mergedTargetSha may not be set when status.state is merged-or-closed or unknown"
 // Once recorded, the SHA can be neither replaced nor cleared: a resource merges at most once, so any

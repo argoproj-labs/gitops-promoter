@@ -271,7 +271,7 @@ Source: `promoter.argoproj.io_pullrequests.yaml`
 | `(root)` | 26 | 0.00% | `!has(oldSelf.status) \|\| !has(oldSelf.status.state) \|\| !(oldSelf.status.state in ['merged', 'closed', 'merged-or-c...` |
 | `(root)` | 17 | 0.00% | `!has(self.status) \|\| !has(self.status.state) \|\| self.status.state != 'merged-or-closed' && self.status.state != '...` |
 | `(root)` | 11 | 0.00% | `!has(self.status) \|\| !has(self.status.mergedTargetSha) \|\| (has(self.status.state) && self.status.state == 'merged')` |
-| `(root)` | 9 | 0.00% | `self.spec.state == 'open' \|\| has(self.status.id) && self.status.id != ""` |
+| `(root)` | 9 | 0.00% | `self.spec.state != 'merged' \|\| has(self.status.id) && self.status.id != ""` |
 | `.spec.sourceBranch` | 3 | 0.00% | `!self.startsWith('-')` |
 | `.spec.targetBranch` | 3 | 0.00% | `!self.startsWith('-')` |
 | `.status.url` | 3 | 0.00% | `self == '' \|\| isURL(self)` |

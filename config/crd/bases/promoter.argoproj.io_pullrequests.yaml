@@ -318,9 +318,8 @@ spec:
             type: object
         type: object
         x-kubernetes-validations:
-        - message: Cannot transition to 'closed' or 'merged' state when status.id
-            is empty
-          rule: self.spec.state == 'open' || has(self.status.id) && self.status.id
+        - message: Cannot transition to 'merged' state when status.id is empty
+          rule: self.spec.state != 'merged' || has(self.status.id) && self.status.id
             != ""
         - message: mergedTargetSha may only be set when status.state is merged
           rule: '!has(self.status) || !has(self.status.mergedTargetSha) || (has(self.status.state)

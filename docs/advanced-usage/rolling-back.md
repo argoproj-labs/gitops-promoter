@@ -18,7 +18,8 @@ live and you need the previous version back now, before a fix can go through the
    note: nothing is auto-merged while that note carries `Promoter-restored-from` and lacks
    `Promoter-restore-unblocked-at`, and the dry SHA that was live before the restore (also recorded in
    `status.blockedDrySha`) cannot open a pull request. If the proposed branch holds that dry SHA, or holds nothing the
-   restored active branch lacks, an open pull request for the environment is closed.
+   restored active branch lacks, an open pull request for the environment is closed. A pull request that Promoter
+   already asked the SCM to merge is not closed, so a restore does not cancel a merge that is under way.
 3. **Wait.** A pull request for any other dry SHA can still open and run its checks, but auto-merge waits until the
    environment is unblocked. The ChangeTransferPolicy's `status.restore.state` shows where the restore is:
    `restoring` before it lands, `restored` while it holds auto-merge, and `released` once it is unblocked. While

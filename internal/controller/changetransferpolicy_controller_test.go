@@ -5366,11 +5366,22 @@ var _ = Describe("applyPullRequest with an existing PullRequest", func() {
 		expectSpecUntouched()
 	})
 
-	It("closes an open PullRequest when asked to close", func() {
+	It("closes an open PullRequest when asked to close, changing only its state", func() {
+		// Closing must not evaluate labels or render templates: an expression that cannot compile would
+		// fail the apply.
+		ctp.Spec.PullRequest = &promoterv1alpha1.PullRequestPolicySpec{
+			Labels: &promoterv1alpha1.ScmLabelsSpec{Expression: "this is not an expression ("},
+		}
+
 		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestClosed))
+		By("Keeping the spec recorded for the promotion the PullRequest was opened for")
+		Expect(returnedPR.Spec.Commit.Message).To(Equal(originalCommitMessage),
+			"the history note is built from these trailers if the SCM already merged it")
+		Expect(returnedPR.Spec.MergeSha).To(Equal(originalMergeSha))
+		Expect(returnedPR.Spec.Title).To(Equal("previous promotion"))
 
 		By("Letting the PullRequest controller close it on the SCM")
 		Eventually(func(g Gomega) {
@@ -5414,15 +5425,22 @@ var _ = Describe("applyPullRequest with an existing PullRequest", func() {
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, absentKey, &livePR))).To(BeTrue())
 	})
 
-	It("fails to close a PullRequest without an SCM ID, and closes it once the ID is recorded", Label(fakeSCMOnlyLabel), func() {
+	It("closes a PullRequest that was never created on the SCM, and the PullRequest is deleted", func() {
 		// Another environment, with a PullRequest whose repository does not exist, so the PullRequest
-		// controller cannot create it on the SCM and status.id stays empty.
+		// controller cannot create it on the SCM and status.id stays empty, as when the proposed branch
+		// resets to the active branch before the SCM pull request is created.
 		ctp.Spec.ActiveBranch = "environment/no-id"
 		ctp.Spec.ProposedBranch = "environment/no-id-next"
 		noIDKey := types.NamespacedName{Name: scmTarget.prName(gitRepo, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch), Namespace: "default"}
 		noIDPR := &promoterv1alpha1.PullRequest{
 			Name:      noIDKey.Name,
 			Namespace: noIDKey.Namespace,
+			// The labels the policy finds its PullRequest by, as on one it created.
+			Labels: map[string]string{
+				promoterv1alpha1.PromotionStrategyLabel:    utils.KubeSafeLabel(ctp.Labels[promoterv1alpha1.PromotionStrategyLabel]),
+				promoterv1alpha1.ChangeTransferPolicyLabel: utils.KubeSafeLabel(ctp.Name),
+				promoterv1alpha1.EnvironmentLabel:          utils.KubeSafeLabel(ctp.Spec.ActiveBranch),
+			},
 			Spec: promoterv1alpha1.PullRequestSpec{
 				RepositoryReference: promoterv1alpha1.ObjectReference{Name: name + "-missing"},
 				Title:               "not created on the SCM",
@@ -5447,25 +5465,28 @@ var _ = Describe("applyPullRequest with an existing PullRequest", func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 
-		By("Failing the close while status.id is empty")
-		_, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, true)
-		Expect(err).To(MatchError(ContainSubstring("status.id is empty")))
-		var livePR promoterv1alpha1.PullRequest
-		Expect(k8sClient.Get(ctx, noIDKey, &livePR)).To(Succeed())
-		Expect(livePR.Spec.State).To(Equal(promoterv1alpha1.PullRequestOpen))
-
-		By("Closing it once the PullRequest records an ID")
-		Eventually(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, noIDKey, &livePR)).To(Succeed())
-			// An ID no pull request on the fake SCM has, so closing it touches nothing else.
-			livePR.Status.ID = "999999999"
-			livePR.Status.State = promoterv1alpha1.PullRequestOpen
-			g.Expect(k8sClient.Status().Update(ctx, &livePR)).To(Succeed())
-		}, constants.EventuallyTimeout).Should(Succeed())
+		By("Closing it although status.id is empty")
 		returnedPR, err := reconciler.applyPullRequest(ctx, ctp, revertGate{}, true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(returnedPR).NotTo(BeNil())
 		Expect(returnedPR.Spec.State).To(Equal(promoterv1alpha1.PullRequestClosed))
+		Expect(returnedPR.Status.ID).To(BeEmpty())
+
+		By("Letting the PullRequest controller delete it and release its own finalizer, without the SCM")
+		var livePR promoterv1alpha1.PullRequest
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, noIDKey, &livePR)).To(Succeed())
+			g.Expect(livePR.DeletionTimestamp.IsZero()).To(BeFalse())
+			g.Expect(livePR.Finalizers).To(ConsistOf(promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer))
+		}, constants.EventuallyTimeout).Should(Succeed())
+
+		By("Releasing the policy's finalizer once its status matches the PullRequest")
+		ctp.Status.PullRequest = &promoterv1alpha1.PullRequestCommonStatus{ID: livePR.Status.ID, State: livePR.Status.State}
+		Expect(reconciler.handlePRFinalizerRemoval(ctx, ctp, gitOps)).To(Succeed())
+		Eventually(func(g Gomega) {
+			err := k8sClient.Get(ctx, noIDKey, &livePR)
+			g.Expect(errors.IsNotFound(err)).To(BeTrue(), "PullRequest still exists with finalizers %v", livePR.Finalizers)
+		}, constants.EventuallyTimeout).Should(Succeed())
 	})
 })
 

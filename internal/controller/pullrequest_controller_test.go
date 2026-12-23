@@ -456,26 +456,29 @@ var _ = Describe("PullRequest Controller", func() {
 				By("Verifying the create operation fails due to CEL validation")
 				err := k8sClient.Create(ctx, pullRequest)
 				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(ContainSubstring("Cannot transition to 'closed' or 'merged' state when status.id is empty"))
+				Expect(err.Error()).To(ContainSubstring("Cannot transition to 'merged' state when status.id is empty"))
 			})
 		})
 
 		Context("When spec.state is set to 'closed'", func() {
-			It("should fail to create a PullRequest with spec.state set to 'closed'", func() {
-				By("Attempting to create a PullRequest with spec.state='closed' and empty status.id")
+			It("deletes a PullRequest created closed without touching the SCM", func() {
+				By("Creating a PullRequest with spec.state='closed' and empty status.id")
 
-				_, scmSecret, scmProvider, gitRepo, pullRequest := pullRequestResources(ctx, "create-closed")
+				name, scmSecret, scmProvider, gitRepo, pullRequest := pullRequestResources(ctx, "create-closed")
 
 				pullRequest.Spec.State = promoterv1alpha1.PullRequestClosed
 
 				Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
 				Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
 				Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+				Expect(k8sClient.Create(ctx, pullRequest)).To(Succeed())
 
-				By("Verifying the create operation fails due to CEL validation")
-				err := k8sClient.Create(ctx, pullRequest)
-				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(ContainSubstring("Cannot transition to 'closed' or 'merged' state when status.id is empty"))
+				By("Waiting for the PullRequest controller to delete it, with nothing to close on the SCM")
+				Eventually(func(g Gomega) {
+					var livePR promoterv1alpha1.PullRequest
+					err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, &livePR)
+					g.Expect(k8serrors.IsNotFound(err)).To(BeTrue(), "PullRequest still exists: %v", livePR.Status)
+				}, constants.EventuallyTimeout).Should(Succeed())
 			})
 		})
 	})
