@@ -217,15 +217,24 @@ history are always appended after the rendered message. When the template render
 trailers are appended, a minimal ``Promote to `<branch>` `` subject is added, because git does
 not parse trailers from the first paragraph of a message.
 
+The templates can use `.ChangeTransferPolicy`, `.PromotionStrategy` (when the policy has one), and `.PromotionHold`: a
+sentence fragment saying why a restore holds auto-merge for the environment, or empty when nothing holds it. The shipped
+description shows it as "**Auto-merge is on hold:** ...".
+
 ```yaml
 {!internal/controller/testdata/ControllerConfiguration.yaml!}
 ```
 
 ## Status Conditions
 
-Every CRD which is reconciled has a `status.conditions` field. Each CRD currently only populates a single `Ready` 
-condition. If the `Ready` condition is `True`, then it means that 1) reconciliation of the resource has completed 
-successfully, and 2) all child resources also had a `Ready` condition of `True`.
+Every CRD which is reconciled has a `status.conditions` field. Each CRD populates a `Ready` condition. If the `Ready`
+condition is `True`, then it means that 1) reconciliation of the resource has completed successfully, and 2) all child
+resources also had a `Ready` condition of `True`.
+
+A `ChangeTransferPolicy` also has a `PromotionHeld` condition, with status `True`, while a
+[restore](advanced-usage/rolling-back.md) holds auto-merge for its environment. Its reason is `RestorePending` until
+the restore lands and `RestoreNotReleased` until the restore is released. The condition is removed when the hold
+lifts. A hold does not make the policy not Ready.
 
 ### Observed generation
 

@@ -13,6 +13,9 @@ type (
 const (
 	// Ready is the condition type for a resource that is ready.
 	Ready CommonType = "Ready"
+	// PromotionHeld is the ChangeTransferPolicy condition type for an environment whose auto-merge a
+	// restore holds. It is present, with status True, only while the hold applies.
+	PromotionHeld CommonType = "PromotionHeld"
 )
 
 // Reasons that apply to all CRDs.
@@ -33,6 +36,12 @@ const (
 const (
 	// PullRequestNotReady is the condition type for a pull request not being ready.
 	PullRequestNotReady CommonReason = "PullRequestNotReady"
+	// RestorePending is the PromotionHeld reason while a RestoreActiveCommit has not restored the
+	// active branch yet.
+	RestorePending CommonReason = "RestorePending"
+	// RestoreNotReleased is the PromotionHeld reason while the active tip is a restore commit whose
+	// promotion-history note lacks Promoter-restore-unblocked-at.
+	RestoreNotReleased CommonReason = "RestoreNotReleased"
 )
 
 // Reasons that apply to PromotionStrategy.

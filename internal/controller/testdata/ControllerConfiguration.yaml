@@ -55,6 +55,10 @@ spec:
       title: "Promote {{ trunc 7 .ChangeTransferPolicy.Status.Proposed.Dry.Sha }} to `{{ .ChangeTransferPolicy.Spec.ActiveBranch }}`"
       description: |
         This PR promotes changes to **`{{ .ChangeTransferPolicy.Spec.ActiveBranch }}`**{{ if .PromotionStrategy }} (PromotionStrategy `{{ .PromotionStrategy.Name }}`){{ end }}.
+        {{- with .PromotionHold }}
+
+        **Auto-merge is on hold:** {{ . }}.
+        {{- end }}
 
         ### Deployment commit
         | | Active (deployed) | Proposed |

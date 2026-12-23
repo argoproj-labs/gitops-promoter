@@ -88,6 +88,11 @@ const (
 	// PromotionBlockedMessage is the message for a blocked promotion.
 	PromotionBlockedMessage = "Promotion of dry sha %s to environment branch %s is blocked: commit status %q is %s"
 
+	// PromotionHeldReason indicates that a restore started holding auto-merge for an environment.
+	PromotionHeldReason = "PromotionHeld"
+	// PromotionHeldMessage is the message for a held promotion. Its argument is the hold's message.
+	PromotionHeldMessage = "Auto-merge to environment branch %s is held: %s"
+
 	// PromotionCompletedReason indicates that the active branch of an environment advanced to a new dry sha.
 	PromotionCompletedReason = "PromotionCompleted"
 	// PromotionCompletedMessage is the message for a completed promotion.

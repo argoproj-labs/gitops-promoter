@@ -12119,6 +12119,10 @@ spec:
         {{- end }}
       description: |
         This PR promotes changes to **`{{ .ChangeTransferPolicy.Spec.ActiveBranch }}`**{{ if .PromotionStrategy }} (PromotionStrategy `{{ .PromotionStrategy.Name }}`){{ end }}.
+        {{- with .PromotionHold }}
+
+        **Auto-merge is on hold:** {{ . }}.
+        {{- end }}
 
         ### Deployment commit
 
