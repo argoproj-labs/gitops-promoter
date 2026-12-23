@@ -58,9 +58,10 @@ export interface RestoreActiveCommitApplyInput {
  * `kubectl apply` of a RestoreActiveCommit for this environment and hydrated commit.
  *
  * Wrapped in `sh -c` so the heredoc is accepted when pasted into bash, zsh, or fish.
- * Creating the resource restores the active branch; deleting it lets promotion pull
- * requests auto-merge again. The blocked dry SHA itself may not be proposed again until
- * a new commit lands on the proposed branch.
+ * Creating the resource restores the active branch, after which it deletes itself. The
+ * environment stays held (no auto-merge) until Promoter-restore-unblocked-at is pushed onto
+ * the restore commit's promotion-history note, and the dry SHAs the restore moved off of are
+ * not proposed again while it is in force.
  */
 export function buildRestoreActiveCommitApplyCommand(input: RestoreActiveCommitApplyInput): string {
   const name = restoreActiveCommitResourceName(input.branch, input.sha);

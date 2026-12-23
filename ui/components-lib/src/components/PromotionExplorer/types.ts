@@ -2,6 +2,7 @@ import type {
   Commit,
   CommitStatus,
   EnrichedBranchCommitStatus,
+  Environment,
   PullRequest,
   ReferenceCommit,
 } from '@shared/types/promotion';
@@ -32,7 +33,10 @@ export interface CellState {
   isProposed?: boolean;
   /** True for the cell describing the environment's current active commit. */
   isLive?: boolean;
-  /** RestoreActiveCommit holding this environment. The proposed pill gets a stop sign and the cell shows only an open pull request. */
+  /**
+   * What holds this environment (restoreHoldLabel): a RestoreActiveCommit still restoring it, or the
+   * unreleased rollback in force. The proposed pill gets a stop sign and the cell shows only an open pull request.
+   */
   restoreActiveCommit?: string;
   /** True when this proposed commit is the dry SHA a restore moved off the active branch. */
   blockedByRestoreActiveCommit?: boolean;
@@ -53,6 +57,8 @@ export interface EnvColumn {
   changeTransferPolicyName?: string;
   /** Instance-id label of that ChangeTransferPolicy; unset for the default install. */
   instanceId?: string;
+  /** The ChangeTransferPolicy's status.restore, for the release command. */
+  restore?: Environment['restore'];
   autoMerge: boolean;
   color: string;
   liveCommit?: Commit;

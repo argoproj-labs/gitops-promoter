@@ -30,20 +30,22 @@ export type Environment = components['schemas']['EnvironmentStatus'] & {
    * environment need the same label, or a non-default install's controller never sees them.
    */
   instanceId?: string;
-  /** RestoreActiveCommit blocking this environment, from the bundle. */
+  /**
+   * RestoreActiveCommit still restoring this environment, from the bundle. It is short-lived: once the
+   * restore is recorded it deletes itself, and `restore` carries the hold.
+   */
   restoreActiveCommit?: EnvironmentRestoreActiveCommit;
+  /**
+   * The ChangeTransferPolicy's `status.restore`: set while the active tip rolls the environment
+   * back, or while a RestoreActiveCommit restore is pending. It is what the controller enforces, so
+   * the UI reads which dry SHAs are blocked from here rather than working it out from history.
+   */
+  restore?: components['schemas']['ChangeTransferPolicyRestoreStatus'];
 };
 
 /** The parts of a RestoreActiveCommit the UI needs to explain why a promotion is held. */
 export interface EnvironmentRestoreActiveCommit {
   name: string;
-  /**
-   * Hydrated SHA of the restore commit this RestoreActiveCommit wrote (`status.activeSha`).
-   * `blockedDrySha` applies only while this is still the environment's active hydrated SHA.
-   */
-  activeSha?: string;
-  /** Dry SHA the RestoreActiveCommit moved off the active branch. */
-  blockedDrySha?: string;
 }
 
 export type History = components['schemas']['History'];
@@ -164,7 +166,7 @@ export interface EnrichedEnvDetails {
   proposedChecks: Check[];
   proposedChecksSummary: HealthSummaryResult;
   proposedStatus: 'success' | 'failure' | 'pending' | 'unknown';
-  /** RestoreActiveCommit holding the environment; unset in history views. */
+  /** What holds the environment (restoreHoldLabel); unset in history views. */
   restoreActiveCommit?: string;
   /** True when the proposed commit is the one that RestoreActiveCommit blocked. */
   proposedIsBlocked?: boolean;
