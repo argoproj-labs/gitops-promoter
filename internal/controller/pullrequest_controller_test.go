@@ -456,13 +456,13 @@ var _ = Describe("PullRequest Controller", func() {
 				By("Verifying the create operation fails due to CEL validation")
 				err := k8sClient.Create(ctx, pullRequest)
 				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(ContainSubstring("Cannot transition to 'closed' or 'merged' state when status.id is empty"))
+				Expect(err.Error()).To(ContainSubstring("Cannot transition to 'merged' state when status.id is empty"))
 			})
 		})
 
 		Context("When spec.state is set to 'closed'", func() {
 			It("should fail to create a PullRequest with spec.state set to 'closed'", func() {
-				By("Attempting to create a PullRequest with spec.state='closed' and empty status.id")
+				By("Attempting to create a PullRequest with spec.state='closed'")
 
 				_, scmSecret, scmProvider, gitRepo, pullRequest := pullRequestResources(ctx, "create-closed")
 
@@ -475,7 +475,41 @@ var _ = Describe("PullRequest Controller", func() {
 				By("Verifying the create operation fails due to CEL validation")
 				err := k8sClient.Create(ctx, pullRequest)
 				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(ContainSubstring("Cannot transition to 'closed' or 'merged' state when status.id is empty"))
+				Expect(err.Error()).To(ContainSubstring("spec.state may only be 'closed' once the PullRequest controller has recorded a status"))
+			})
+
+			It("deletes a PullRequest closed before it has an ID, without touching the SCM", func() {
+				name, scmSecret, scmProvider, gitRepo, pullRequest := pullRequestResources(ctx, "close-no-id")
+				// A repository that does not exist, so the controller cannot create the pull request on the SCM.
+				pullRequest.Spec.RepositoryReference.Name = name + "-missing"
+
+				Expect(k8sClient.Create(ctx, scmSecret)).To(Succeed())
+				Expect(k8sClient.Create(ctx, scmProvider)).To(Succeed())
+				Expect(k8sClient.Create(ctx, gitRepo)).To(Succeed())
+				Expect(k8sClient.Create(ctx, pullRequest)).To(Succeed())
+
+				key := types.NamespacedName{Name: name, Namespace: "default"}
+				By("Waiting for the controller's first (failed) reconcile to record a status with no ID")
+				Eventually(func(g Gomega) {
+					var livePR promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, key, &livePR)).To(Succeed())
+					g.Expect(livePR.Status.Conditions).NotTo(BeEmpty())
+					g.Expect(livePR.Status.ID).To(BeEmpty())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Closing it")
+				Eventually(func(g Gomega) {
+					var livePR promoterv1alpha1.PullRequest
+					g.Expect(k8sClient.Get(ctx, key, &livePR)).To(Succeed())
+					livePR.Spec.State = promoterv1alpha1.PullRequestClosed
+					g.Expect(k8sClient.Update(ctx, &livePR)).To(Succeed())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					var livePR promoterv1alpha1.PullRequest
+					err := k8sClient.Get(ctx, key, &livePR)
+					g.Expect(k8serrors.IsNotFound(err)).To(BeTrue(), "PullRequest still exists: %v", livePR.Status)
+				}, constants.EventuallyTimeout).Should(Succeed())
 			})
 		})
 	})

@@ -1228,6 +1228,25 @@ spec:
                     - message: must be a valid URL
                       rule: self == '' || isURL(self)
                 type: object
+              restore:
+                description: |-
+                  Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
+                  not a restore and no RestoreActiveCommit is pending.
+                properties:
+                  state:
+                    description: |-
+                      State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
+                      restore is at the active tip and not released, released once it is. Nothing auto-merges in this
+                      environment unless it is released; pull requests still open, except for the dry SHA the restore
+                      moved off of.
+                    enum:
+                    - restoring
+                    - restored
+                    - released
+                    type: string
+                required:
+                - state
+                type: object
             type: object
         type: object
     served: true
@@ -7619,7 +7638,9 @@ spec:
                 default: open
                 description: |-
                   State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request.
-                  This value may not be changed to "closed" or "merged" unless the pull request status.id is set.
+                  This value may not be changed to "merged" unless the pull request status.id is set, nor to "closed"
+                  until the PullRequest controller has recorded a status (so a pull request cannot be created closed). A
+                  pull request closed before it has an ID was never created on the SCM, and is deleted without calling it.
                 enum:
                 - closed
                 - merged
@@ -7799,10 +7820,12 @@ spec:
             type: object
         type: object
         x-kubernetes-validations:
-        - message: Cannot transition to 'closed' or 'merged' state when status.id
-            is empty
-          rule: self.spec.state == 'open' || has(self.status.id) && self.status.id
+        - message: Cannot transition to 'merged' state when status.id is empty
+          rule: self.spec.state != 'merged' || has(self.status.id) && self.status.id
             != ""
+        - message: spec.state may only be 'closed' once the PullRequest controller
+            has recorded a status; create pull requests open
+          rule: self.spec.state != 'closed' || has(self.status)
         - message: mergedTargetSha may only be set when status.state is merged
           rule: '!has(self.status) || !has(self.status.mergedTargetSha) || (has(self.status.state)
             && self.status.state == ''merged'')'
@@ -12045,6 +12068,15 @@ spec:
         {{- end }}
       description: |
         This PR promotes changes to **`{{ .ChangeTransferPolicy.Spec.ActiveBranch }}`**{{ if .PromotionStrategy }} (PromotionStrategy `{{ .PromotionStrategy.Name }}`){{ end }}.
+        {{- with .ChangeTransferPolicy.Status.Restore }}
+        {{- if eq .State "restoring" }}
+
+        **Auto-merge is on hold:** a RestoreActiveCommit has not restored the active branch yet.
+        {{- else if eq .State "restored" }}
+
+        **Auto-merge is on hold:** the active branch was restored, and the restore has not been released (set spec.blockEnvironment to false on its RestoreActiveCommit).
+        {{- end }}
+        {{- end }}
 
         ### Deployment commit
 

@@ -75,7 +75,9 @@ type PullRequestSpec struct {
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	MergeSha string `json:"mergeSha"`
 	// State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request.
-	// This value may not be changed to "closed" or "merged" unless the pull request status.id is set.
+	// This value may not be changed to "merged" unless the pull request status.id is set, nor to "closed"
+	// until the PullRequest controller has recorded a status (so a pull request cannot be created closed). A
+	// pull request closed before it has an ID was never created on the SCM, and is deleted without calling it.
 	// +kubebuilder:default:=open
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:Enum=closed;merged;open
@@ -188,6 +190,12 @@ func (ps *PullRequest) SetStatusInstanceID(v *string) {
 	ps.Status.InstanceID = v
 }
 
+// The PullRequest rule that spec.state may be "closed" only once status exists stands in for "not on create":
+// the API server drops status on create, and the PullRequest controller writes one on its first reconcile,
+// even a failed one. TODO: once every supported Kubernetes version has optionalOldSelf (KEP-4008), replace it
+// with a rule that has optionalOldSelf=true, such as `oldSelf.hasValue() || self.spec.state == 'open'`, which
+// says "create pull requests open" directly and does not depend on the controller having written a status.
+
 // +kubebuilder:ac:generate=true
 // +kubebuilder:externalDocs:url="https://gitops-promoter.readthedocs.io/en/stable/crd-specs/#pullrequest",description="CRD reference (examples and behavior)"
 //+kubebuilder:object:root=true
@@ -200,7 +208,8 @@ func (ps *PullRequest) SetStatusInstanceID(v *string) {
 // +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.spec.targetBranch`,priority=1
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="URL",type=string,JSONPath=`.status.url`,priority=1
-// +kubebuilder:validation:XValidation:rule=`self.spec.state == 'open' || has(self.status.id) && self.status.id != ""`,message="Cannot transition to 'closed' or 'merged' state when status.id is empty"
+// +kubebuilder:validation:XValidation:rule=`self.spec.state != 'merged' || has(self.status.id) && self.status.id != ""`,message="Cannot transition to 'merged' state when status.id is empty"
+// +kubebuilder:validation:XValidation:rule=`self.spec.state != 'closed' || has(self.status)`,message="spec.state may only be 'closed' once the PullRequest controller has recorded a status; create pull requests open"
 // +kubebuilder:validation:XValidation:rule=`!has(self.status) || !has(self.status.mergedTargetSha) || (has(self.status.state) && self.status.state == 'merged')`,message="mergedTargetSha may only be set when status.state is merged"
 // +kubebuilder:validation:XValidation:rule=`!has(self.status) || !has(self.status.state) || self.status.state != 'merged-or-closed' && self.status.state != 'unknown' || !has(self.status.mergedTargetSha)`,message="mergedTargetSha may not be set when status.state is merged-or-closed or unknown"
 // Once recorded, the SHA can be neither replaced nor cleared: a resource merges at most once, so any

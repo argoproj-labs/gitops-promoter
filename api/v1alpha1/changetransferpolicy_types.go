@@ -184,6 +184,11 @@ type ChangeTransferPolicyStatus struct {
 	// PullRequest is the state of the pull request that was created for this ChangeTransferPolicy.
 	PullRequest *PullRequestCommonStatus `json:"pullRequest,omitempty"`
 
+	// Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
+	// not a restore and no RestoreActiveCommit is pending.
+	// +optional
+	Restore *ChangeTransferPolicyRestoreStatus `json:"restore,omitempty"`
+
 	// Conditions Represents the observations of the current state.
 	// +patchMergeKey=type
 	// +patchStrategy=merge
@@ -200,6 +205,31 @@ type ChangeTransferPolicyStatus struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$`
 	InstanceID *string `json:"instanceID,omitempty"`
 }
+
+// ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git
+// (promotion-history notes) and RestoreActiveCommits, never this struct, so it can be stale after a
+// failed reconcile and is rebuilt on the next one.
+type ChangeTransferPolicyRestoreStatus struct {
+	// State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
+	// restore is at the active tip and not released, released once it is. Nothing auto-merges in this
+	// environment unless it is released; pull requests still open, except for the dry SHA the restore
+	// moved off of.
+	// +required
+	// +kubebuilder:validation:Enum=restoring;restored;released
+	State RestoreState `json:"state"`
+}
+
+// RestoreState is where an environment's restore is, from a pending RestoreActiveCommit to release.
+type RestoreState string
+
+const (
+	// RestoreStateRestoring indicates that a RestoreActiveCommit is pending and has not written its commit.
+	RestoreStateRestoring RestoreState = "restoring"
+	// RestoreStateRestored indicates that the restore is in force and not released, so nothing auto-merges.
+	RestoreStateRestored RestoreState = "restored"
+	// RestoreStateReleased indicates that the restore is released, so auto-merge resumes.
+	RestoreStateReleased RestoreState = "released"
+)
 
 const (
 	// MaxEnvironments is the maximum number of environments on a PromotionStrategy spec and status.

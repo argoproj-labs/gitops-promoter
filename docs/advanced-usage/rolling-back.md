@@ -13,13 +13,17 @@ live and you need the previous version back now, before a fix can go through the
    promotion-history note into its own note, each with `Promoter-restored-from` added. When the chosen version has no
    note, the note is built from its commit-message trailers instead. The copied pull request details, including
    `Pull-request-merge-time`, still describe that version's original promotion.
-2. **Block.** Until the restore lands, the RestoreActiveCommit itself blocks every promotion pull request and auto-merge
-   for that environment (there is no marker in git yet). Once `status.restoredFrom` is set, the block moves to the
-   restore commit's promotion-history note: the dry SHA that was live before the restore (also recorded in
-   `status.blockedDrySha`) cannot open a pull request, and nothing is auto-merged, while that note carries
-   `Promoter-restored-from` and lacks `Promoter-restore-unblocked-at`.
-3. **Wait.** A pull request for a newer dry SHA can still open and run its checks, but auto-merge waits until the
-   environment is unblocked.
+2. **Block.** Until the restore lands, the RestoreActiveCommit itself holds auto-merge for that environment (there is
+   no marker in git yet). Once `status.restoredFrom` is set, the hold moves to the restore commit's promotion-history
+   note: nothing is auto-merged while that note carries `Promoter-restored-from` and lacks
+   `Promoter-restore-unblocked-at`, and the dry SHA that was live before the restore (also recorded in
+   `status.blockedDrySha`) cannot open a pull request. If the proposed branch holds that dry SHA, or holds nothing the
+   restored active branch lacks, an open pull request for the environment is closed. A pull request that Promoter
+   already asked the SCM to merge is not closed, so a restore does not cancel a merge that is under way.
+3. **Wait.** A pull request for any other dry SHA can still open and run its checks, but auto-merge waits until the
+   environment is unblocked. The ChangeTransferPolicy's `status.restore.state` shows where the restore is:
+   `restoring` before it lands, `restored` while it holds auto-merge, and `released` once it is unblocked. While
+   auto-merge is held, the shipped pull request description says so and why.
 
 The restore runs once. `promotionStrategyRef`, `branch`, and `sha` are immutable; to restore a different version,
 create another RestoreActiveCommit. `spec.blockEnvironment` defaults to true and may be changed. Once

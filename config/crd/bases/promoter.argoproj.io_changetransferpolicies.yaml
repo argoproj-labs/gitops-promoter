@@ -893,6 +893,25 @@ spec:
                     - message: must be a valid URL
                       rule: self == '' || isURL(self)
                 type: object
+              restore:
+                description: |-
+                  Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is
+                  not a restore and no RestoreActiveCommit is pending.
+                properties:
+                  state:
+                    description: |-
+                      State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the
+                      restore is at the active tip and not released, released once it is. Nothing auto-merges in this
+                      environment unless it is released; pull requests still open, except for the dry SHA the restore
+                      moved off of.
+                    enum:
+                    - restoring
+                    - restored
+                    - released
+                    type: string
+                required:
+                - state
+                type: object
             type: object
         type: object
     served: true
