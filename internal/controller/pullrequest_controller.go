@@ -129,6 +129,8 @@ func (r *PullRequestReconciler) GetEnqueueFunc() PREnqueueFunc {
 // Constraints:
 //  1. Make at most one "read" SCM call and one "write" SCM call per reconcile. If you need an additional call, set the
 //     PullRequest state so that the next reconcile makes the call.
+//     Exception: a reconcile that merges may first Update the title and description. Nothing immediately requeues
+//     after an Update, so splitting the two would delay the merge until the next periodic requeue.
 //  2. Persist at most one PullRequest change per reconcile. You can delete the CR, remove the finalizer, or update the
 //     status. Status updates are handled automatically by utils.HandleReconciliationResult after Reconcile returns:
 //     so don't update the status in Reconcile, just edit the pr.Status and return. If you think you need to do two of
@@ -160,7 +162,7 @@ func (r *PullRequestReconciler) GetEnqueueFunc() PREnqueueFunc {
 //	There are two "lanes": Terminating and non-Terminating. Each has different SCM calls it may make.
 //
 //	Terminating: Get -> Close.
-//	non-Terminating: FindOpen -> Create, Update, or Merge
+//	non-Terminating: FindOpen -> Create, or Update and/or Merge
 //
 //	All calls are optional, since various short-circuits may skip them. But in all cases, an SCM
 //	write operation will be preceded by one SCM read operation within that "lane".
@@ -219,16 +221,16 @@ func (r *PullRequestReconciler) GetEnqueueFunc() PREnqueueFunc {
 //		  Set status.id to the found ID, status.state to 'open', and refresh applied labels from FindOpen when the provider
 //		  reports them.
 //
-//		  if spec.state is 'merged':
-//		    Call the SCM to merge the PR.
-//		    Set status.state to 'merged' and, if available, set status.mergedTargetSha.
-//		    Return.
-//
 //		  if title or description has drifted:
 //		    Call the SCM to Update.
 //
 //		  if labels state has drifted:
 //		    Make API calls to update the labels and update the status.
+//
+//		  if spec.state is 'merged':
+//		    Call the SCM to merge the PR.
+//		    Set status.state to 'merged' and, if available, set status.mergedTargetSha.
+//		    Return.
 //
 //		Return.
 //
@@ -423,14 +425,6 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	pr.Status.Url = url
 
-	if pr.Spec.State == promoterv1alpha1.PullRequestMerged {
-		if err := r.mergePullRequest(ctx, &pr, provider, previousReady); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to merge pull request: %w", err)
-		}
-		// mergePullRequest set status.state to merged (Terminal); persist and the ->Terminal predicate will requeue to delete the CR, which puts us in the Terminating lane.
-		return r.pullRequestRequeueResult(ctx)
-	}
-
 	if !pullRequestSCMRelevantSpecSynced(&pr) {
 		// pullRequestSCMRelevantSpecSynced tracks whether our spec was pushed, not whether the SCM
 		// still reflects it; out-of-band title/description edits while pr.Spec is unchanged are accepted.
@@ -443,6 +437,15 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if err := r.reconcileLabels(ctx, &pr, provider); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+
+	// Merge last: a merged PullRequest is deleted, so this is the last chance to sync the title, description, and labels.
+	if pr.Spec.State == promoterv1alpha1.PullRequestMerged {
+		if err := r.mergePullRequest(ctx, &pr, provider, previousReady); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to merge pull request: %w", err)
+		}
+		// mergePullRequest set status.state to merged (Terminal); persist and the ->Terminal predicate will requeue to delete the CR, which puts us in the Terminating lane.
+		return r.pullRequestRequeueResult(ctx)
 	}
 
 	return r.pullRequestRequeueResult(ctx)
