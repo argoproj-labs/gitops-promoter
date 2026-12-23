@@ -463,6 +463,8 @@ The WebRequestCommitStatus controller renders URLs (and optionally headers and b
 
 ## Example Configurations
 
+The snippets below each show one feature. For complete gates with tests, see [`wrcs-examples`](https://github.com/argoproj-labs/gitops-promoter/tree/main/wrcs-examples) in the repository.
+
 ### Basic Polling Mode
 
 Simple polling configuration that checks an external approval API:
@@ -858,21 +860,24 @@ Set `authentication.scm: {}` and the controller will use the credentials from th
 Because the SCM credentials travel with the request, the rendered URL must point at the SCM provider's host (the provider's `domain`, or the vendor's API host when none is set), and the controller only follows a redirect whose target stays on that host. A redirect to any other host, or from `https` to plain `http`, fails the request with a `Ready=False` condition instead of forwarding the credentials.
 
 
-**Example — Gate on GitHub branch protection rules being satisfied:**
+**Example — Gate on all GitHub check runs:**
 
-This uses the [GitHub check runs API](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) to check whether all required check runs on the proposed SHA have completed successfully. The `filter=latest` parameter returns only the most recent run for each check name.
+This uses the [GitHub check runs API](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) to check whether every check run on the proposed SHA has completed successfully, whether or not GitHub requires it. The `filter=latest` parameter returns only the most recent run for each check name.
+
+> [!TIP]
+> To gate only on the checks that GitHub requires, or on a list of your own, use the tested [GitHub required checks example](https://github.com/argoproj-labs/gitops-promoter/tree/main/wrcs-examples/github-required-checks). It also handles rate limits, retries, and commit statuses.
 
 ```yaml
 apiVersion: promoter.argoproj.io/v1alpha1
 kind: WebRequestCommitStatus
 metadata:
-  name: github-required-statuses
+  name: github-all-check-runs
 spec:
   promotionStrategyRef:
     name: my-promotion-strategy
-  key: github-required-statuses
+  key: github-all-check-runs
   reportOn: proposed
-  descriptionTemplate: "GitHub required statuses: {{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha | trunc 7 }}{{ end }}{{ end }}"
+  descriptionTemplate: "GitHub check runs: {{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha | trunc 7 }}{{ end }}{{ end }}"
   httpRequest:
     urlTemplate: "https://api.github.com/repos/my-org/my-repo/commits/{{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha }}{{ end }}{{ end }}/check-runs?filter=latest"
     methodTemplate: GET
