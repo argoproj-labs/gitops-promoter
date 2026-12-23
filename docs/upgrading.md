@@ -77,18 +77,44 @@ To recover, for each affected ChangeTransferPolicy:
 The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
 pending promotion. Upgrading again later needs no action.
 
-## 0.52 — RestoreActiveCommit is one-shot; rollbacks are released from git
+## 0.52 — RestoreActiveCommit is one-shot; releases use ReleaseRestoredCommit
 
 `spec.blockEnvironment` is removed from RestoreActiveCommit, and so is `status.restoredFrom`. A RestoreActiveCommit
 now restores the active branch and then deletes itself. The rollback holds the environment from git: nothing is
 auto-merged until it is released, and the dry SHAs it moved off of are not proposed again while it is in force. To
-release it, stamp `Promoter-restore-unblocked-at` on its promotion-history note (see [Lift the block](advanced-usage/rolling-back.md#lift-the-block)). Remove `blockEnvironment` from any
+release it, create a [ReleaseRestoredCommit](crd-specs.md#releaserestoredcommit) for the environment, or stamp the note
+by hand (see [Lift the block](advanced-usage/rolling-back.md#lift-the-block)). Remove `blockEnvironment` from any
 RestoreActiveCommit manifests you keep; `kubectl apply` rejects the unknown field by default.
 
 Before you upgrade, release any RestoreActiveCommit that still has `spec.blockEnvironment: true` and that you mean to
 release, by setting it to `false` and letting it delete itself. A RestoreActiveCommit left over from before the upgrade
 is processed under the new rules: it holds the environment until the ChangeTransferPolicy has recorded it, and then
-deletes itself. A rollback that is still held afterwards is released the same way.
+deletes itself. A rollback that is still held afterwards is released with a ReleaseRestoredCommit.
+
+The ControllerConfiguration now requires `spec.releaseRestoredCommit`, the settings of the ReleaseRestoredCommit
+controller. The shipped ControllerConfiguration sets it, so an install that uses it is unaffected. A custom
+configuration must add the block after you apply the new CRDs and before the new controller starts. The previous
+ControllerConfiguration CRD does not have the field, so adding it earlier is rejected by `kubectl apply` or dropped by
+the API server. Without the block the new controller fails at startup with
+`unable to create ReleaseRestoredCommit controller`, and the API server rejects the configuration the next time it is
+applied. There is no in-code default, by design. The shipped values are:
+
+```yaml
+spec:
+  releaseRestoredCommit:
+    workQueue:
+      maxConcurrentReconciles: 10
+      requeueDuration: "5m"
+      rateLimiter:
+        maxOf:
+          - bucket:
+              qps: 10
+              bucket: 100
+          - fastSlow:
+              fastDelay: "1s"
+              slowDelay: "5m"
+              maxFastAttempts: 3
+```
 
 Rollbacks written outside Promoter (for example `git revert`, or a pull request merged in the SCM without Promoter) now
 hold the environment the same way, until released. The ChangeTransferPolicy records them, and earlier rollbacks

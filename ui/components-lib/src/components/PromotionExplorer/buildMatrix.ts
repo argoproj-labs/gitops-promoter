@@ -73,6 +73,7 @@ function buildEnvColumn(
     changeTransferPolicyName: env.changeTransferPolicyName,
     instanceId: env.instanceId,
     restore: env.restore,
+    restorePending: !!env.restoreActiveCommit || undefined,
     autoMerge: specByBranch.get(env.branch)?.autoMerge ?? false,
     color: LANE_COLORS[i % LANE_COLORS.length]!,
     liveCommit: env.active.dry,

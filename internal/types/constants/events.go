@@ -108,11 +108,33 @@ const (
 
 	// RestoreAlreadyReleasedReason indicates that nothing was written because the rollback in force (the
 	// active tip, or with an activePath usually, but not always, the latest commit that changed it) already
-	// carries Promoter-restore-unblocked-at: a RestoreActiveCommit for the same restore.
+	// carries Promoter-restore-unblocked-at: a RestoreActiveCommit for the same restore, or a
+	// ReleaseRestoredCommit for a rollback that was already released.
 	RestoreAlreadyReleasedReason = "RestoreAlreadyReleased"
 	// RestoreAlreadyReleasedMessage is the message for an already released rollback.
 	// Args: the rollback commit.
 	RestoreAlreadyReleasedMessage = "Rollback %s already carries Promoter-restore-unblocked-at; nothing was written"
+
+	// RestoreReleasedReason indicates that a ReleaseRestoredCommit stamped Promoter-restore-unblocked-at
+	// on the rollback in force, so auto-merge may resume.
+	RestoreReleasedReason = "RestoreReleased"
+	// RestoreReleasedMessage is the message for a released rollback.
+	// Args: active branch, the rollback commit.
+	RestoreReleasedMessage = "Released the rollback of %s at %s; auto-merge may resume"
+
+	// NothingToReleaseReason indicates that a ReleaseRestoredCommit found no rollback in force on its
+	// environment, so nothing was written.
+	NothingToReleaseReason = "NothingToRelease"
+	// NothingToReleaseMessage is the message for a release with no rollback in force.
+	// Args: active branch, the commit that decides the restore state.
+	NothingToReleaseMessage = "No rollback is in force on %s at %s; nothing was released"
+
+	// ReleaseSupersededReason indicates that a ReleaseRestoredCommit did not release the rollback in force
+	// because it is not the one recorded in its status.restoreSha.
+	ReleaseSupersededReason = "ReleaseSuperseded"
+	// ReleaseSupersededMessage is the message for a release whose rollback was replaced by another one.
+	// Args: the recorded rollback commit, active branch, the rollback commit in force.
+	ReleaseSupersededMessage = "This request is for rollback %s, but the rollback in force on %s is now %s; the one in force was not released"
 
 	// RollbackMarkedReason indicates that the ChangeTransferPolicy wrote the restore note on a rollback in
 	// force that was pushed outside Promoter, so history and releases treat it like any other restore.

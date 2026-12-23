@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   environmentsFromBundle,
   proposedIsBlocked,
+  restoreBlockTooltip,
   restoreHoldLabel,
 } from '@shared/utils/environments';
 import type { PromotionStrategy } from '@shared/types/promotion';
@@ -198,5 +199,24 @@ describe('restoreHoldLabel', () => {
       restoreHoldLabel({ restore: { state: 'released', restoreSha: 'abcdef0' } }),
     ).toBeUndefined();
     expect(restoreHoldLabel({})).toBeUndefined();
+  });
+});
+
+describe('restoreBlockTooltip', () => {
+  it('says the release comes after the restore, since a pending RestoreActiveCommit has no Release command yet', () => {
+    const pending = restoreBlockTooltip('RestoreActiveCommit restore-prod', false);
+    expect(pending).toContain('RestoreActiveCommit restore-prod is holding this environment');
+    expect(pending).toContain('Once the restore has finished, release the rollback');
+
+    // The same copy reads correctly for a recorded rollback.
+    expect(restoreBlockTooltip('Rollback abcdef0', false)).toContain(
+      'Once the restore has finished, release the rollback with a ReleaseRestoredCommit',
+    );
+  });
+
+  it('does not offer a release for a commit the rollback moved off the active branch', () => {
+    const blocked = restoreBlockTooltip('Rollback abcdef0', true);
+    expect(blocked).toContain('moved this commit off the active branch');
+    expect(blocked).not.toContain('Once the restore has finished');
   });
 });

@@ -258,6 +258,16 @@ describe('buildMatrix restore rows', () => {
     return strategy;
   };
 
+  it('marks a restore as pending from the RestoreActiveCommit, before status.restore says so', () => {
+    const blocked = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const strategy = heldStrategy(blocked, undefined, blocked);
+    expect(buildMatrix(strategy).envs[0]!.restorePending).toBe(true);
+
+    const env = strategy.status!.environments![0] as unknown as Environment;
+    env.restoreActiveCommit = undefined;
+    expect(buildMatrix(strategy).envs[0]!.restorePending).toBeUndefined();
+  });
+
   it('puts the merged pull request on the blocked commit, not the live restore', () => {
     const blocked = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const merged = { id: '3018', url: 'https://github.com/org/repo/pull/3018', state: 'merged' };

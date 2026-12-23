@@ -1,0 +1,21 @@
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: ReleaseRestoredCommit
+metadata:
+  name: release-production
+  namespace: default
+spec:
+  promotionStrategyRef:
+    name: example-promotion-strategy
+  branch: environment/production
+status:
+  observedGeneration: 1
+  # The rollback this request releases, recorded before the release is written.
+  restoreSha: 6d2f1c0b9a8e7d6c5b4a39281706f5e4d3c2b1a0
+  instanceID: example-instance
+  conditions:
+    - type: Ready
+      status: "True"
+      reason: ReconciliationSuccess
+      message: Reconciliation successful
+      lastTransitionTime: "2026-12-14T18:03:00Z"
+      observedGeneration: 1

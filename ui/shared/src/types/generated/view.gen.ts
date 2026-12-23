@@ -276,7 +276,7 @@ export type components = {
         ChangeTransferPolicyRestoreStatus: {
             /** @description BlockedDryShas are the dry SHAs the rollback moved off of, most recently active first. When the environment was restored more than once in a row, every version rolled back over is listed. While the rollback is in force, no pull request opens and nothing auto-merges for any of them, whether or not it has been released. Dry SHAs whose hydrator.metadata could not be read are left out. */
             blockedDryShas?: string[];
-            /** @description ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, pushed by hand. Nil while the rollback is not released. */
+            /** @description ReleasedAt is Promoter-restore-unblocked-at from RestoreSha's promotion-history note, written by a ReleaseRestoredCommit or by hand. Nil while the rollback is not released. */
             releasedAt?: components["schemas"]["Time"];
             /** @description RestoreSha is the commit on the active branch that rolled activePath back and that the hold is read from. It is the tip when activePath is empty. With an activePath it is not always the latest commit that changed the path: it can be the second parent of a merge, or a restore that changed nothing. It is either a Promoter restore commit or a rollback pushed outside Promoter (for example git revert) that was detected by content. Empty while a RestoreActiveCommit is pending. */
             restoreSha?: string;
@@ -1164,7 +1164,7 @@ export type components = {
             proposed?: components["schemas"]["CommitBranchStateHistoryProposed"];
             /** @description PullRequest is the state of the pull request that promoted this change. */
             pullRequest?: components["schemas"]["PullRequestCommonStatus"];
-            /** @description RestoreUnblockedAt is Promoter-restore-unblocked-at from the restore commit's promotion-history note (RFC 3339): when the rollback was released, pushed by hand. While the restore is in force and this field is empty, auto-merge is blocked. The dry SHAs the restore moved off of stay blocked from opening a pull request either way. */
+            /** @description RestoreUnblockedAt is Promoter-restore-unblocked-at from the restore commit's promotion-history note (RFC 3339): when the rollback was released, by a ReleaseRestoredCommit or by hand. While the restore is in force and this field is empty, auto-merge is blocked. The dry SHAs the restore moved off of stay blocked from opening a pull request either way. */
             restoreUnblockedAt?: components["schemas"]["Time"];
             /** @description RestoredFrom is set when this entry describes a manual restore of the active branch rather than a merged pull request. Its value is the hydrated SHA the branch was restored to. A restore reuses that version's tree, so active.dry repeats an earlier entry's dry SHA; this field is what distinguishes the two. The pull request and proposed commit status fields, including pullRequest.prMergeTime, are copied from the restored version and describe the original promotion, not the restore. active.hydrated is the restore commit itself, so active.hydrated.commitTime is when the restore was written. */
             restoredFrom?: string;
@@ -1481,6 +1481,8 @@ export type components = {
             promotionStrategy: components["schemas"]["PromotionStrategy"];
             /** @description PullRequests are the PullRequests associated with the PromotionStrategy (selected by the promoter.argoproj.io/promotion-strategy label). */
             pullRequests?: components["schemas"]["PullRequest"][];
+            /** @description ReleaseRestoredCommits are the ReleaseRestoredCommits whose spec.promotionStrategyRef names this PromotionStrategy. Each one releases the rollback in force for its environment, then deletes itself. */
+            releaseRestoredCommits?: components["schemas"]["ReleaseRestoredCommit"][];
             /** @description RestoreActiveCommits are the RestoreActiveCommits whose spec.promotionStrategyRef names this PromotionStrategy. Each one is short-lived: it restores the active branch, then deletes itself. While one exists for an environment, nothing is promoted there. */
             restoreActiveCommits?: components["schemas"]["RestoreActiveCommit"][];
             /** @description ScheduledCommitStatuses are the ScheduledCommitStatus managers that reference the PromotionStrategy. */
@@ -1662,6 +1664,46 @@ export type components = {
             /** @description Url is the URL of the pull request. */
             url?: string;
         };
+        /** @description ReleaseRestoredCommit releases the rollback in force on one environment, then deletes itself. It stamps Promoter-restore-unblocked-at on the rollback commit's promotion-history note, which lets auto-merge resume. The dry SHAs the rollback moved off of stay blocked while it is in force. Pushing that note by hand has the same effect. Whoever can create a ReleaseRestoredCommit in the strategy's namespace can release that environment, and the controller's git credentials perform the push. */
+        ReleaseRestoredCommit: {
+            /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
+            apiVersion?: string;
+            /** @description Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds */
+            kind?: string;
+            /** @default {} */
+            metadata?: components["schemas"]["ObjectMeta"];
+            /** @default {} */
+            spec?: components["schemas"]["ReleaseRestoredCommitSpec"];
+            /** @default {} */
+            status?: components["schemas"]["ReleaseRestoredCommitStatus"];
+        };
+        /** @description ReleaseRestoredCommitSpec defines the desired state of ReleaseRestoredCommit. The whole spec is immutable: a ReleaseRestoredCommit performs one release and then deletes itself. */
+        ReleaseRestoredCommitSpec: {
+            /**
+             * @description Branch is the environment branch on that PromotionStrategy to release. The controller resolves it to the ChangeTransferPolicy the strategy created for this branch and releases the rollback in force on that policy's activePath: the latest commit on the active branch that changed activePath (the tip when activePath is empty), when that commit is a rollback. Commits other applications push on top of a shared active branch do not change which commit is released.
+             * @default
+             */
+            branch: string;
+            /**
+             * @description PromotionStrategyRef selects the PromotionStrategy that owns the environment to release.
+             * @default {}
+             */
+            promotionStrategyRef: components["schemas"]["io_argoproj_promoter_v1alpha1_ObjectReference"];
+        };
+        /** @description ReleaseRestoredCommitStatus defines the observed state of ReleaseRestoredCommit. */
+        ReleaseRestoredCommitStatus: {
+            /** @description Conditions represent the latest available observations of an object's state. */
+            conditions?: components["schemas"]["Condition"][];
+            /** @description InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each reconcile attempt by this install's controller, including when Ready=False; omitted when the resource has no instance-id label (default install). */
+            instanceID?: string;
+            /**
+             * Format: int64
+             * @description ObservedGeneration is the .metadata.generation that this status was reconciled from.
+             */
+            observedGeneration?: number;
+            /** @description RestoreSha is the rollback commit this object releases: the one in force when the controller first found a held rollback. It is recorded before the release is written, so a retry never releases a rollback made later. Empty until then. */
+            restoreSha?: string;
+        };
         /** @description ResponseOutputSpec holds the expression that extracts data from the HTTP response into ResponseOutput. */
         ResponseOutputSpec: {
             /**
@@ -1670,7 +1712,7 @@ export type components = {
              */
             output: components["schemas"]["OutputSpec"];
         };
-        /** @description RestoreActiveCommit restores one environment's active branch to a previously hydrated commit, then deletes itself. It is a one-shot git operation: the hold it puts on the environment lives in git (the restore commit's promotion-history note) and is lifted by pushing Promoter-restore-unblocked-at onto that note. Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the strategy's namespace can restore that environment, and the controller's git credentials perform the push. */
+        /** @description RestoreActiveCommit restores one environment's active branch to a previously hydrated commit, then deletes itself. It is a one-shot git operation: the hold it puts on the environment lives in git (the restore commit's promotion-history note) and is lifted with a ReleaseRestoredCommit. Creating the resource is the authorization boundary: whoever can create a RestoreActiveCommit in the strategy's namespace can restore that environment, and the controller's git credentials perform the push. */
         RestoreActiveCommit: {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
             apiVersion?: string;
@@ -1698,7 +1740,7 @@ export type components = {
             /**
              * @description Sha is the hydrated commit to restore onto the active branch. It must already be in the active branch's history (the tip or one of its ancestors); any other commit is refused. A commit that carries Promoter-restored-from is itself a restore and is refused. The controller writes a new commit (the commit's tree, or only activePath when the policy sets one) parented on the current active tip, with a promotion-history note that carries Promoter-restored-from. When the active branch already has that content, nothing is written. The proposed branch is left as the hydrator wrote it.
              *
-             *     The restore holds the environment until it is released by pushing Promoter-restore-unblocked-at onto its note: nothing is auto-merged, and the dry SHAs the restore moved off of get no pull request. The hold is read from git, not from this object, which deletes itself once the restore is written.
+             *     The restore holds the environment until it is released with a ReleaseRestoredCommit: nothing is auto-merged, and the dry SHAs the restore moved off of get no pull request. The hold is read from git, not from this object, which deletes itself once the restore is written.
              * @default
              */
             sha: string;
