@@ -34,7 +34,7 @@ spec:
 ## How it works
 
 1. **PromotionStrategy → ChangeTransferPolicy**: `spec.pullRequest` is copied to each CTP.
-2. **ChangeTransferPolicy → PullRequest**: The CTP controller evaluates `pullRequest.labels.expression`, validates the result, and writes `PullRequest.spec.labels` when the set changes.
+2. **ChangeTransferPolicy → PullRequest**: The CTP controller evaluates `pullRequest.labels.expression`, validates the result, and writes `PullRequest.spec.labels` when the set changes. If the expression is removed, the labels it set are removed too.
 3. **PullRequest → SCM**: The PullRequest controller diffs `spec.labels` against `status.appliedLabels` and calls the SCM provider to add or remove labels. On supported providers, each reconcile also reads label data from the routine open-PR check (no extra SCM call), refreshes `appliedLabels` for managed labels, and re-applies any that were removed externally.
 
 ## Expression context
@@ -128,6 +128,8 @@ Invalid expression output causes the ChangeTransferPolicy Ready condition to bec
 | Azure DevOps | Supported; missing labels are created on add | Not supported (open-PR list responses do not reliably include PR labels) |
 | Bitbucket Cloud | Not supported (no PR labels API) | Not supported |
 | Bitbucket DataCenter/Server | Not supported (no PR labels API) | Not supported |
+
+On providers that don't support labels, a non-empty label list puts the PullRequest in an error state, and the promoter won't merge it until the list is empty. Remove the expression, or have it return `[]` for those promotions.
 
 Supported providers create repository or project labels automatically when labels are first added, using the default navy color (`#00254a`). Pre-create labels only when you need a different color or description.
 
