@@ -127,10 +127,9 @@ func (r *PullRequestReconciler) GetEnqueueFunc() PREnqueueFunc {
 // considered.
 //
 // Constraints:
-//  1. Make at most one "read" SCM call and one "write" SCM call per reconcile. If you need an additional call, set the
-//     PullRequest state so that the next reconcile makes the call.
-//     Exception: a reconcile that merges may first Update the title and description. Nothing immediately requeues
-//     after an Update, so splitting the two would delay the merge until the next periodic requeue.
+//  1. To keep the Reconcile function easy to reason about, make at most one "read" operation and one "write" operation
+//     per reconcile. Something that can be intuitively expressed as a single write operation ("merge the PR with the
+//     latest labels set") may require multiple SCM calls (Update and Merge) due to SCM API limitations.
 //  2. Persist at most one PullRequest change per reconcile. You can delete the CR, remove the finalizer, or update the
 //     status. Status updates are handled automatically by utils.HandleReconciliationResult after Reconcile returns:
 //     so don't update the status in Reconcile, just edit the pr.Status and return. If you think you need to do two of
