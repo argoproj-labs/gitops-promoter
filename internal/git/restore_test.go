@@ -408,6 +408,11 @@ var _ = Describe("RestoreActiveBranch", func() {
 		wrote, err := g.UnblockRestore(GinkgoT().Context(), v1, "", time.Now())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(wrote).To(BeFalse())
+		// With no marker and no restored commit there is no restore note to build, so nothing is pushed.
+		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+		got, err := g.GetHistoryNote(GinkgoT().Context(), v1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(BeEmpty())
 	})
 
 	It("RestoreBlockState reports blocked dry SHA and unblock state", func() {
