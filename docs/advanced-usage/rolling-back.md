@@ -163,6 +163,33 @@ When you rolled back over more than one version, the versions newer than the one
 For example, going from A to B to C, rolling back to A, and then restoring B blocks C, exactly like a rollback from C
 to B.
 
+## A RestoreActiveCommit stuck in deletion
+
+The ChangeTransferPolicy keeps its finalizer on a RestoreActiveCommit until its own status has recorded the restore
+commit in the RestoreActiveCommit's `status.activeSha`, or a commit on top of it. If someone resets or force-pushes the
+active branch so that it no longer contains that commit before it is recorded, that never happens. The
+RestoreActiveCommit then stays in deletion, `status.restore.state` stays `restoring`, and no pull request opens or
+auto-merges in the environment.
+
+First check that the ChangeTransferPolicy is reconciling without errors: a policy that is failing or behind has the same
+symptoms, and releases the object by itself once it recovers. Then check that the active branch really no longer
+contains the restore commit:
+
+```bash
+git fetch origin "+refs/heads/<environment branch>:refs/remotes/origin/<environment branch>"
+git branch -r --contains <status.activeSha> --list "origin/<environment branch>"
+```
+
+If the second command prints nothing, or fails with `no such commit`, the restore is gone from the branch. Remove the
+finalizers by hand to let the object go:
+
+```bash
+kubectl patch restoreactivecommit -n <namespace> <name> --type=merge -p '{"metadata":{"finalizers":null}}'
+```
+
+The environment then follows whatever is on the active branch. If you still want the restore, create a new
+RestoreActiveCommit.
+
 ## Rollbacks written outside Promoter
 
 A rollback does not have to come from a RestoreActiveCommit. When the active branch moves back to content it had
@@ -250,6 +277,8 @@ ACTIVE_BRANCH="environment/production"
 TARGET_SHA="<40- or 64-character hydrated SHA>"
 
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
+# Promoter-restored-from has to be a full SHA; an abbreviated one is not supported.
+[[ "$TARGET_SHA" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] || { echo "TARGET_SHA must be a full lowercase commit SHA" >&2; exit 1; }
 
 NOTES_REF="refs/notes/promoter.history"
 
