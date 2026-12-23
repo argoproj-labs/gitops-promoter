@@ -2446,8 +2446,8 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 				// with ForceOwnership and re-templates them on its next reconcile, so a direct
 				// title edit can be reverted before the PR controller observes it, leaving only a
 				// non-SCM generation bump that shouldSkipSCMSync correctly skips. This CTP has no
-				// spec.pullRequest.labels expression, so CTP copies the live PR's labels into its
-				// apply and a manually added label survives.
+				// spec.pullRequest.labels expression, so CTP leaves labels out of its apply and a
+				// label added by another field manager survives.
 				By("Adding a PR label so the PR controller must sync to SCM")
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
@@ -2459,6 +2459,43 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 					g.Expect(fake.FindOpenCallCount(pr.UID)).To(BeNumerically(">", baselineFindOpen))
 					g.Expect(fake.LabelCallCount(pr.UID)).To(BeNumerically(">", baselineLabel))
 				}, constants.EventuallyTimeout).Should(Succeed())
+			})
+
+			It("should remove its labels from the PR when the labels expression is removed", Label(fakeSCMOnlyLabel), func() {
+				By("Creating a pending promotion with an open PR")
+				_, _ = makeChangeAndHydrateRepo(gitPath, gitRepo, "", "")
+				pr, _ := waitForOpenPRWithID()
+				fakeProvider := fake.NewFakePullRequestProvider(k8sClient)
+
+				setLabelsPolicy := func(policy *promoterv1alpha1.PullRequestPolicySpec) {
+					GinkgoHelper()
+					Eventually(func(g Gomega) {
+						g.Expect(k8sClient.Get(ctx, ctpKey, changeTransferPolicy)).To(Succeed())
+						changeTransferPolicy.Spec.PullRequest = policy
+						g.Expect(k8sClient.Update(ctx, changeTransferPolicy)).To(Succeed())
+					}, constants.EventuallyTimeout).Should(Succeed())
+				}
+				expectLabels := func(want ...string) {
+					GinkgoHelper()
+					Eventually(func(g Gomega) {
+						g.Expect(k8sClient.Get(ctx, prKey, &pr)).To(Succeed())
+						g.Expect(pr.Spec.Labels).To(ConsistOf(want))
+						g.Expect(pr.Status.AppliedLabels).To(ConsistOf(want))
+						applied, err := fakeProvider.GetAppliedLabels(ctx, pr)
+						g.Expect(err).NotTo(HaveOccurred())
+						g.Expect(applied).To(ConsistOf(want))
+					}, constants.EventuallyTimeout).Should(Succeed())
+				}
+
+				By("Labeling the PR from the expression")
+				setLabelsPolicy(&promoterv1alpha1.PullRequestPolicySpec{
+					Labels: &promoterv1alpha1.ScmLabelsSpec{Expression: "['approved']"},
+				})
+				expectLabels("approved")
+
+				By("Removing the expression")
+				setLabelsPolicy(nil)
+				expectLabels()
 			})
 		})
 

@@ -128,7 +128,6 @@ var _ = Describe("PullRequest Controller", func() {
 
 			It("should sync the title and labels before merging when one update changes all of them", Label(fakeSCMOnlyLabel), func() {
 				mergeSha := getGitBranchSHA(ctx, gitRepo, pullRequest.Spec.SourceBranch)
-				fake.ResetPullRequestCallCounts(pullRequest.UID)
 
 				By("Changing the title and labels and requesting the merge in a single update")
 				Eventually(func(g Gomega) {
@@ -151,7 +150,9 @@ var _ = Describe("PullRequest Controller", func() {
 				_, state, _, err := fakeProvider.GetRecordedState(ctx, *pullRequest)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(state).To(Equal(promoterv1alpha1.PullRequestMerged))
-				Expect(fake.UpdateCallCount(pullRequest.UID)).To(BeNumerically(">", 0))
+				title, err := fakeProvider.GetTitle(ctx, *pullRequest)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(title).To(Equal("Updated Title"))
 				applied, err := fakeProvider.GetAppliedLabels(ctx, *pullRequest)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(applied).To(ConsistOf("approved"))
