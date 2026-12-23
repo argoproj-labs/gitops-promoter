@@ -144,8 +144,8 @@ from the REST limit that the promoter's own calls use.
 | Pull request opened, new commit, or the gate was edited | Right away |
 | The last other gate turned green | Right away |
 | Only this gate is left, and checks are running | Every minute, every 2 minutes after 15 minutes, every 5 minutes after an hour |
-| A required check failed | Every 2 minutes |
-| Passed, or other gates still hold the promotion | Every 10 minutes |
+| Only this gate is left, and a required check failed | Every 2 minutes |
+| Passed, or other promoter gates still hold the promotion, even if a check failed | Every 10 minutes |
 
 When one environment is due, all open ones are refreshed in the same request.
 
