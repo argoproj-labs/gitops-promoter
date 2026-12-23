@@ -1805,6 +1805,33 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 		Expect(state.Unblocked).To(BeFalse())
 	})
 
+	It("writes nothing and is done when the rollback in force is already released", func() {
+		Expect(release(mergedPR())).To(Succeed())
+		released, err := fetchPromotionHistoryNote(ctx, workDir, mergeSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(released).To(HaveKey(constants.TrailerRestoreUnblockedAt))
+
+		// A second request for the same environment, for example the Release command run twice.
+		recorder := events.NewFakeRecorder(10)
+		r := &ReleaseRestoredCommitReconciler{
+			Client:   ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(mergedPR()).Build(),
+			Recorder: recorder,
+		}
+		again := &promoterv1alpha1.ReleaseRestoredCommit{
+			Name: "release-promotion-again", Namespace: "default",
+			Spec: rrc.Spec,
+		}
+		done, err := r.releaseRollback(ctx, again, ctp, gitOps)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(done).To(BeTrue(), "an already released rollback leaves nothing to do, so the object deletes itself")
+		Expect(again.Status.RestoreSha).To(BeEmpty(), "nothing is recorded for a rollback that needs no release")
+		Expect(recorder.Events).To(Receive(ContainSubstring(constants.RestoreAlreadyReleasedReason)))
+
+		note, err := fetchPromotionHistoryNote(ctx, workDir, mergeSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(released), "the release stamp was rewritten")
+	})
+
 	It("writes nothing until the rollback it releases is recorded", func() {
 		r := &ReleaseRestoredCommitReconciler{
 			Client:   ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build(),
