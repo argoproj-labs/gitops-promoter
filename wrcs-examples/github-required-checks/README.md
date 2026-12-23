@@ -191,9 +191,14 @@ kubectl get webrequestcommitstatus github-required-checks -o yaml
 
 ## Limits
 
-- **A pass can be up to 10 minutes old.** While other gates hold a promotion, the gate asks every 10 minutes. If a check
-  fails in between and the last other gate then turns green, the promoter can merge before the gate notices. Lower
-  `minutesWhileNotUrgent` to shorten this, at the cost of more requests.
+- **A pass isn't checked again right before the merge.** While other gates hold a promotion, the gate normally asks every
+  10 minutes. If a check fails in between and the last other gate then turns green, the promoter can merge before the gate
+  notices. Lower `minutesWhileNotUrgent` to shorten this, at the cost of more requests. There is no maximum age: with
+  little request budget left the wait is 5 times longer (50 minutes), and while GitHub is rate limiting or failing, a pass
+  stays until GitHub answers again.
+- **An edit has no effect while GitHub can't be reached.** An edited check list normally replaces the old result right
+  away. If the connection fails or times out, the gate keeps its last status, so a pass based on the old list can still
+  release a promotion. After an edit, check that the gate's `Ready` condition is `True`.
 - **It reads up to 200 check results per commit and 100 rules per branch.** With more, it stays pending rather than pass
   on part of the data. The rule limit doesn't apply when your own list replaces GitHub's.
 - **All results with the same name have to pass.** If two workflows have a job with the same name, give them different

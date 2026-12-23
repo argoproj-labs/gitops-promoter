@@ -205,6 +205,8 @@ spec:
 
             // Saved results only count for the same commit and the same version of this spec. Anything
             // else would let an old pass approve a new commit, or ignore an edit to the check list.
+            // This can't help when the connection to GitHub fails: then none of this runs, and the last
+            // status stays as it was, even after an edit.
             let previous = saved.environments?.[branch] ?? {};
             let previousCounts = previous.sha == sha && saved.generation == generation;
 

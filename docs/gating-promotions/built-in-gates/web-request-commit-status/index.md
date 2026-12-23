@@ -862,7 +862,7 @@ Because the SCM credentials travel with the request, the rendered URL must point
 
 **Example — Gate on all GitHub check runs:**
 
-This uses the [GitHub check runs API](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) to check whether every check run on the proposed SHA has completed successfully, whether or not GitHub requires it. The `filter=latest` parameter returns only the most recent run for each check name.
+This uses the [GitHub check runs API](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) to check whether every check run on the proposed SHA has completed successfully, whether or not GitHub requires it. The `filter=latest` parameter returns only the most recent run for each check name. GitHub returns at most 100 check runs per request, so on a commit with more than that the gate stays pending instead of passing on part of the list.
 
 > [!TIP]
 > To gate only on the checks that GitHub requires, or on a list of your own, use the tested [GitHub required checks example](https://github.com/argoproj-labs/gitops-promoter/tree/main/wrcs-examples/github-required-checks). It also handles rate limits, retries, and commit statuses.
@@ -879,7 +879,7 @@ spec:
   reportOn: proposed
   descriptionTemplate: "GitHub check runs: {{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha | trunc 7 }}{{ end }}{{ end }}"
   httpRequest:
-    urlTemplate: "https://api.github.com/repos/my-org/my-repo/commits/{{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha }}{{ end }}{{ end }}/check-runs?filter=latest"
+    urlTemplate: "https://api.github.com/repos/my-org/my-repo/commits/{{ range .PromotionStrategy.Status.Environments }}{{ if eq .Branch $.Branch }}{{ .Proposed.Hydrated.Sha }}{{ end }}{{ end }}/check-runs?filter=latest&per_page=100"
     methodTemplate: GET
     headerTemplates:
       Accept: "application/vnd.github+json"
@@ -891,6 +891,7 @@ spec:
       expression: |
         Response.StatusCode == 200 &&
         len(Response.Body.check_runs) > 0 &&
+        len(Response.Body.check_runs) == Response.Body.total_count &&
         all(Response.Body.check_runs, .status == "completed" && (.conclusion == "success" || .conclusion == "skipped"))
   mode:
     polling:
