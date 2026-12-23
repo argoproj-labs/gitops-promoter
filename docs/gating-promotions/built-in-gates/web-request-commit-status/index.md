@@ -862,7 +862,7 @@ Because the SCM credentials travel with the request, the rendered URL must point
 
 **Example — Gate on all GitHub check runs:**
 
-This uses the [GitHub check runs API](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) to check whether every check run on the proposed SHA has completed successfully, whether or not GitHub requires it. The `filter=latest` parameter returns only the most recent run for each check name. GitHub returns at most 100 check runs per request, so on a commit with more than that the gate stays pending instead of passing on part of the list.
+This uses the [GitHub check runs API](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) to check whether every check run on the proposed SHA has completed successfully, whether or not GitHub requires it. It skips the gate's own check run, which is named `<key>/<branch>`, and stays pending until at least one other check run exists. The `filter=latest` parameter returns only the most recent run for each check name. GitHub returns at most 100 check runs per request, so on a commit with more than that the gate stays pending instead of passing on part of the list.
 
 > [!TIP]
 > To gate only on the checks that GitHub requires, or on a list of your own, use the tested [GitHub required checks example](https://github.com/argoproj-labs/gitops-promoter/tree/main/wrcs-examples/github-required-checks). It also handles rate limits, retries, and commit statuses.
@@ -889,10 +889,12 @@ spec:
   success:
     when:
       expression: |
+        // The promoter publishes this gate as a check run too. Skip it, or the gate waits for itself.
+        let others = filter(Response.Body.check_runs ?? [], .name != "github-all-check-runs/" + Branch);
         Response.StatusCode == 200 &&
-        len(Response.Body.check_runs) > 0 &&
         len(Response.Body.check_runs) == Response.Body.total_count &&
-        all(Response.Body.check_runs, .status == "completed" && (.conclusion == "success" || .conclusion == "skipped"))
+        len(others) > 0 &&
+        all(others, .status == "completed" && (.conclusion == "success" || .conclusion == "skipped"))
   mode:
     polling:
       interval: 1m
