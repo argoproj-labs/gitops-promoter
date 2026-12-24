@@ -40,6 +40,8 @@ type repo struct {
 	gitMu      sync.Mutex
 	id         int64
 	nextNumber int
+	// archived makes the repository refuse the writes its provider refuses. It is guarded by store.mu.
+	archived bool
 }
 
 // fullName is the provider-visible path of the repository, e.g. "owner/name" or "org/project/name".

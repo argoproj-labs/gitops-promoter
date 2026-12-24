@@ -340,9 +340,33 @@ func (pr *PullRequest) Get(ctx context.Context, pullRequest v1alpha1.PullRequest
 	case "closed":
 		result.State = v1alpha1.PullRequestClosed
 	default:
+		archived, err := pr.projectArchived(ctx, repo)
+		if err != nil {
+			return scms.GetPullRequestResult{}, err
+		}
+		if archived {
+			// An archived project is read-only: the merge request can't be merged, and closing it fails with a 403.
+			logger.Info("Project is archived, reporting its open merge request as closed", "mergeRequestIID", mrIID)
+			result.State = v1alpha1.PullRequestClosed
+			return result, nil
+		}
 		result.State = v1alpha1.PullRequestOpen
 	}
 	return result, nil
+}
+
+// projectArchived reports whether the repository's project, or a group above it, is archived. GitLab does not include
+// this in a merge request.
+func (pr *PullRequest) projectArchived(ctx context.Context, repo *v1alpha1.GitRepository) (bool, error) {
+	start := time.Now()
+	project, resp, err := pr.client.Projects.GetProject(repo.Spec.GitLab.ProjectID, nil, gitlab.WithContext(ctx))
+	if resp != nil {
+		metrics.RecordSCMCall(ctx, repo, metrics.SCMAPIProvider, metrics.SCMOperationGet, resp.StatusCode, time.Since(start), nil)
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to get project: %w", err)
+	}
+	return project != nil && project.Archived, nil
 }
 
 // GetUrl retrieves the URL of the pull request.

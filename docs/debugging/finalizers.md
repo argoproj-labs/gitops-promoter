@@ -22,6 +22,14 @@ All promoter-defined finalizer strings live in the API package as constants (see
 
 No separate finalizer constant is defined for `PromotionStrategy`; RBAC may still mention `promotionstrategies/finalizers` for generic metadata updates. Behavior you care about for promotions is mostly on `ChangeTransferPolicy` and `PullRequest` as in the table above.
 
+## Archived repositories
+
+GitHub (including GitHub Enterprise) and GitLab refuse to close a pull request in an archived repository. On these SCMs, the promoter treats an open pull request in an archived repository as closed when its `PullRequest` is deleted: it sets `status.state=closed` and releases `pullrequest.promoter.argoproj.io/finalizer`, but the pull request stays open on the SCM. If you later unarchive the repository, close that pull request yourself if you no longer want it.
+
+Labels the promoter added also stay on the pull request. If a bot such as Tide merges on those labels, it may merge the pull request as soon as the repository is unarchived. A merge that happens while no `PullRequest` resource tracks the pull request gets no [promotion-history note](#promotion-history-git-notes).
+
+Gitea and Forgejo allow closing a pull request in an archived repository, so the promoter closes it as usual. Bitbucket Data Center does not archive a repository that has open pull requests. On other SCMs, if the SCM refuses to close the pull request, the `PullRequest` stays in `Terminating` until the repository is writable again or the pull request is closed.
+
 ## Promotion history git notes
 
 The `changetransferpolicy.promoter.argoproj.io/pullrequest-finalizer` exists so the ChangeTransferPolicy controller can write a **promotion-history git note** on the merge commit before the `PullRequest` CR is deleted. That note is the durable record of what was promoted (pull request metadata, gate phases, dry/hydrated SHAs) when the SCM rewrites or strips the merge commit message — for example after a squash merge or a merge performed in the SCM UI.

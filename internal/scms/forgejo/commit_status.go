@@ -79,7 +79,7 @@ func (cs CommitStatus) Set(ctx context.Context, csObj *promoterv1alpha1.CommitSt
 		logger.V(4).Info("forgejo response status", "status", resp.Status)
 	}
 
-	csObj.Status.Id = strconv.FormatInt(commitStatus.ID, 16)
+	csObj.Status.Id = strconv.FormatInt(commitStatus.ID, 10)
 	csObj.Status.Phase = csObj.Spec.Phase
 	csObj.Status.Sha = csObj.Spec.Sha
 

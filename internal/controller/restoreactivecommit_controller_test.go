@@ -747,7 +747,7 @@ type restoredPromotionStrategy struct {
 
 func (s restoredPromotionStrategy) developmentPRKey() types.NamespacedName {
 	return types.NamespacedName{
-		Name:      utils.KubeSafeUniqueName(scmTarget.prName(s.gitRepo, s.ctpDev.Spec.ProposedBranch, s.ctpDev.Spec.ActiveBranch)),
+		Name:      scmTarget.prName(s.gitRepo, s.ctpDev.Spec.ProposedBranch, s.ctpDev.Spec.ActiveBranch),
 		Namespace: "default",
 	}
 }

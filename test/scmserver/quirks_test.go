@@ -781,6 +781,79 @@ var _ = Describe("provider quirks", func() {
 		})
 	})
 
+	DescribeTable("GitHub and GitLab refuse to close a pull request in an archived repository, so the providers report it closed",
+		func(ctx SpecContext, p scmserver.Provider, closeError string) {
+			f := newFixture(ctx, p)
+			prObj := f.createPR(ctx, "archived")
+			Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(Succeed())
+
+			Expect(f.prs.Close(ctx, prObj)).To(MatchError(ContainSubstring(closeError)))
+			_, err := f.prs.Merge(ctx, prObj)
+			Expect(err).To(HaveOccurred())
+			got, err := f.prs.Get(ctx, prObj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Found).To(BeTrue())
+			Expect(got.State).To(Equal(v1alpha1.PullRequestClosed))
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("open"))
+
+			By("reporting the pull request as open again once the repository is unarchived")
+			Expect(admin.SetArchived(ctx, f.repo.ID, false)).To(Succeed())
+			got, err = f.prs.Get(ctx, prObj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.State).To(Equal(v1alpha1.PullRequestOpen))
+		},
+		Entry("GitHub", scmserver.GitHub, "Repository was archived so is read-only"),
+		Entry("GitLab", scmserver.GitLab, "403"),
+	)
+
+	DescribeTable("Gitea and Forgejo close a pull request in an archived repository, so the providers report it open until then",
+		func(ctx SpecContext, p scmserver.Provider) {
+			f := newFixture(ctx, p)
+			prObj := f.createPR(ctx, "archived")
+			Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(Succeed())
+
+			_, err := f.prs.Merge(ctx, prObj)
+			Expect(err).To(HaveOccurred())
+			got, err := f.prs.Get(ctx, prObj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.State).To(Equal(v1alpha1.PullRequestOpen))
+
+			Expect(f.prs.Close(ctx, prObj)).To(Succeed())
+			Expect(f.serverPR(ctx, prObj.Status.ID).State).To(Equal("closed"))
+		},
+		Entry("Gitea", scmserver.Gitea),
+		Entry("Forgejo", scmserver.Forgejo),
+	)
+
+	It("Bitbucket Data Center refuses to archive a repository that has open pull requests", func(ctx SpecContext) {
+		f := newFixture(ctx, scmserver.BitbucketDataCenter)
+		prObj := f.createPR(ctx, "archived")
+		Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(MatchError(ContainSubstring("has open pull requests")))
+
+		Expect(f.prs.Close(ctx, prObj)).To(Succeed())
+		Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(Succeed())
+		_, err := f.prs.Create(ctx, prObj.Spec.Title, prObj.Spec.SourceBranch, prObj.Spec.TargetBranch, prObj.Spec.Description, prObj)
+		Expect(err).To(MatchError(ContainSubstring("repository is archived")))
+	})
+
+	DescribeTable("refuses pushes to an archived repository but still serves clones",
+		func(ctx SpecContext, p scmserver.Provider) {
+			f := newFixture(ctx, p)
+			Expect(admin.SetArchived(ctx, f.repo.ID, true)).To(Succeed())
+			dir := filepath.Join(GinkgoT().TempDir(), "clone")
+			out, err := f.git(ctx, "", "clone", "--quiet", f.authenticatedCloneURL(ctx), dir)
+			Expect(err).NotTo(HaveOccurred(), out)
+			out, err = f.git(ctx, dir, "push", "origin", "HEAD:refs/heads/new-branch")
+			Expect(err).To(HaveOccurred())
+			Expect(out).To(ContainSubstring("403"))
+		},
+		Entry("GitHub", scmserver.GitHub),
+		Entry("GitLab", scmserver.GitLab),
+		Entry("Gitea", scmserver.Gitea),
+		Entry("Forgejo", scmserver.Forgejo),
+		Entry("Bitbucket Data Center", scmserver.BitbucketDataCenter),
+	)
+
 	DescribeTable("marks a pull request merged when its head is pushed to the target branch",
 		func(ctx SpecContext, p scmserver.Provider) {
 			f := newFixture(ctx, p)

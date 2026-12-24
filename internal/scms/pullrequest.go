@@ -33,6 +33,8 @@ type PullRequestProvider interface {
 	FindOpen(ctx context.Context, pullRequest v1alpha1.PullRequest) (FindOpenResult, error)
 	// Get fetches a pull request by status.id. Called only when FindOpen returned !Found,
 	// status.id is set, and status.mergedTargetSha is empty.
+	// A provider reports an open pull request as closed when the SCM can neither merge nor close it, for example
+	// because its repository is archived. If the SCM still allows closing it, the provider reports it as open.
 	Get(ctx context.Context, pullRequest v1alpha1.PullRequest) (GetPullRequestResult, error)
 	// GetUrl retrieves the URL of the pull request.
 	GetUrl(ctx context.Context, pullRequest v1alpha1.PullRequest) (string, error)

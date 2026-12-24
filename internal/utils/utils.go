@@ -205,6 +205,59 @@ func GetPullRequestName(repoOwner, repoName, pcProposedBranch, pcActiveBranch st
 	return fmt.Sprintf("%s-%s-%s-%s", repoOwner, repoName, pcProposedBranch, pcActiveBranch)
 }
 
+// PullRequestName returns the name of the PullRequest that promotes proposedBranch into activeBranch in
+// gitRepo.
+//
+// The readable stem is the same as before: the sanitized "<owner>-<repo>-<proposed>-<active>". The hash is over
+// "<GitRepository name>:<proposed>:<active>" with the branches unsanitized, so names differ whenever the
+// GitRepository object or either branch differs, including branches that differ only in punctuation or case.
+// ':' cannot appear in any part: GitRepository names are DNS-1123 subdomains, and the ChangeTransferPolicy CRD
+// rejects ':' in proposedBranch and activeBranch (git refs cannot contain it either).
+func PullRequestName(gitRepo *promoterv1alpha1.GitRepository, proposedBranch, activeBranch string) (string, error) {
+	owner, repo, err := pullRequestRepoOwnerName(gitRepo)
+	if err != nil {
+		return "", err
+	}
+	stem := kubeSafeStem(GetPullRequestName(owner, repo, proposedBranch, activeBranch))
+	return kubeSafeNameWithHash(stem, gitRepo.Name+":"+proposedBranch+":"+activeBranch), nil
+}
+
+// LegacyPullRequestName returns the PullRequest name used before PullRequestName, which hashed the sanitized
+// "<owner>-<repo>-<proposed>-<active>" and so could give different promotions the same name.
+//
+// TODO(1.0): remove LegacyPullRequestName once PullRequests created under legacy names no longer need adopting.
+func LegacyPullRequestName(gitRepo *promoterv1alpha1.GitRepository, proposedBranch, activeBranch string) (string, error) {
+	owner, repo, err := pullRequestRepoOwnerName(gitRepo)
+	if err != nil {
+		return "", err
+	}
+	return KubeSafeUniqueName(GetPullRequestName(owner, repo, proposedBranch, activeBranch)), nil
+}
+
+// pullRequestRepoOwnerName returns the SCM owner (or namespace or project) and repository name of gitRepo.
+func pullRequestRepoOwnerName(gitRepo *promoterv1alpha1.GitRepository) (string, string, error) {
+	switch spec := gitRepo.Spec; {
+	case spec.GitHub != nil:
+		return spec.GitHub.Owner, spec.GitHub.Name, nil
+	case spec.GitLab != nil:
+		return spec.GitLab.Namespace, spec.GitLab.Name, nil
+	case spec.Forgejo != nil:
+		return spec.Forgejo.Owner, spec.Forgejo.Name, nil
+	case spec.Gitea != nil:
+		return spec.Gitea.Owner, spec.Gitea.Name, nil
+	case spec.Fake != nil:
+		return spec.Fake.Owner, spec.Fake.Name, nil
+	case spec.BitbucketCloud != nil:
+		return spec.BitbucketCloud.Owner, spec.BitbucketCloud.Name, nil
+	case spec.BitbucketDataCenter != nil:
+		return spec.BitbucketDataCenter.Project, spec.BitbucketDataCenter.Name, nil
+	case spec.AzureDevOps != nil:
+		return spec.AzureDevOps.Project, spec.AzureDevOps.Name, nil
+	default:
+		return "", "", errors.New("unsupported git repository type")
+	}
+}
+
 // GetChangeTransferPolicyName returns a name for the ChangeTransferPolicy based on the promotion strategy name and environment branch.
 func GetChangeTransferPolicyName(promotionStrategyName, environmentBranch string) string {
 	return fmt.Sprintf("%s-%s", promotionStrategyName, environmentBranch)
@@ -244,9 +297,20 @@ func GetChangeTransferPolicyHistoryName(ctpName string) string {
 // which would violate DNS1123 (names must start and end with an alphanumeric character). The same fallback
 // applies if the stem would end up empty after TruncateString + TrimRight.
 func KubeSafeUniqueName(name string) string {
-	s := strings.ToLower(m1.ReplaceAllString(name, "-"))
+	s := kubeSafeStem(name)
+	return kubeSafeNameWithHash(s, s)
+}
+
+// kubeSafeStem lowercases name and replaces each run of non-alphanumeric characters with '-'.
+func kubeSafeStem(name string) string {
+	return strings.ToLower(m1.ReplaceAllString(name, "-"))
+}
+
+// kubeSafeNameWithHash returns "<stem>-<FNV-1a hash of hashInput>", with the stem trimmed and truncated so the
+// result is a DNS-1123 subdomain. stem must already be sanitized by kubeSafeStem.
+func kubeSafeNameWithHash(stem, hashInput string) string {
 	h := fnv.New32a()
-	if _, err := h.Write([]byte(s)); err != nil {
+	if _, err := h.Write([]byte(hashInput)); err != nil {
 		// hash.Hash.Write is documented to never return an error; this panic should never be reached.
 		panic(fmt.Sprintf("KubeSafeUniqueName: unexpected error writing to FNV hash: %v", err))
 	}
@@ -256,7 +320,7 @@ func KubeSafeUniqueName(name string) string {
 		return TruncateString(hash, limit)
 	}
 	budget := limit - len(hash) - 1 // runes for stem before the final "-<hash>"
-	stem := strings.Trim(s, "-")
+	stem = strings.Trim(stem, "-")
 	if stem == "" {
 		stem = "x"
 	}
@@ -268,7 +332,8 @@ func KubeSafeUniqueName(name string) string {
 	return stem + "-" + hash
 }
 
-// KubeSafeLabel Creates a safe label buy truncating from the beginning of 'name' to a max of 63 characters, if the name starts with a hyphen it will be removed.
+// KubeSafeLabel Creates a safe label buy truncating from the beginning of 'name' to a max of 63 characters. Leading and
+// trailing hyphens are removed, since a label value must begin and end with an alphanumeric character.
 // We truncate from beginning so that we can keep the unique hash at the end of the name.
 func KubeSafeLabel(name string) string {
 	if name == "" {
@@ -276,10 +341,8 @@ func KubeSafeLabel(name string) string {
 	}
 	name = m1.ReplaceAllString(name, "-")
 	name = TruncateStringFromBeginning(name, 63)
-	for len(name) > 0 && name[0] == '-' {
-		name = name[1:]
-	}
-	return name
+	// A label value must begin and end with an alphanumeric character.
+	return strings.Trim(name, "-")
 }
 
 // GetEnvironmentByBranch returns the index and the Environment object for a given branch in the PromotionStrategy.

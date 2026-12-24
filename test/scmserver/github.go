@@ -19,6 +19,9 @@ const githubAPI = "/api/v3"
 func (s *Server) githubRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, principal)) {
 		method, path, _ := strings.Cut(pattern, " ")
+		if method != http.MethodGet {
+			h = s.githubRefuseArchived(h)
+		}
 		mux.HandleFunc(method+" "+githubAPI+path, s.apiHandler(GitHub, h))
 	}
 	app := func(pattern string, h func(http.ResponseWriter, *http.Request, *githubApp)) {
@@ -255,6 +258,21 @@ func (s *Server) githubUserJSON(name string) map[string]any {
 	return map[string]any{"login": name, "id": 1, "type": userType, "site_admin": false}
 }
 
+// githubRefuseArchived answers writes to an archived repository, closing a pull request included, as GitHub does.
+func (s *Server) githubRefuseArchived(h func(http.ResponseWriter, *http.Request, principal)) func(http.ResponseWriter, *http.Request, principal) {
+	return func(w http.ResponseWriter, r *http.Request, who principal) {
+		s.store.mu.Lock()
+		rp, err := s.store.findRepoLocked(GitHub, r.PathValue("owner"), "", r.PathValue("repo"))
+		archived := err == nil && rp.archived
+		s.store.mu.Unlock()
+		if archived {
+			writeProviderError(w, GitHub, http.StatusForbidden, "Repository was archived so is read-only.")
+			return
+		}
+		h(w, r, who)
+	}
+}
+
 func (s *Server) githubRepoJSON(r *repo, base string) map[string]any {
 	return map[string]any{
 		"id":             r.id,
@@ -269,6 +287,7 @@ func (s *Server) githubRepoJSON(r *repo, base string) map[string]any {
 		"default_branch": r.defaultBranch,
 		"visibility":     "private",
 		"fork":           r.parent != nil,
+		"archived":       r.archived,
 		"created_at":     formatTime(r.createdAt, githubTimeFormat),
 	}
 }

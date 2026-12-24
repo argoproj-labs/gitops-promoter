@@ -72,6 +72,8 @@ type RepoInfo struct {
 	ID int64 `json:"id"`
 	// ForkOf is the ID of the repository this one was forked from, or 0.
 	ForkOf int64 `json:"forkOf,omitempty"`
+	// Archived reports whether the repository is archived.
+	Archived bool `json:"archived,omitempty"`
 }
 
 // CommitRequest writes a commit to a branch through the admin API, as if it had been pushed.
@@ -199,6 +201,11 @@ type ProtectionRequest struct {
 	RequiredStatuses []string `json:"requiredStatuses"`
 }
 
+// ArchiveRequest archives or unarchives a repository.
+type ArchiveRequest struct {
+	Archived bool `json:"archived"`
+}
+
 func (s *Server) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -224,6 +231,7 @@ func (s *Server) adminHandler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/commits", s.adminCommit)
 	mux.HandleFunc("PUT /api/repos/{id}/branches/{branch...}", s.adminSetBranch)
 	mux.HandleFunc("PUT /api/repos/{id}/protection/{branch...}", s.adminSetProtection)
+	mux.HandleFunc("PUT /api/repos/{id}/archived", s.adminSetArchived)
 	mux.HandleFunc("GET /api/repos/{id}/pulls/{number}", s.adminGetPull)
 	mux.HandleFunc("POST /api/repos/{id}/pulls/{number}/actions", s.adminPullAction)
 
@@ -521,7 +529,7 @@ func (s *Server) repoInfo(ctx context.Context, r *repo) (RepoInfo, error) {
 	info := RepoInfo{
 		ID: r.id, Provider: r.provider, Owner: r.owner, Project: r.project, Name: r.name, FullName: r.fullName(),
 		DefaultBranch: r.defaultBranch, CloneURL: s.cloneURL(r), UUID: r.uuid, ProjectUUID: r.projectUUID,
-		CreatedAt: r.createdAt, Branches: branches,
+		CreatedAt: r.createdAt, Branches: branches, Archived: r.archived,
 	}
 	if r.parent != nil {
 		info.ForkOf = r.parent.id
@@ -776,6 +784,32 @@ func (s *Server) adminSetProtection(w http.ResponseWriter, r *http.Request) {
 		rp.protection[r.PathValue("branch")] = req.RequiredStatuses
 	}
 	s.store.mu.Unlock()
+	writeNoContent(w, http.StatusNoContent)
+}
+
+func (s *Server) adminSetArchived(w http.ResponseWriter, r *http.Request) {
+	rp, ok := s.adminRepo(w, r)
+	if !ok {
+		return
+	}
+	var req ArchiveRequest
+	if !decodeAdmin(w, r, &req) {
+		return
+	}
+	switch rp.provider {
+	case GitHub, GitLab, Gitea, Forgejo, BitbucketDataCenter:
+	default:
+		adminError(w, http.StatusBadRequest, fmt.Errorf("archiving is not modelled for %s", rp.provider))
+		return
+	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	if req.Archived && rp.provider == BitbucketDataCenter &&
+		slices.ContainsFunc(s.store.prs[rp.id], func(pr *pullRequest) bool { return pr.state == prOpen }) {
+		adminError(w, http.StatusConflict, errors.New("cannot archive repository because it has open pull requests"))
+		return
+	}
+	rp.archived = req.Archived
 	writeNoContent(w, http.StatusNoContent)
 }
 
