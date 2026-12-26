@@ -21,8 +21,22 @@ const commitsOnlyFilter = "--filter=tree:0"
 // download a missing object from the remote, with no negotiation, and then report it as present.
 var noLazyFetchEnv = []string{"GIT_NO_LAZY_FETCH=1"}
 
+// EnvironmentRefPrefix is the namespace of the branches the controller creates by default for environments
+// to hydrate from: promoter/dry/<active branch>[/<activePath>]. One branch rule on promoter/dry/** covers
+// every ref the controller moves, and the webhook receiver knows a push under it is never a hydrated branch.
+const EnvironmentRefPrefix = "promoter/dry/"
+
+// tagRef is the ref on the remote that an environment's hydrator reads. It is a branch: the name "tag" is
+// kept from the first version of the gate, which used tags. A branch is what hydrators follow natively, its
+// pushes are announced by every SCM, and the remote can tell a fast-forward from a rewind, so a branch rule
+// can allow the one and restrict the other.
 func tagRef(tag string) string {
-	return "refs/tags/" + tag
+	return branchRef(tag)
+}
+
+// localTagRef is where the clone keeps its copy of an environment ref.
+func localTagRef(tag string) string {
+	return trackingRef(tag)
 }
 
 // TagState is a tag as it was last read from the remote.
@@ -51,6 +65,19 @@ type DryBranchNotFoundError struct {
 
 func (e *DryBranchNotFoundError) Error() string {
 	return fmt.Sprintf("dry branch %q does not exist on the remote", e.Branch)
+}
+
+// TagRewindError is returned by MoveTag when the move is not a fast-forward and the caller did not say that
+// it means to rewind. Nothing was pushed.
+type TagRewindError struct {
+	// Tag is the environment ref, From the commit it is on, and To the commit it was to be moved to.
+	Tag  string
+	From string
+	To   string
+}
+
+func (e *TagRewindError) Error() string {
+	return fmt.Sprintf("refusing to move %q from %s to %s: not a fast-forward, and the move was not planned as a rewind", e.Tag, e.From, e.To)
 }
 
 // TagPushError is returned by MoveTag when the remote did not take the push.
@@ -96,7 +123,7 @@ func (g *EnvironmentOperations) SyncDryRefs(ctx context.Context, dryBranch strin
 	localRefs := make([]string, 0, len(refs))
 	localRefs = append(localRefs, trackingRef(dryBranch), PromoterValidationsNotesRef)
 	for _, tag := range tags {
-		localRefs = append(localRefs, tagRef(tag))
+		localRefs = append(localRefs, localTagRef(tag))
 	}
 	local, err := g.localRefShas(ctx, localRefs...)
 	if err != nil {
@@ -152,8 +179,8 @@ func (g *EnvironmentOperations) ReadTag(ctx context.Context, tag string) (TagSta
 	if err != nil {
 		return TagState{}, fmt.Errorf("failed to list tag %q: %w", tag, err)
 	}
-	g.forgetLocalRef(tagRef(tag))
-	local, err := g.localRefShas(ctx, tagRef(tag))
+	g.forgetLocalRef(localTagRef(tag))
+	local, err := g.localRefShas(ctx, localTagRef(tag))
 	if err != nil {
 		return TagState{}, err
 	}
@@ -176,17 +203,17 @@ func (g *EnvironmentOperations) ReadTag(ctx context.Context, tag string) (TagSta
 func (g *EnvironmentOperations) staleTagRefspecs(ctx context.Context, tags []string, remote, local map[string]string) ([]string, error) {
 	var refspecs []string
 	for _, tag := range tags {
-		ref := tagRef(tag)
+		ref, localRef := tagRef(tag), localTagRef(tag)
 		switch {
-		case remote[ref] == "" && local[ref] != "":
-			_, stderr, err := g.runCmd(ctx, g.ClonePath(), "update-ref", "-d", ref)
-			g.forgetLocalRef(ref)
+		case remote[ref] == "" && local[localRef] != "":
+			_, stderr, err := g.runCmd(ctx, g.ClonePath(), "update-ref", "-d", localRef)
+			g.forgetLocalRef(localRef)
 			if err != nil {
 				return nil, fmt.Errorf("failed to delete local tag %q: %w (stderr: %s)", tag, err, stderr)
 			}
-		case remote[ref] != "" && remote[ref] != local[ref]:
-			refspecs = append(refspecs, "+"+ref+":"+ref)
-			g.forgetLocalRef(ref)
+		case remote[ref] != "" && remote[ref] != local[localRef]:
+			refspecs = append(refspecs, "+"+ref+":"+localRef)
+			g.forgetLocalRef(localRef)
 		default:
 			// The local copy already matches the remote.
 		}
@@ -228,7 +255,7 @@ func (g *EnvironmentOperations) localTagStates(ctx context.Context, tags []strin
 	args := make([]string, 0, 2+len(tags))
 	args = append(args, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(objecttype)")
 	for _, tag := range tags {
-		args = append(args, tagRef(tag))
+		args = append(args, localTagRef(tag))
 	}
 	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), args...)
 	if err != nil {
@@ -240,7 +267,7 @@ func (g *EnvironmentOperations) localTagStates(ctx context.Context, tags []strin
 			continue
 		}
 		// for-each-ref patterns also match refs nested below them, so keep exact matches only.
-		tag, isTag := strings.CutPrefix(fields[0], "refs/tags/")
+		tag, isTag := strings.CutPrefix(fields[0], trackingRef(""))
 		if _, requested := states[tag]; !isTag || !requested {
 			continue
 		}
@@ -258,17 +285,24 @@ func (g *EnvironmentOperations) localTagStates(ctx context.Context, tags []strin
 	return states, nil
 }
 
-// MoveTag points tag at sha on the remote as a lightweight tag, creating it when it does not exist. The
-// push is a compare-and-swap: it only goes through while the tag still holds expectedRaw on the remote
-// (the TagState.Raw that was last read), and an empty expectedRaw means the tag must not exist. A tag
-// that someone moved, created or deleted since it was read is therefore never overwritten.
+// MoveTag points the environment ref tag at sha on the remote, creating it when it does not exist. The push
+// is a compare-and-swap: it only goes through while the ref still holds expectedRaw on the remote (the
+// TagState.Raw that was last read), and an empty expectedRaw means the ref must not exist. A ref that
+// someone moved, created or deleted since it was read is therefore never overwritten.
 //
-// One tag is pushed per call. GitHub sends no push event when more than three tags are pushed at once,
-// and one rejected tag must not hold back the others.
+// A move is a fast-forward unless rewind says otherwise. The lease alone would let any move through, since
+// it replaces git's own fast-forward check, so the check is made here against the leased value: with the
+// lease, "sha contains expectedRaw" in the clone is "the push is a fast-forward" on the remote. A move that
+// is not one is refused with a *TagRewindError before anything is pushed. A caller that means to rewind (a
+// person validated an older commit, or the ref is put back on a rewritten dry branch) passes rewind. The
+// remote may still refuse it: a branch rule that blocks force pushes lets the fast-forwards through and
+// stops the rewinds.
 //
-// A push the remote did not take is returned as a *TagPushError. The caller should read the tag again
+// One ref is pushed per call, so one rejected ref does not hold back the others.
+//
+// A push the remote did not take is returned as a *TagPushError. The caller should read the ref again
 // to learn whether it lost to another writer or was refused.
-func (g *EnvironmentOperations) MoveTag(ctx context.Context, tag, sha, expectedRaw string) error {
+func (g *EnvironmentOperations) MoveTag(ctx context.Context, tag, sha, expectedRaw string, rewind bool) error {
 	gitPath := g.ClonePath()
 	if gitPath == "" {
 		return fmt.Errorf("no repo path found for repo %q", g.gitRepo.Name)
@@ -280,12 +314,25 @@ func (g *EnvironmentOperations) MoveTag(ctx context.Context, tag, sha, expectedR
 	if expectedRaw != "" && !fullObjectID.MatchString(expectedRaw) {
 		return fmt.Errorf("refusing to move tag %q from %q: not a full git object ID", tag, expectedRaw)
 	}
-	ref := tagRef(tag)
+	if !rewind && expectedRaw != "" {
+		forward := false
+		if g.HasCommit(ctx, sha) && g.HasCommit(ctx, expectedRaw) {
+			var err error
+			forward, err = g.ContainsCommit(ctx, sha, expectedRaw)
+			if err != nil {
+				return fmt.Errorf("failed to check that moving %q is a fast-forward: %w", tag, err)
+			}
+		}
+		if !forward {
+			return &TagRewindError{Tag: tag, From: expectedRaw, To: sha}
+		}
+	}
+	ref, localRef := tagRef(tag), localTagRef(tag)
 
 	start := time.Now()
 	stdout, stderr, err := g.runCmd(ctx, gitPath, "push", "--porcelain", "--force-with-lease="+ref+":"+expectedRaw, "origin", sha+":"+ref)
 	metrics.RecordGitOperation(g.gitRepo, metrics.GitOperationPush, metrics.GitOperationResultFromError(err), time.Since(start))
-	g.forgetLocalRef(ref)
+	g.forgetLocalRef(localRef)
 	g.forgetRemoteRef(ref)
 	if err != nil {
 		if reason := porcelainRejection(stdout, ref); reason != "" {
@@ -294,7 +341,7 @@ func (g *EnvironmentOperations) MoveTag(ctx context.Context, tag, sha, expectedR
 		return fmt.Errorf("failed to push tag %q: %w (stderr: %s)", tag, err, strings.TrimSpace(stderr))
 	}
 
-	if _, stderr, err := g.runCmd(ctx, gitPath, "update-ref", ref, sha); err != nil {
+	if _, stderr, err := g.runCmd(ctx, gitPath, "update-ref", localRef, sha); err != nil {
 		return fmt.Errorf("pushed tag %q but failed to update it locally: %w (stderr: %s)", tag, err, stderr)
 	}
 	return nil

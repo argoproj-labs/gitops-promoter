@@ -1799,8 +1799,8 @@ var _ = Describe("ValidatedCommitStatus decisions", func() {
 		It("names every tag after its environment branch and has the controller move it, by default", func() {
 			settings := vcsEnvironmentSettings(&promoterv1alpha1.ValidatedCommitStatus{}, strategy("", vcsDev, vcsProd))
 			Expect(settings).To(Equal(map[string]vcsEnvironmentSetting{
-				vcsDev:  {Tag: "environment/dev-tag"},
-				vcsProd: {Tag: "environment/prod-tag"},
+				vcsDev:  {Tag: "promoter/dry/environment/dev"},
+				vcsProd: {Tag: "promoter/dry/environment/prod"},
 			}))
 		})
 
@@ -1808,8 +1808,8 @@ var _ = Describe("ValidatedCommitStatus decisions", func() {
 			ps := strategy("apps/one", vcsDev, vcsProd)
 			ps.Spec.Environments[1].ActivePath = "apps/prod"
 			settings := vcsEnvironmentSettings(&promoterv1alpha1.ValidatedCommitStatus{}, ps)
-			Expect(settings[vcsDev].Tag).To(Equal("environment/dev-tag/apps/one"))
-			Expect(settings[vcsProd].Tag).To(Equal("environment/prod-tag/apps/prod"))
+			Expect(settings[vcsDev].Tag).To(Equal("promoter/dry/environment/dev/apps/one"))
+			Expect(settings[vcsProd].Tag).To(Equal("promoter/dry/environment/prod/apps/prod"))
 		})
 
 		It("takes the tag name and who validates from spec.environments", func() {
@@ -1820,9 +1820,9 @@ var _ = Describe("ValidatedCommitStatus decisions", func() {
 			}
 			settings := vcsEnvironmentSettings(gate, strategy("", vcsDev, vcsTest, vcsProd))
 			Expect(settings).To(Equal(map[string]vcsEnvironmentSetting{
-				vcsDev:  {Tag: "environment/dev-tag"},
+				vcsDev:  {Tag: "promoter/dry/environment/dev"},
 				vcsTest: {Tag: vcsTagTest},
-				vcsProd: {Tag: "environment/prod-tag", Manual: true},
+				vcsProd: {Tag: "promoter/dry/environment/prod", Manual: true},
 			}))
 		})
 
@@ -2223,7 +2223,7 @@ var _ = Describe("ValidatedCommitStatus decisions", func() {
 
 // vcsRemoteTagSha returns the commit a tag points at on the test git server, or "" when the tag does not exist.
 func vcsRemoteTagSha(ctx context.Context, gitPath, tag string) (string, error) {
-	out, err := runGitCmd(ctx, gitPath, "ls-remote", "origin", "refs/tags/"+tag)
+	out, err := runGitCmd(ctx, gitPath, "ls-remote", "origin", "refs/heads/"+tag)
 	if err != nil {
 		return "", err
 	}
@@ -2239,7 +2239,7 @@ func vcsPushTag(ctx context.Context, gitPath, tag, sha string) {
 	GinkgoHelper()
 	_, err := runGitCmd(ctx, gitPath, "fetch", "origin")
 	Expect(err).NotTo(HaveOccurred())
-	_, err = runGitCmd(ctx, gitPath, "push", "--force", "origin", sha+":refs/tags/"+tag)
+	_, err = runGitCmd(ctx, gitPath, "push", "--force", "origin", sha+":refs/heads/"+tag)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -2578,8 +2578,8 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 
 			Eventually(func(g Gomega) {
 				for _, branch := range []string{testBranchDevelopment, testBranchStaging, testBranchProduction} {
-					g.Expect(tagSha(g, branch+"-tag")).NotTo(BeEmpty(), "tag of %s", branch)
-					g.Expect(environmentStatus(g, branch).Tag.Name).To(Equal(branch + "-tag"))
+					g.Expect(tagSha(g, "promoter/dry/"+branch)).NotTo(BeEmpty(), "tag of %s", branch)
+					g.Expect(environmentStatus(g, branch).Tag.Name).To(Equal("promoter/dry/" + branch))
 				}
 				g.Expect(readyCondition(ctx, g, gate).Status).To(Equal(metav1.ConditionTrue))
 			}, constants.EventuallyTimeout).Should(Succeed())
@@ -2634,7 +2634,7 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 
 		It("should set Ready=False with reason TagPushFailed when a tag cannot be pushed, and still manage the others", func() {
 			By("Occupying the ref namespace the development tag needs")
-			// refs/tags/blocker exists, so refs/tags/blocker/development cannot be created.
+			// refs/heads/blocker exists, so refs/heads/blocker/development cannot be created.
 			vcsPushTag(ctx, gitPath, "blocker", headSha())
 
 			// The test repository starts with its first DRY commit hydrated to every environment.
@@ -3365,7 +3365,7 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 
 			By("Pushing production's tag to the second commit by hand")
 			vcsPushTag(ctx, gitPath, tagProduction, second)
-			sendWebhookForRef(ctx, first, "refs/tags/"+tagProduction)
+			sendWebhookForRef(ctx, first, "refs/heads/"+tagProduction)
 			Eventually(func(g Gomega) {
 				production := environmentStatus(g, testBranchProduction)
 				g.Expect(production.Tag.Sha).To(Equal(second))
@@ -3478,7 +3478,7 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 			hooks := filepath.Join(gitStoragePath, owner, repo, "hooks")
 			Expect(hooks).To(BeADirectory())
 			hook := filepath.Join(hooks, "update")
-			script := "#!/bin/sh\nif [ \"$1\" = \"refs/tags/" + tagProduction + "\" ]; then echo 'this tag is protected' >&2; exit 1; fi\n"
+			script := "#!/bin/sh\nif [ \"$1\" = \"refs/heads/" + tagProduction + "\" ]; then echo 'this tag is protected' >&2; exit 1; fi\n"
 			Expect(os.WriteFile(hook, []byte(script), 0o755)).To(Succeed())
 			DeferCleanup(func() { _ = os.Remove(hook) })
 

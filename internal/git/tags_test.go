@@ -83,7 +83,7 @@ func (d *dryRepo) push() {
 // pushTag points a tag at sha on the remote, as a person with push access would.
 func (d *dryRepo) pushTag(tag, sha string) {
 	GinkgoHelper()
-	mustGit(d.workDir, "push", "--force", "origin", sha+":refs/tags/"+tag)
+	mustGit(d.workDir, "push", "--force", "origin", sha+":refs/heads/"+tag)
 }
 
 // remoteRef returns what a ref holds on the remote, "" when it does not exist.
@@ -107,8 +107,8 @@ func (d *dryRepo) newOps(identity string) *git.EnvironmentOperations {
 
 var _ = Describe("Environment tags", func() {
 	const (
-		tagDev  = "environment/dev-tag"
-		tagProd = "environment/prod-tag"
+		tagDev  = "promoter/dry/environment/dev"
+		tagProd = "promoter/dry/environment/prod"
 	)
 
 	var (
@@ -184,7 +184,7 @@ var _ = Describe("Environment tags", func() {
 			Expect(refs.Tags[tagProd].Commit).To(Equal(second))
 
 			dry.pushTag(tagDev, first)
-			mustGit(dry.workDir, "push", "origin", ":refs/tags/"+tagProd)
+			mustGit(dry.workDir, "push", "origin", ":refs/heads/"+tagProd)
 
 			// A new instance per reconcile, as the controllers do.
 			ops = dry.newOps("default/gate")
@@ -192,19 +192,7 @@ var _ = Describe("Environment tags", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(refs.Tags[tagDev]).To(Equal(git.TagState{Raw: first, Commit: first}))
 			Expect(refs.Tags[tagProd]).To(Equal(git.TagState{}))
-			Expect(mustGit(ops.ClonePath(), "for-each-ref", "refs/tags/"+tagProd)).To(BeEmpty())
-		})
-
-		It("reads an annotated tag by the commit it points at, and keeps the tag object for the lease", func() {
-			mustGit(dry.workDir, "tag", "-a", "-m", "release", tagDev, first)
-			mustGit(dry.workDir, "push", "origin", "refs/tags/"+tagDev)
-			tagObject := dry.remoteRef("refs/tags/" + tagDev)
-			Expect(tagObject).NotTo(Equal(first))
-
-			ops := dry.newOps("default/gate")
-			refs, err := ops.SyncDryRefs(ctx, dry.branch, []string{tagDev})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(refs.Tags[tagDev]).To(Equal(git.TagState{Raw: tagObject, Commit: first}))
+			Expect(mustGit(ops.ClonePath(), "for-each-ref", "refs/remotes/origin/"+tagProd)).To(BeEmpty())
 		})
 
 		It("reads a tag on a commit that is not on the dry branch", func() {
@@ -237,25 +225,6 @@ var _ = Describe("Environment tags", func() {
 			Expect(errors.As(err, &notFound)).To(BeTrue(), "got %v", err)
 			Expect(notFound.Branch).To(Equal("no-such-branch"))
 		})
-
-		It("refuses a tag that does not point at a commit", func() {
-			tree := strings.TrimSpace(mustGit(dry.workDir, "rev-parse", first+"^{tree}"))
-			mustGit(dry.workDir, "push", "origin", tree+":refs/tags/"+tagDev)
-
-			ops := dry.newOps("default/gate")
-			_, err := ops.SyncDryRefs(ctx, dry.branch, []string{tagDev})
-			Expect(err).To(MatchError(ContainSubstring("does not point at a commit")))
-		})
-
-		It("refuses an annotated tag of something that is not a commit", func() {
-			tree := strings.TrimSpace(mustGit(dry.workDir, "rev-parse", first+"^{tree}"))
-			mustGit(dry.workDir, "tag", "-a", "-m", "a tree", tagDev, tree)
-			mustGit(dry.workDir, "push", "origin", "refs/tags/"+tagDev)
-
-			ops := dry.newOps("default/gate")
-			_, err := ops.SyncDryRefs(ctx, dry.branch, []string{tagDev})
-			Expect(err).To(MatchError(ContainSubstring("does not point at a commit")))
-		})
 	})
 
 	Describe("MoveTag", func() {
@@ -273,17 +242,16 @@ var _ = Describe("Environment tags", func() {
 		})
 
 		It("creates a tag that does not exist", func() {
-			Expect(ops.MoveTag(ctx, tagDev, first, "")).To(Succeed())
-			Expect(dry.remoteRef("refs/tags/" + tagDev)).To(Equal(first))
-			Expect(strings.TrimSpace(mustGit(dry.remoteDir, "cat-file", "-t", "refs/tags/"+tagDev))).To(Equal("commit"), "the tag should be lightweight")
+			Expect(ops.MoveTag(ctx, tagDev, first, "", false)).To(Succeed())
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(first))
 		})
 
-		It("moves a tag forward and backward while the lease holds", func() {
-			Expect(ops.MoveTag(ctx, tagDev, first, "")).To(Succeed())
-			Expect(ops.MoveTag(ctx, tagDev, second, first)).To(Succeed())
-			Expect(dry.remoteRef("refs/tags/" + tagDev)).To(Equal(second))
-			Expect(ops.MoveTag(ctx, tagDev, first, second)).To(Succeed())
-			Expect(dry.remoteRef("refs/tags/" + tagDev)).To(Equal(first))
+		It("moves a ref forward, and backward when the move is a planned rewind, while the lease holds", func() {
+			Expect(ops.MoveTag(ctx, tagDev, first, "", false)).To(Succeed())
+			Expect(ops.MoveTag(ctx, tagDev, second, first, false)).To(Succeed())
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(second))
+			Expect(ops.MoveTag(ctx, tagDev, first, second, true)).To(Succeed())
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(first))
 
 			state, err := ops.ReadTag(ctx, tagDev)
 			Expect(err).NotTo(HaveOccurred())
@@ -291,16 +259,16 @@ var _ = Describe("Environment tags", func() {
 		})
 
 		It("does not overwrite a tag someone moved since it was read", func() {
-			Expect(ops.MoveTag(ctx, tagDev, first, "")).To(Succeed())
+			Expect(ops.MoveTag(ctx, tagDev, first, "", false)).To(Succeed())
 			By("A person moving the tag behind the controller's back")
 			dry.pushTag(tagDev, second)
 
-			err := ops.MoveTag(ctx, tagDev, first, first)
+			err := ops.MoveTag(ctx, tagDev, first, first, false)
 			var pushErr *git.TagPushError
 			Expect(errors.As(err, &pushErr)).To(BeTrue(), "got %v", err)
 			Expect(pushErr.Tag).To(Equal(tagDev))
 			Expect(pushErr.Reason).To(ContainSubstring("stale info"))
-			Expect(dry.remoteRef("refs/tags/"+tagDev)).To(Equal(second), "the hand-moved tag must be left alone")
+			Expect(dry.remoteRef("refs/heads/"+tagDev)).To(Equal(second), "the hand-moved tag must be left alone")
 
 			By("Reading the tag again to learn where it is now")
 			state, err := ops.ReadTag(ctx, tagDev)
@@ -311,42 +279,99 @@ var _ = Describe("Environment tags", func() {
 		It("does not create a tag someone created since it was read", func() {
 			dry.pushTag(tagDev, second)
 
-			err := ops.MoveTag(ctx, tagDev, first, "")
+			err := ops.MoveTag(ctx, tagDev, first, "", false)
 			var pushErr *git.TagPushError
 			Expect(errors.As(err, &pushErr)).To(BeTrue(), "got %v", err)
-			Expect(dry.remoteRef("refs/tags/" + tagDev)).To(Equal(second))
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(second))
 		})
 
 		It("does not recreate a tag someone deleted since it was read", func() {
-			Expect(ops.MoveTag(ctx, tagDev, first, "")).To(Succeed())
-			mustGit(dry.workDir, "push", "origin", ":refs/tags/"+tagDev)
+			Expect(ops.MoveTag(ctx, tagDev, first, "", false)).To(Succeed())
+			mustGit(dry.workDir, "push", "origin", ":refs/heads/"+tagDev)
 
-			err := ops.MoveTag(ctx, tagDev, second, first)
+			err := ops.MoveTag(ctx, tagDev, second, first, false)
 			var pushErr *git.TagPushError
 			Expect(errors.As(err, &pushErr)).To(BeTrue(), "got %v", err)
-			Expect(dry.remoteRef("refs/tags/" + tagDev)).To(BeEmpty())
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(BeEmpty())
 		})
 
-		It("replaces an annotated tag when given the tag object as the lease", func() {
-			mustGit(dry.workDir, "tag", "-a", "-m", "release", tagProd, first)
-			mustGit(dry.workDir, "push", "origin", "refs/tags/"+tagProd)
-			state, err := ops.ReadTag(ctx, tagProd)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(state.Raw).NotTo(Equal(state.Commit))
+		It("refuses to rewind a ref unless the move was planned as a rewind, and pushes nothing", func() {
+			Expect(ops.MoveTag(ctx, tagDev, second, "", false)).To(Succeed())
 
-			Expect(ops.MoveTag(ctx, tagProd, second, state.Raw)).To(Succeed())
-			Expect(dry.remoteRef("refs/tags/" + tagProd)).To(Equal(second))
+			err := ops.MoveTag(ctx, tagDev, first, second, false)
+			var rewindErr *git.TagRewindError
+			Expect(errors.As(err, &rewindErr)).To(BeTrue(), "got %v", err)
+			Expect(rewindErr.From).To(Equal(second))
+			Expect(rewindErr.To).To(Equal(first))
+			Expect(dry.remoteRef("refs/heads/"+tagDev)).To(Equal(second), "nothing was pushed")
+		})
+
+		It("refuses to move a ref sideways, to a commit that does not contain where it is", func() {
+			mustGit(dry.workDir, "checkout", "-b", "hotfix", first)
+			hotfix := dry.commit("hotfix")
+			mustGit(dry.workDir, "push", "origin", "hotfix")
+			mustGit(dry.workDir, "checkout", dry.branch)
+			Expect(ops.EnsureCommit(ctx, hotfix)).To(BeTrue())
+			Expect(ops.MoveTag(ctx, tagDev, second, "", false)).To(Succeed())
+
+			err := ops.MoveTag(ctx, tagDev, hotfix, second, false)
+			var rewindErr *git.TagRewindError
+			Expect(errors.As(err, &rewindErr)).To(BeTrue(), "got %v", err)
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(second))
+
+			By("A planned rewind may go there")
+			Expect(ops.MoveTag(ctx, tagDev, hotfix, second, true)).To(Succeed())
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(hotfix))
+		})
+
+		It("keeps the lease on a fast-forward: a ref someone pinned back is not moved past the pin", func() {
+			Expect(ops.MoveTag(ctx, tagDev, second, "", false)).To(Succeed())
+			third := dry.commit("third")
+			dry.push()
+			_, err := ops.SyncDryRefs(ctx, dry.branch, []string{tagDev})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("A person pinning the ref back to an older commit")
+			dry.pushTag(tagDev, first)
+
+			By("The controller's move from second to third is a fast-forward from where it read the ref, and from the pin")
+			err = ops.MoveTag(ctx, tagDev, third, second, false)
+			var pushErr *git.TagPushError
+			Expect(errors.As(err, &pushErr)).To(BeTrue(), "a plain push would have gone through; got %v", err)
+			Expect(dry.remoteRef("refs/heads/"+tagDev)).To(Equal(first), "the pin must be left alone")
+		})
+
+		Context("on a remote that blocks force pushes", func() {
+			BeforeEach(func() {
+				mustGit(dry.remoteDir, "config", "receive.denyNonFastForwards", "true")
+			})
+
+			It("takes the controller's fast-forwards, although they are leased", func() {
+				Expect(ops.MoveTag(ctx, tagDev, first, "", false)).To(Succeed())
+				Expect(ops.MoveTag(ctx, tagDev, second, first, false)).To(Succeed())
+				Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(second))
+			})
+
+			It("refuses a planned rewind, and says the remote did", func() {
+				Expect(ops.MoveTag(ctx, tagDev, second, "", false)).To(Succeed())
+
+				err := ops.MoveTag(ctx, tagDev, first, second, true)
+				var pushErr *git.TagPushError
+				Expect(errors.As(err, &pushErr)).To(BeTrue(), "got %v", err)
+				Expect(pushErr.Reason).To(ContainSubstring("remote rejected"))
+				Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(second))
+			})
 		})
 
 		It("reports a push the remote refuses", func() {
 			hook := filepath.Join(dry.remoteDir, "hooks", "pre-receive")
 			Expect(os.WriteFile(hook, []byte("#!/bin/sh\necho 'tags are protected' >&2\nexit 1\n"), 0o755)).To(Succeed())
 
-			err := ops.MoveTag(ctx, tagDev, first, "")
+			err := ops.MoveTag(ctx, tagDev, first, "", false)
 			var pushErr *git.TagPushError
 			Expect(errors.As(err, &pushErr)).To(BeTrue(), "got %v", err)
 			Expect(pushErr.Reason).To(ContainSubstring("remote rejected"))
-			Expect(dry.remoteRef("refs/tags/" + tagDev)).To(BeEmpty())
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(BeEmpty())
 		})
 
 		It("tags a commit that is not on the dry branch", func() {
@@ -357,8 +382,8 @@ var _ = Describe("Environment tags", func() {
 
 			Expect(ops.HasCommit(ctx, hotfix)).To(BeFalse())
 			Expect(ops.EnsureCommit(ctx, hotfix)).To(BeTrue())
-			Expect(ops.MoveTag(ctx, tagDev, hotfix, "")).To(Succeed())
-			Expect(dry.remoteRef("refs/tags/" + tagDev)).To(Equal(hotfix))
+			Expect(ops.MoveTag(ctx, tagDev, hotfix, "", false)).To(Succeed())
+			Expect(dry.remoteRef("refs/heads/" + tagDev)).To(Equal(hotfix))
 		})
 	})
 
@@ -451,10 +476,10 @@ var _ = Describe("Environment tags", func() {
 			_, err := ops.SyncDryRefs(ctx, dry.branch, []string{tagDev})
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(ops.MoveTag(ctx, tagDev, "HEAD", "")).To(MatchError(ContainSubstring("not a full git object ID")))
-			Expect(ops.MoveTag(ctx, tagDev, "--delete", "")).To(MatchError(ContainSubstring("not a full git object ID")))
-			Expect(ops.MoveTag(ctx, tagDev, first, "refs/heads/"+dry.branch)).To(MatchError(ContainSubstring("not a full git object ID")))
-			Expect(dry.remoteRef("refs/tags/"+tagDev)).To(BeEmpty(), "nothing was pushed")
+			Expect(ops.MoveTag(ctx, tagDev, "HEAD", "", false)).To(MatchError(ContainSubstring("not a full git object ID")))
+			Expect(ops.MoveTag(ctx, tagDev, "--delete", "", false)).To(MatchError(ContainSubstring("not a full git object ID")))
+			Expect(ops.MoveTag(ctx, tagDev, first, "refs/heads/"+dry.branch, false)).To(MatchError(ContainSubstring("not a full git object ID")))
+			Expect(dry.remoteRef("refs/heads/"+tagDev)).To(BeEmpty(), "nothing was pushed")
 		})
 	})
 
@@ -470,14 +495,14 @@ var _ = Describe("Environment tags", func() {
 
 	Describe("PorcelainRejection", func() {
 		It("returns git's verdict for the rejected ref", func() {
-			out := "To /tmp/remote\n!\tabc123:refs/tags/environment/dev-tag\t[rejected] (stale info)\nDone\n"
-			Expect(git.PorcelainRejection(out, "refs/tags/environment/dev-tag")).To(Equal("[rejected] (stale info)"))
+			out := "To /tmp/remote\n!\tabc123:refs/heads/promoter/dry/environment/dev\t[rejected] (stale info)\nDone\n"
+			Expect(git.PorcelainRejection(out, "refs/heads/promoter/dry/environment/dev")).To(Equal("[rejected] (stale info)"))
 		})
 
 		It("ignores other refs and accepted pushes", func() {
-			out := "To /tmp/remote\n*\tabc123:refs/tags/environment/dev-tag\t[new tag]\n!\tabc123:refs/tags/other\t[remote rejected] (hook declined)\nDone\n"
-			Expect(git.PorcelainRejection(out, "refs/tags/environment/dev-tag")).To(BeEmpty())
-			Expect(git.PorcelainRejection("", "refs/tags/environment/dev-tag")).To(BeEmpty())
+			out := "To /tmp/remote\n*\tabc123:refs/heads/promoter/dry/environment/dev\t[new branch]\n!\tabc123:refs/heads/other\t[remote rejected] (hook declined)\nDone\n"
+			Expect(git.PorcelainRejection(out, "refs/heads/promoter/dry/environment/dev")).To(BeEmpty())
+			Expect(git.PorcelainRejection("", "refs/heads/promoter/dry/environment/dev")).To(BeEmpty())
 		})
 	})
 })

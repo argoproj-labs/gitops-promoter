@@ -330,7 +330,7 @@ var _ = Describe("CommitValidation Controller", func() {
 
 			By("Finding the validation on the dry commit, under the name of the resource")
 			Expect(p.validationsOn(first)).To(ContainElement(And(
-				HaveField("Target", "environment/production-tag"),
+				HaveField("Target", "promoter/dry/environment/production"),
 				HaveField("Source", validations.SourceResource),
 				HaveField("By", "CommitValidation/"+production.Name),
 				HaveField("Reason", "CHG-1234 approved"),

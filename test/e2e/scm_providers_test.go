@@ -723,7 +723,7 @@ func (f promotionFlow) expectTag(ctx context.Context, repo scmserver.RepoInfo, n
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(deliveries).To(ContainElement(SatisfyAll(
 			HaveField("Repo", repo.FullName),
-			HaveField("Ref", "refs/tags/"+tag.Name),
+			HaveField("Ref", "refs/heads/"+tag.Name),
 			HaveField("After", sha),
 			HaveField("Dropped", false),
 			HaveField("Error", ""),

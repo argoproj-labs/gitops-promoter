@@ -10,12 +10,12 @@ import (
 )
 
 var _ = Describe("TagName", func() {
-	It("appends -tag to the environment branch", func() {
-		Expect(validations.TagName("environment/prod", "")).To(Equal("environment/prod-tag"))
+	It("puts the environment branch under promoter/dry/", func() {
+		Expect(validations.TagName("environment/prod", "")).To(Equal("promoter/dry/environment/prod"))
 	})
 
 	It("nests the activePath under the tag, as the proposed branch does", func() {
-		Expect(validations.TagName("environment/prod", "apps/payments")).To(Equal("environment/prod-tag/apps/payments"))
+		Expect(validations.TagName("environment/prod", "apps/payments")).To(Equal("promoter/dry/environment/prod/apps/payments"))
 	})
 })
 

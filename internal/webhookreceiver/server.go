@@ -13,6 +13,7 @@ import (
 	"time"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"github.com/argoproj-labs/gitops-promoter/internal/git"
 	"github.com/argoproj-labs/gitops-promoter/internal/metrics"
 
 	"github.com/tidwall/gjson"
@@ -372,12 +373,14 @@ func (wr *WebhookReceiver) tryLookupAndEnqueue(ctx context.Context, sha, ref, vi
 		return true, false, nil
 	case ctpLookupNotFound:
 		// A branch push that nothing reads yet may be read in a moment: the hydrated commit is not in
-		// a ChangeTransferPolicy's status yet, or the dry commit not in a gate's. A tag push that no gate
-		// reads is none of this receiver's business, and stays that way: release tags, and the pushes
-		// the gates themselves make, whose new position they have recorded by the time the webhook
-		// arrives. Retrying those would hold a retry slot until its timeout for nothing. A gate whose
-		// status was behind for a tag someone pushed finds the tag on its next reconcile.
-		return false, gateErr != nil || !strings.HasPrefix(ref, "refs/tags/"), nil
+		// a ChangeTransferPolicy's status yet, or the dry commit not in a gate's. A push that no gate
+		// reads to a tag, or to a branch under the prefix of the environment refs, is none of this
+		// receiver's business, and stays that way: release tags, and the pushes the gates themselves
+		// make, whose new position they have recorded by the time the webhook arrives. Retrying those
+		// would hold a retry slot until its timeout for nothing. A gate whose status was behind for a
+		// ref someone pushed finds the ref on its next reconcile. An environment ref with a name of its
+		// own (spec.environments[].tag) cannot be told from a hydrated branch here, and is retried.
+		return false, gateErr != nil || !isUnreadRefPush(ref), nil
 	case ctpLookupListError:
 		// Transient API/index failures: a retry may succeed.
 		logger.V(4).Info("transient CTP lookup failure", "error", lookupErr)
@@ -415,18 +418,25 @@ func (wr *WebhookReceiver) enqueueDryGates(ctx context.Context, sha, ref, via st
 	return enqueued, nil
 }
 
-// dryGateReadsRef reports whether ref is the gate's dry branch or one of its environment tags. The tag
-// names are taken from the gate's status: most are not in its spec, where only an override is written.
+// isUnreadRefPush reports whether a push to ref that nothing reads now will not be read later either: a
+// tag, or a branch in the namespace of the environment refs.
+func isUnreadRefPush(ref string) bool {
+	return strings.HasPrefix(ref, "refs/tags/") || strings.HasPrefix(ref, "refs/heads/"+git.EnvironmentRefPrefix)
+}
+
+// dryGateReadsRef reports whether ref is the gate's dry branch or one of its environment refs, which are
+// branches too. Their names are taken from the gate's status: most are not in its spec, where only an
+// override is written.
 func dryGateReadsRef(gate *promoterv1alpha1.ValidatedCommitStatus, ref string) bool {
-	if ref == "refs/heads/"+gate.Spec.DrySource.Branch {
-		return true
-	}
-	tag, isTag := strings.CutPrefix(ref, "refs/tags/")
-	if !isTag {
+	branch, isBranch := strings.CutPrefix(ref, "refs/heads/")
+	if !isBranch {
 		return false
 	}
+	if branch == gate.Spec.DrySource.Branch {
+		return true
+	}
 	for _, env := range gate.Status.Environments {
-		if env.Tag != nil && env.Tag.Name == tag {
+		if env.Tag != nil && env.Tag.Name == branch {
 			return true
 		}
 	}

@@ -193,8 +193,8 @@ func newDryGate(name string) *promoterv1alpha1.ValidatedCommitStatus {
 	gate.Spec.DrySource.Branch = "main"
 	gate.Status.Dry = &promoterv1alpha1.ValidatedCommitStatusDryStatus{Sha: testShaA}
 	gate.Status.Environments = []promoterv1alpha1.ValidatedCommitStatusEnvironmentStatus{
-		{Branch: "environment/dev", Tag: &promoterv1alpha1.ValidatedCommitStatusTagStatus{Name: "env/dev", Sha: testShaA}},
-		{Branch: "environment/prod", Tag: &promoterv1alpha1.ValidatedCommitStatusTagStatus{Name: "env/prod", Sha: testShaB}},
+		{Branch: "environment/dev", Tag: &promoterv1alpha1.ValidatedCommitStatusTagStatus{Name: "promoter/dry/environment/dev", Sha: testShaA}},
+		{Branch: "environment/prod", Tag: &promoterv1alpha1.ValidatedCommitStatusTagStatus{Name: "promoter/dry/environment/prod", Sha: testShaB}},
 	}
 	return gate
 }
@@ -510,10 +510,10 @@ var _ = Describe("WebhookReceiver dry gate routing", func() {
 		Expect(testutil.ToFloat64(metrics.WebhookMissRetryPending)).To(Equal(0.0))
 	})
 
-	It("enqueues the gate when one of its environment tags is pushed", func() {
+	It("enqueues the gate when one of its environment refs, which are branches, is pushed", func() {
 		wr := newReceiver(newDryGate("gate"))
 
-		rec := postGitHubPushForRef(wr, testShaB, "refs/tags/env/prod")
+		rec := postGitHubPushForRef(wr, testShaB, "refs/heads/promoter/dry/environment/prod")
 		Expect(rec.Code).To(Equal(http.StatusNoContent))
 		Expect(gates.names()).To(Equal([]string{"gate"}))
 		Expect(ctps.count()).To(Equal(0))
@@ -532,7 +532,7 @@ var _ = Describe("WebhookReceiver dry gate routing", func() {
 	It("does not enqueue a gate for a ref it does not read, even at a SHA it observed", func() {
 		wr := newReceiver(newDryGate("gate"))
 
-		for _, ref := range []string{"refs/heads/feature", "refs/tags/v1.0.0", "refs/heads/env/dev", "refs/tags/main"} {
+		for _, ref := range []string{"refs/heads/feature", "refs/tags/v1.0.0", "refs/tags/promoter/dry/environment/dev", "refs/heads/environment/dev", "refs/tags/main"} {
 			rec := postGitHubPushForRef(wr, testShaA, ref)
 			Expect(rec.Code).To(Equal(http.StatusNoContent))
 		}
@@ -551,8 +551,8 @@ var _ = Describe("WebhookReceiver dry gate routing", func() {
 		wr := newReceiver(newDryGate("gate"))
 		wr.retryTimeout = 30 * time.Second
 
-		By("A release tag, and a push of a gate's own tag that the gate has recorded already")
-		for _, ref := range []string{"refs/tags/v1.2.3", "refs/tags/env/dev"} {
+		By("A release tag, and a push of a gate's own environment ref that the gate has recorded already")
+		for _, ref := range []string{"refs/tags/v1.2.3", "refs/heads/promoter/dry/environment/dev"} {
 			found, retryable, err := wr.tryLookupAndEnqueue(lc.ctx, "cccccccccccccccccccccccccccccccccccccccc", ref, "test")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(found).To(BeFalse())

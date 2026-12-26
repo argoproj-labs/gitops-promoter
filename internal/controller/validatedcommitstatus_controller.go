@@ -218,6 +218,10 @@ type vcsTagPlan struct {
 	// MovedByHand is true when the tag was found somewhere other than where the controller recorded it, and
 	// nothing the controller did explains it.
 	MovedByHand bool
+	// Rewind is true when the move to To is allowed not to be a fast-forward: a person validated the commit,
+	// or the ref is put back on a dry branch that was rewritten. Every other move the controller makes is
+	// forward, and the push refuses one that is not.
+	Rewind bool
 }
 
 // moves reports whether the tag has to be pushed.
@@ -443,6 +447,8 @@ func vcsApplyValidation(plan vcsTagPlan, env vcsEnvironment, validation *vcsVali
 	}
 	if validation.Sha != plan.From {
 		plan.To, plan.MoveSource, plan.Validation, plan.MoveAcknowledged = validation.Sha, promoterv1alpha1.ValidatedTagSourceManual, validation, acknowledged
+		// A person may validate any commit: an older one, or one off the dry branch.
+		plan.Rewind = true
 		return plan
 	}
 	// The tag is on the commit already: the controller put it there and did not get to record it, or a
@@ -654,6 +660,7 @@ func vcsAdvanceTag(ctx context.Context, graph vcsCommitGraph, head string, env v
 		// pushed the tag there. "Forward" has no meaning from there, and nothing off the branch can be
 		// promoted without a validation, so the tag goes back on the branch.
 		plan.To, plan.MoveSource = plan.Target, promoterv1alpha1.ValidatedTagSourceAutomatic
+		plan.Rewind = true
 		return plan, nil
 	}
 
@@ -1931,9 +1938,8 @@ func (r *ValidatedCommitStatusReconciler) pushTags(
 			failed(err)
 			continue
 		}
-		// Tags are pushed one at a time: GitHub sends no push event when more than three tags are pushed
-		// at once, and one rejected tag must not hold back the others.
-		if err := dry.ops.MoveTag(ctx, plan.Tag, plan.To, env.TagRaw); err != nil {
+		// Refs are pushed one at a time, so that one rejected ref does not hold back the others.
+		if err := dry.ops.MoveTag(ctx, plan.Tag, plan.To, env.TagRaw, plan.Rewind); err != nil {
 			current, readErr := dry.ops.ReadTag(ctx, plan.Tag)
 			switch vcsFailedPushOutcome(git.TagState{Raw: env.TagRaw, Commit: env.TagSha}, current, readErr, plan.To) {
 			case vcsPushLanded:
@@ -1950,7 +1956,7 @@ func (r *ValidatedCommitStatusReconciler) pushTags(
 				continue
 			}
 		}
-		// The controller pushes lightweight tags, so the ref now holds the commit itself.
+		// The ref is a branch, so it holds the commit itself.
 		env.TagSha, env.TagRaw = plan.To, plan.To
 		byBranch[env.Branch] = *env
 		results[i].Moved = true

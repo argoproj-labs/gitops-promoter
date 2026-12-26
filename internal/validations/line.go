@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 )
@@ -32,16 +31,21 @@ const (
 	SourceExternal = "External"
 )
 
-// tagSuffix is appended to an environment branch to name its tag, as "-next" names its proposed branch.
-const tagSuffix = "-tag"
+// environmentRefPrefix is the namespace of the branches environments hydrate from. It must match
+// git.EnvironmentRefPrefix.
+const environmentRefPrefix = "promoter/dry/"
 
-// TagName returns the name of the tag an environment's hydrator reads: <branch>-tag, or
-// <branch>-tag/<activePath> when the environment has an activePath. It mirrors the proposed branch
-// convention, so tag names are unique whenever proposed branches are.
+// TagName returns the name of the branch in the dry repository that an environment's hydrator reads:
+// promoter/dry/<branch>, or promoter/dry/<branch>/<activePath> when the environment has an activePath. The
+// names are unique whenever the environments' proposed branches are. "Tag" is kept from the first version
+// of the gate, which used tags.
+//
+// The name is built by concatenation, not path.Join, so that an odd activePath gives a ref name git refuses
+// instead of the name of another environment's ref.
 func TagName(branch, activePath string) string {
-	tag := branch + tagSuffix
+	tag := environmentRefPrefix + branch
 	if activePath != "" {
-		tag = path.Join(tag, activePath)
+		tag += "/" + activePath
 	}
 	return tag
 }

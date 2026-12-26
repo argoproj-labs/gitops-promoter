@@ -74,12 +74,12 @@ var _ = Describe("A git server that does not serve unadvertised commits", func()
 		Expect(refs.Head).To(Equal(third))
 		Expect(refs.Tags[tagProd]).To(Equal(git.TagState{}))
 
-		Expect(ops.MoveTag(ctx, tagProd, first, "")).To(Succeed())
-		Expect(ops.MoveTag(ctx, tagProd, second, first)).To(Succeed())
+		Expect(ops.MoveTag(ctx, tagProd, first, "", false)).To(Succeed())
+		Expect(ops.MoveTag(ctx, tagProd, second, first, false)).To(Succeed())
 
 		By("A person moving the tag behind the controller's back")
 		dry.pushTag(tagProd, third)
-		err = ops.MoveTag(ctx, tagProd, first, second)
+		err = ops.MoveTag(ctx, tagProd, first, second, true)
 		var pushErr *git.TagPushError
 		Expect(errors.As(err, &pushErr)).To(BeTrue(), "got %v", err)
 

@@ -148,7 +148,7 @@ func (p *validatedPipeline) remoteRef(ref string) string {
 // tag returns the dry commit an environment's tag points at, "" when the tag does not exist.
 func (p *validatedPipeline) tag(branch string) string {
 	GinkgoHelper()
-	return p.remoteRef("refs/tags/" + validations.TagName(branch, ""))
+	return p.remoteRef("refs/heads/" + validations.TagName(branch, ""))
 }
 
 // commitDry pushes a new commit to the dry branch and returns its SHA.
@@ -200,7 +200,7 @@ func (p *validatedPipeline) pushValidationLine(drySha, line string) {
 // moveTagByHand points an environment's tag at a dry commit the way a person with push access does.
 func (p *validatedPipeline) moveTagByHand(branch, drySha string) {
 	GinkgoHelper()
-	ref := "refs/tags/" + validations.TagName(branch, "")
+	ref := "refs/heads/" + validations.TagName(branch, "")
 	before := p.remoteRef(ref)
 	p.git("push", "--force", "origin", drySha+":"+ref)
 	sendWebhookForRef(p.ctx, before, ref)
