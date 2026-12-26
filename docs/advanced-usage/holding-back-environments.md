@@ -18,6 +18,12 @@ and it has two well-known costs:
    [splitting changes across DRY commits](../structuring-your-changes.md#multiple-dry-commits-intentional-drift),
    which gives up Promoter's verification.
 
+> [!NOTE]
+> **An environment's "tag" is a branch.** The ref each environment's hydrator reads is a branch in the DRY repository,
+> named `promoter/dry/<environment branch>` by default. The API fields (`tag`, `status.environments[].tag`) and this
+> page still say "tag", from when the ref was a git tag. Read "tag" as "the environment's branch under
+> `promoter/dry/`" throughout.
+
 Environment tags solve both. Instead of hydrating from HEAD, every environment hydrates from its own **environment
 tag** in the DRY repository. The
 [ValidatedCommitStatus](../gating-promotions/built-in-gates/validated-commit-status.md) ordering gate moves those tags
@@ -32,14 +38,14 @@ This page introduces the model. The
 ## How it works
 
 ```text
-DRY branch (main):   A ─ B ─ C ─ D ─ E ─ F   (HEAD)
-                                 ▲       ▲
-           environment/prod-tag  │       │  environment/dev-tag
-           environment/test-tag ─┘
+DRY branch (main):            A ─ B ─ C ─ D ─ E ─ F   (HEAD)
+                                          ▲       ▲
+           promoter/dry/environment/prod  │       │  promoter/dry/environment/dev
+           promoter/dry/environment/test ─┘
 
-dev   hydrates environment/dev-tag   → F is live, checks still running
-test  hydrates environment/test-tag  → D is live and successful
-prod  hydrates environment/prod-tag  → D is proposed; test qualified it, so prod may merge
+dev   hydrates promoter/dry/environment/dev   → F is live, checks still running
+test  hydrates promoter/dry/environment/test  → D is live and successful
+prod  hydrates promoter/dry/environment/prod  → D is proposed; test qualified it, so prod may merge
 ```
 
 1. **Advance the roots.** The controller watches the DRY branch. When HEAD moves, it moves the tag of every root
@@ -78,8 +84,8 @@ once it has finished what it is promoting.
 
 ## Configuring the hydrator
 
-Point each Application's `drySource.targetRevision` at its environment's tag rather than the DRY branch. The tag is
-named after the environment's branch: `<branch>-tag`.
+Point each Application's `drySource.targetRevision` at its environment's tag rather than the DRY branch. It is a
+branch named after the environment's branch: `promoter/dry/<branch>`.
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -90,7 +96,7 @@ spec:
   sourceHydrator:
     drySource:
       repoURL: https://github.com/example/demo.git
-      targetRevision: environment/prod-tag    # a tag, instead of main
+      targetRevision: promoter/dry/environment/prod    # instead of main
       path: environments/prod
     syncSource:
       targetBranch: environment/prod
@@ -133,17 +139,19 @@ later commit changes that environment's manifests.
 ### Promoter needs write access to the DRY repository
 
 The controller pushes tags, and the notes that record validations, with the credentials of the GitRepository that
-holds the DRY branch. Those credentials need permission to create and move tags. If the repository protects tags
-(GitHub rulesets, GitLab protected tags), exempt your environment tag pattern or grant Promoter's identity bypass. A
+holds the DRY branch. Those credentials need permission to create and push branches under `promoter/dry/`.
+The controller moves them forward with fast-forward pushes, so a rule that blocks force pushes on `promoter/dry/**`
+does not get in its way. Such a rule does refuse a validation of an older commit, which rewinds the branch, unless
+Promoter's identity may bypass it. A
 rejected push sets the gate's `Ready` condition to `False` with reason `TagPushFailed` and names the tag.
 
 The controller also records each qualification as a git note under `refs/notes/promoter.qualified` in the hydrated
 repository. Promoter already pushes to that repository, so this needs no new permission.
 
-### Send tag pushes to the webhook receiver
+### Send pushes to the webhook receiver
 
-If you use the [webhook receiver](../getting-started.md#scm-provider-configuration), make sure the webhook on the DRY
-repository sends tag pushes as well as branch pushes. The controller then reacts to a new DRY commit, or to a tag you
+If you use the [webhook receiver](../getting-started.md#scm-provider-configuration), the webhook on the DRY
+repository needs branch pushes only. The controller then reacts to a new DRY commit, or to a tag you
 moved, right away. Without the webhook it notices on its requeue interval.
 
 ### Adopting environment tags on an existing PromotionStrategy
@@ -214,7 +222,7 @@ A validation works on any environment, not only a `Manual` one.
 ### Push the tag
 
 ```shell
-git push --force origin <dry-sha>:refs/tags/environment/prod-tag
+git push --force origin <dry-sha>:refs/heads/promoter/dry/environment/prod
 ```
 
 The hydrator hydrates `prod` from the new tag and Promoter opens the promotion PR. A pushed tag is **verified**:
@@ -229,9 +237,7 @@ Any commit at or behind the newest commit your upstreams have qualified passes, 
 skipped over. You can also move a tag backward. To undo a bad promotion quickly, prefer
 [rolling back](rolling-back.md), which does not wait for the hydrator.
 
-Git treats tags as immutable by convention, which is why the push needs `--force`. A clone that already fetched the
-tag will not update it on a plain `git fetch`; use `git fetch --force --tags`. SCM web UIs can create and delete tags
-but not move them.
+The push needs `--force` only to move the branch backward or sideways.
 
 ### On an environment the controller validates for
 

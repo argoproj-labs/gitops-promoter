@@ -5,7 +5,13 @@
 > on it, check two things in a non-production PromotionStrategy: that your hydrator hydrates again when a tag it
 > follows moves, and that Promoter's credentials are allowed to create and move your environment tags.
 
-The Validated Commit Status controller is an **ordering gate that manages one git tag per environment**. Each
+> [!NOTE]
+> **An environment's "tag" is a branch.** The ref each environment's hydrator reads is a branch in the DRY repository,
+> named `promoter/dry/<environment branch>` by default. The API fields (`tag`, `status.environments[].tag`) and this
+> page still say "tag", from when the ref was a git tag. Read "tag" as "the environment's branch under
+> `promoter/dry/`" throughout.
+
+The Validated Commit Status controller is an **ordering gate that manages one git ref per environment**. Each
 environment's hydrator reads its own tag in the DRY repository instead of the DRY branch, and the controller moves a
 tag only to a commit that is **validated** for that environment:
 
@@ -40,7 +46,7 @@ reference.
 
 | Piece | What it is |
 | --- | --- |
-| Environment tag | A lightweight tag in the DRY repository: `<environment branch>-tag`, for example `environment/prod-tag`. The environment's hydrator reads it. |
+| Environment tag | A branch in the DRY repository: `promoter/dry/<environment branch>`, for example `promoter/dry/environment/prod`. The environment's hydrator reads it. Nobody commits to it: it only ever points at commits of the DRY branch, or at a hotfix a person validated. |
 | Qualification | The controller's memory of what each environment has run successfully: one commit per environment, which stands for every commit before it on the DRY branch. |
 | Validation | A person's word that a DRY commit may deploy to an environment. It is one line in a git note on the DRY commit, under `refs/notes/promoter.validations`. |
 | Ordering commit status | On each environment's proposed commit: `success` when the commit was hydrated from the environment's tag, and the tagged commit is qualified by the earlier environments or validated by a person. |
@@ -108,8 +114,8 @@ Use one `ValidatedCommitStatus` per PromotionStrategy. If several reference the 
 Each environment's hydrator must read that environment's tag. A hydrator that still reads the DRY branch produces
 proposals that never match the tag, and nothing merges.
 
-The tag is named `<environment branch>-tag`, or `<environment branch>-tag/<activePath>` when the PromotionStrategy or
-the environment sets `activePath`. It follows the proposed branch, which is `<environment branch>-next` or
+The ref is the branch `promoter/dry/<environment branch>`, or `promoter/dry/<environment branch>/<activePath>` when the
+PromotionStrategy or the environment sets `activePath`. It follows the proposed branch, which is `<environment branch>-next` or
 `<environment branch>-next/<activePath>`. `spec.environments[].tag` overrides the name.
 
 For Argo CD's source hydrator, set the DRY source's revision to the tag:
@@ -122,7 +128,7 @@ spec:
     drySource:
       repoURL: https://github.com/example/app
       path: deploy/prod
-      targetRevision: environment/prod-tag   # was: main
+      targetRevision: promoter/dry/environment/prod   # was: main
     syncSource:
       targetBranch: environment/prod
       path: deploy/prod
@@ -173,7 +179,8 @@ PromotionStrategy.
 | `branch` | | Required. The environment's active branch. |
 | `validation` | `Automatic` | Who validates DRY commits for the environment. See below. |
 | `advance` | `Immediately` | When the controller may move the tag. See below. |
-| `tag` | `<branch>-tag[/<activePath>]` | Overrides the name of the tag. Set it when the default name is taken: several PromotionStrategies with the same environment branches that share one DRY repository need a tag each. Every environment needs its own tag. |
+| `advanceWhen` | none | Commit statuses a DRY commit needs before the controller moves the tag to it. See below. |
+| `tag` | `promoter/dry/<branch>[/<activePath>]` | Overrides the name of the branch. Set it when the default name is taken: several PromotionStrategies with the same environment branches that share one DRY repository need a tag each. Every environment needs its own tag. |
 
 #### `validation`
 
@@ -202,6 +209,38 @@ after it wait.
 
 A validation by a person always applies immediately, which is why `validation: Manual` with `advance: WhenIdle` is
 rejected.
+
+#### `advanceWhen`
+
+A list of commit status keys. The controller moves the tag only to a DRY commit on which every listed commit status
+is `success`:
+
+```yaml
+spec:
+  environments:
+    - branch: environment/dev
+      advanceWhen:
+        - key: ci
+```
+
+The statuses are read from `CommitStatus` resources in the gate's namespace whose `spec.sha` is the **DRY commit**
+and whose `promoter.argoproj.io/commit-status` label is the key. There must be exactly one per key and commit. This
+is the same lookup a PromotionStrategy makes for `proposedCommitStatuses`, on another commit: those are reported on
+the hydrated commit, after hydration, and these on the DRY commit, before anything is hydrated for the environment.
+
+- The tag moves to the **newest commit that has every status**, between where it is and where it would otherwise
+  go. It does not wait for the newest commit of all, so an environment is not starved while commits keep landing.
+  The controller looks at the 50 newest commits on the first-parent history of the DRY branch.
+- Until a commit has them, the newest commit is reported as `held` with reason `CommitStatus`, and the message says
+  which status it is waiting for.
+- A missing tag is created at what is live in the environment, not at a commit nothing has cleared.
+- A validation by a person applies at once, whatever the statuses say. `validation: Manual` with `advanceWhen` is
+  rejected: the controller does not move the tag of such an environment.
+- With `advance: WhenIdle` both must hold: the environment is idle and the commit has its statuses.
+
+Something has to report on DRY commits. The commit status controllers that ship with Promoter (Timed, Scheduled,
+ArgoCD, Git, WebRequest) report on the hydrated commits of a PromotionStrategy's environments, so their statuses
+cannot be listed here as they are. A CI system that creates a `CommitStatus` for the DRY commit it built can.
 
 ### `spec.pushedValidations`
 
@@ -312,7 +351,7 @@ the name of the environment's tag, is required:
 
 ```bash
 git fetch origin refs/notes/promoter.validations:refs/notes/promoter.validations
-git notes --ref=promoter.validations append -m '{"target":"environment/prod-tag","reason":"hotfix"}' <dry-sha>
+git notes --ref=promoter.validations append -m '{"target":"promoter/dry/environment/prod","reason":"hotfix"}' <dry-sha>
 git push origin refs/notes/promoter.validations
 ```
 
@@ -321,7 +360,7 @@ kept.
 
 | Field | Meaning |
 | --- | --- |
-| `target` | The environment's tag name, for example `environment/prod-tag`. Required. |
+| `target` | The environment's tag name, for example `promoter/dry/environment/prod`. Required. |
 | `reason` | Free text. |
 | `by` | Who validated. Defaults to the author of the notes commit. |
 | `at` | When, as an RFC 3339 time. Defaults to the date of the notes commit. |
@@ -364,11 +403,12 @@ For a `validation: Automatic` environment the controller moves the tag to the ne
 depends on has qualified (`upstreamCleared`): the merge base of their newest qualified commits. Environments that fan
 in need not qualify the same commit, or at the same moment.
 
-- The tag only moves **forward**, to a commit that contains the commit it is on.
+- The tag only moves **forward**, to a commit that contains the commit it is on: a fast-forward of the branch.
 - The controller does not wait for the environment to finish what it is doing, unless it
   [advances `WhenIdle`](#advance). An open promotion pull request is updated by the next hydration.
 - A commit the tag cannot move to yet is reported in `held`: `Busy` for a `WhenIdle` environment that is not idle,
-  `Pinned` when the commit does not contain the commit the tag is on.
+  `Pinned` when the commit does not contain the commit the tag is on, `CommitStatus` when an
+  [`advanceWhen`](#advancewhen) status has not passed.
 
 ### By a validation, or by hand
 
@@ -410,7 +450,17 @@ someone moved in between is not overwritten: their move stands, and the next rec
 rejected tag does not hold back the others. Before a tag leaves the commit an open promotion was hydrated from, the
 gate on that promotion is set to `pending`, so the promotion cannot merge while the tag is on its way.
 
-A move the repository refuses, for example because of tag protection, sets `Ready=False` with reason `TagPushFailed`
+**Only two kinds of move rewind a branch**: a validation, which may name any commit, and putting a tag back on a
+DRY branch that was force-pushed. Every other move the controller makes is a fast-forward, and it checks that itself
+before it pushes: a lease replaces git's own fast-forward check, so the server would not. A move that is not a
+fast-forward and is not one of those two is not pushed.
+
+This is what a branch gives you over a git tag. A rule that blocks force pushes on `promoter/dry/**` (a GitHub
+ruleset, a GitLab protected branch, `receive.denyNonFastForwards`) lets the controller advance the environments and
+refuses every rewind, whoever pushes it. With such a rule, rolling an environment back by validating an older commit
+is refused too, unless Promoter's identity may bypass the rule; use [RestoreActiveCommit](#rolling-back) instead.
+
+A move the repository refuses, for example because of branch protection, sets `Ready=False` with reason `TagPushFailed`
 and is tried again after a minute. A validation whose move was refused is kept in `status.environments[].pending`
 meanwhile. A newer validation, or a push of the tag by hand, takes its place.
 
@@ -451,10 +501,10 @@ hydrated commit. The checks run in this order, and the description is the first 
 
 | Check | Passes when | `pending` description |
 |-------|-------------|-----------------------|
-| Tag | the environment's tag exists | `Waiting for tag "environment/prod-tag" to be created` |
-| Hydration | the proposed commit was hydrated from the commit the tag points at | `Waiting for hydrator to process tag "environment/prod-tag" at a1b2c3d (currently f6e5d4c)` |
-| Validated | `tag.source` is `Manual`: **the gate passes here**, with `Tag "environment/prod-tag" at a1b2c3d is hydrated and was validated by CommitValidation/demo-prod` | |
-| On the DRY branch | the tagged commit is reachable from the DRY branch HEAD | `Tag "environment/prod-tag" at a1b2c3d is not on dry branch "main"` |
+| Tag | the environment's tag exists | `Waiting for tag "promoter/dry/environment/prod" to be created` |
+| Hydration | the proposed commit was hydrated from the commit the tag points at | `Waiting for hydrator to process tag "promoter/dry/environment/prod" at a1b2c3d (currently f6e5d4c)` |
+| Validated | `tag.source` is `Manual`: **the gate passes here**, with `Tag "promoter/dry/environment/prod" at a1b2c3d is hydrated and was validated by CommitValidation/demo-prod` | |
+| On the DRY branch | the tagged commit is reachable from the DRY branch HEAD | `Tag "promoter/dry/environment/prod" at a1b2c3d is not on dry branch "main"` |
 | Qualification | every environment this one depends on has qualified the tagged commit, or a newer one that contains it | `Waiting for "environment/staging" to qualify dry a1b2c3d (newest qualified: f6e5d4c)` |
 
 For a tag the controller moved, the last two hold by construction. For a tag a person pushed, and for a hydrator that
@@ -477,9 +527,9 @@ on one DRY commit, is turned off for a PromotionStrategy ordered by this gate.
 ### Webhooks
 
 The [webhook receiver](../../getting-started.md#scm-provider-configuration) routes a push to the DRY branch, or to
-one of the gate's environment tags, to the gate. It finds the gate by the push's "before" SHA, which must be the DRY
-branch HEAD or the tag commit the gate last recorded in `status`. Make sure the webhook you configured for the DRY
-repository sends tag push events as well as branch pushes. A push it cannot match, and a pushed note, are picked up
+one of the gate's environment branches, to the gate. It finds the gate by the push's "before" SHA, which must be the DRY
+branch HEAD or the tag commit the gate last recorded in `status`. The controller's own pushes to branches under `promoter/dry/` are
+recognised and not retried. Branch push events are all the webhook needs to send. A push it cannot match, and a pushed note, are picked up
 on the requeue interval.
 
 ## Hotfixes and the pin
@@ -493,7 +543,7 @@ status:
   environments:
     - branch: environment/staging
       tag:
-        name: environment/staging-tag
+        name: promoter/dry/environment/staging
         sha: 4f2a9c0d1e5b7a6c8f9e0d1c2b3a4f5e6d7c8b9a
         source: Manual
         validatedBy: jane@example.com
@@ -520,7 +570,7 @@ DRY branch are [qualified](#qualification). Validate it for each environment tha
 You can also push a tag yourself:
 
 ```bash
-git push --force origin <dry-sha>:refs/tags/environment/prod-tag
+git push --force origin <dry-sha>:refs/heads/promoter/dry/environment/prod
 ```
 
 The controller does not put the tag back. It records `tag.source: External`, and the tag
@@ -538,9 +588,7 @@ is on turns it into a validated tag.
 in the [history](#with-a-commitvalidation) of the environment, with the `ValidatedCommitStatus` that saw the move as
 `validatedBy`: git does not say who pushes a tag.
 
-Git treats tags as immutable by convention, which is why the push needs `--force`. A clone that already fetched the
-tag will not update it on a plain `git fetch`; use `git fetch --force --tags`. SCM web UIs can create and delete tags
-but not move them.
+The push needs `--force` only to move the branch backward or sideways. Moving it forward is a plain push.
 
 ## Rolling back
 
@@ -549,7 +597,10 @@ get an earlier version back at once. It also [takes back](#qualification) what t
 so the environments after it stop taking those commits.
 
 Validating an older commit, or pushing the tag back, also takes an environment back: the tag moves, the hydrator
-hydrates the older commit, and it is promoted like any other. It is slower than a restore, and it says nothing about
+hydrates the older commit, and it is promoted like any other. The two are different rollbacks. A restore puts back
+the **hydrated commit** that ran before, byte for byte. A validation **renders the older DRY commit again**, with
+today's hydrator, chart dependencies and plugins, as a new hydrated commit that goes through the proposed commit
+statuses and a promotion pull request. It is slower than a restore, and it says nothing about
 the newer commits, which the later environments keep. On a `validation: Automatic` environment it holds until the
 earlier environments qualify something newer; on a `Manual` one, until a person moves the tag.
 
@@ -581,10 +632,10 @@ status:
   environments:
     - branch: environment/staging
       phase: success             # the ordering commit status on the proposed commit
-      description: Tag "environment/staging-tag" at 4f2a9c0 is hydrated and was validated by jane@example.com
+      description: Tag "promoter/dry/environment/staging" at 4f2a9c0 is hydrated and was validated by jane@example.com
       reportedSha: 77aa01...
       tag:
-        name: environment/staging-tag
+        name: promoter/dry/environment/staging
         sha: 4f2a9c...
         source: Manual           # Manual | Automatic | Seeded | External
         movedAt: "2026-11-13T15:02:30Z"
@@ -656,7 +707,7 @@ promotion.
 > environment:
 >
 > ```bash
-> git ls-remote origin 'refs/tags/environment/*-tag'
+> git ls-remote origin 'refs/heads/promoter/dry/*'
 > kubectl get promotionstrategy demo -o jsonpath='{range .status.environments[*]}{.branch}{"\t"}{.active.dry.sha}{"\n"}{end}'
 > ```
 >
@@ -699,10 +750,10 @@ removes its child CommitStatuses and leaves the tags and the notes; nothing else
   to the DRY repository is the right to deploy any commit to any environment, because a validation note cannot be
   protected. Use `pushedValidations: Ignore` and RBAC on `CommitValidation` to decide who may.
 - **Pushing a tag is a deploy too**, of a commit the earlier environments have qualified. Whoever can push an
-  environment's tag can take that environment to any such commit, including an older one. Protect the tags in the
-  SCM if that is too much.
-- **The controller's identity must be allowed to move the tags.** If the repository protects tags, exempt
-  `environment/*-tag` (or your equivalent) for the identity in the `ScmProvider`. It also pushes to
+  environment's tag can take that environment to any such commit, including an older one. Protect the branches
+  under `promoter/dry/` in the SCM if that is too much.
+- **The controller's identity must be allowed to move the tags.** If the repository protects branches, allow
+  pushes to `promoter/dry/**` (or your equivalent) for the identity in the `ScmProvider`. It also pushes to
   `refs/notes/promoter.validations`.
 - **Nothing is rendered for an approver to look at.** A `Manual` environment is not hydrated until its tag moves, so
   the approver sees the DRY change and the results of the earlier environments, not the manifests for this one. The
@@ -719,7 +770,7 @@ removes its child CommitStatuses and leaves the tags and the notes; nothing else
 
 | | DependentsSuccessfulCommitStatus | ValidatedCommitStatus |
 |-|----------------------------------|-----------------------|
-| Each environment hydrates from | the DRY branch | its own tag |
+| Each environment hydrates from | the DRY branch | its own branch under `promoter/dry/` |
 | Promotion candidate for a later environment | HEAD | the newest commit the earlier environments have qualified, or what a person validated or tagged |
 | Earlier environment must be running the candidate | now | at some point in the past |
 | Earlier environment must be successful | now, for the candidate | at some point while running the candidate or a commit that contains it |
@@ -729,6 +780,11 @@ removes its child CommitStatuses and leaves the tags and the notes; nothing else
 | Needs write access to the DRY repository | no | yes, to push tags and validation notes |
 | Hydrator must write git notes for no-ops | recommended | required |
 | State | none | status and git notes |
+
+This gate passes everything DependentsSuccessfulCommitStatus passes, and more. Given the same state of a pipeline it
+also passes a commit that the earlier environment runs successfully, or has moved past, while that environment's
+hydrator is already on a newer commit; and it keeps passing a commit the earlier environment qualified after that
+environment turns unhealthy. It cannot be configured to behave exactly like the older gate.
 
 Use DependentsSuccessfulCommitStatus when release-latest suits you and you want the strictest live check. Use
 ValidatedCommitStatus when later environments release on a slower cadence than earlier ones, or when someone needs

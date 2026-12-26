@@ -2214,6 +2214,14 @@ var schemaYAML = typed.YAMLObject(`types:
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.AdvancePolicy
       default: Immediately
+    - name: advanceWhen
+      type:
+        list:
+          elementType:
+            namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.CommitStatusSelector
+          elementRelationship: associative
+          keys:
+          - key
     - name: branch
       type:
         scalar: string

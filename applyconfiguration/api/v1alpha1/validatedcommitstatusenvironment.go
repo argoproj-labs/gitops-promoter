@@ -30,11 +30,13 @@ type ValidatedCommitStatusEnvironmentApplyConfiguration struct {
 	// PromotionStrategy.
 	// Must not start with '-', contain ':', or contain '..'.
 	Branch *string `json:"branch,omitempty"`
-	// Tag overrides the name of the tag in the dry repository that this environment's hydrator reads
-	// (without the refs/tags/ prefix). The default is <branch>-tag, or <branch>-tag/<activePath> when the
-	// environment has an activePath. Set it when that name is taken, for example because several
-	// PromotionStrategies with the same environment branches share one dry repository. Every environment
-	// needs its own tag.
+	// Tag overrides the name of the ref in the dry repository that this environment's hydrator reads. The
+	// ref is a branch, and this is its name without the refs/heads/ prefix; the field is called tag because
+	// the first version of the gate used tags. The default is promoter/dry/<branch>, or
+	// promoter/dry/<branch>/<activePath> when the environment has an activePath. Set it when that name is
+	// taken, for example because several PromotionStrategies with the same environment branches share one
+	// dry repository. Every environment needs its own ref. A push of a ref with a name of its own that no
+	// gate reads yet is retried by the webhook receiver like a push of any other branch.
 	// Must not start with '-', contain ':', or contain '..'.
 	Tag *string `json:"tag,omitempty"`
 	// Validation says who validates dry commits for this environment. Automatic (the default): the
@@ -46,6 +48,16 @@ type ValidatedCommitStatusEnvironmentApplyConfiguration struct {
 	// WhenIdle to wait until the environment has finished what it is promoting, so that a promotion that
 	// is under way is not replaced by the next one. A validation by a person always applies immediately.
 	Advance *apiv1alpha1.AdvancePolicy `json:"advance,omitempty"`
+	// AdvanceWhen lists commit statuses that must all be success on a dry commit before the controller
+	// moves this environment's ref to it on its own. They are looked up as CommitStatus resources in the
+	// gate's namespace whose spec.sha is the dry commit, the way a ChangeTransferPolicy looks up the
+	// statuses of a hydrated commit. The controller moves the ref to the newest commit, between where the
+	// ref is and where it would otherwise go, that has every status successful, and reports the commit it
+	// is waiting for in held with reason CommitStatus. Commits are taken from the first-parent history of
+	// the dry branch, so that a commit of a merged side branch is never hydrated on its own. A validation
+	// by a person is not held back by these statuses, and neither is creating a ref that does not exist or
+	// putting one back on a dry branch that was rewritten.
+	AdvanceWhen []CommitStatusSelectorApplyConfiguration `json:"advanceWhen,omitempty"`
 }
 
 // ValidatedCommitStatusEnvironmentApplyConfiguration constructs a declarative configuration of the ValidatedCommitStatusEnvironment type for use with
@@ -83,5 +95,18 @@ func (b *ValidatedCommitStatusEnvironmentApplyConfiguration) WithValidation(valu
 // If called multiple times, the Advance field is set to the value of the last call.
 func (b *ValidatedCommitStatusEnvironmentApplyConfiguration) WithAdvance(value apiv1alpha1.AdvancePolicy) *ValidatedCommitStatusEnvironmentApplyConfiguration {
 	b.Advance = &value
+	return b
+}
+
+// WithAdvanceWhen adds the given value to the AdvanceWhen field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the AdvanceWhen field.
+func (b *ValidatedCommitStatusEnvironmentApplyConfiguration) WithAdvanceWhen(values ...*CommitStatusSelectorApplyConfiguration) *ValidatedCommitStatusEnvironmentApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithAdvanceWhen")
+		}
+		b.AdvanceWhen = append(b.AdvanceWhen, *values[i])
+	}
 	return b
 }

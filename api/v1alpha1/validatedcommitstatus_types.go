@@ -84,7 +84,7 @@ const (
 )
 
 // ValidatedHeldReason says why the controller has not moved a tag to the commit it would move it to.
-// +kubebuilder:validation:Enum=Pinned;Busy
+// +kubebuilder:validation:Enum=Pinned;Busy;CommitStatus
 type ValidatedHeldReason string
 
 const (
@@ -93,6 +93,9 @@ const (
 	ValidatedHeldReasonPinned ValidatedHeldReason = "Pinned"
 	// ValidatedHeldReasonBusy means the environment advances WhenIdle and is not idle.
 	ValidatedHeldReasonBusy ValidatedHeldReason = "Busy"
+	// ValidatedHeldReasonCommitStatus means the environment lists advanceWhen commit statuses, and no commit
+	// between the environment's ref and the commit it would move to has all of them successful.
+	ValidatedHeldReasonCommitStatus ValidatedHeldReason = "CommitStatus"
 )
 
 // ValidatedCommitStatusSpec defines the desired state of ValidatedCommitStatus.
@@ -172,6 +175,7 @@ type ValidatedCommitStatusDrySource struct {
 
 // ValidatedCommitStatusEnvironment sets up one environment.
 // +kubebuilder:validation:XValidation:rule="!(has(self.validation) && self.validation == 'Manual' && has(self.advance) && self.advance == 'WhenIdle')",message="validation Manual cannot be combined with advance WhenIdle: the controller does not move the tag of an environment people validate for"
+// +kubebuilder:validation:XValidation:rule="!(has(self.validation) && self.validation == 'Manual' && has(self.advanceWhen) && size(self.advanceWhen) > 0)",message="validation Manual cannot be combined with advanceWhen: the controller does not move the tag of an environment people validate for"
 type ValidatedCommitStatusEnvironment struct {
 	// Branch is the environment's active branch. It must match an environment of the referenced
 	// PromotionStrategy.
@@ -184,11 +188,13 @@ type ValidatedCommitStatusEnvironment struct {
 	// +kubebuilder:validation:XValidation:rule="!self.contains('..')",message="branch must not contain '..'"
 	Branch string `json:"branch"`
 
-	// Tag overrides the name of the tag in the dry repository that this environment's hydrator reads
-	// (without the refs/tags/ prefix). The default is <branch>-tag, or <branch>-tag/<activePath> when the
-	// environment has an activePath. Set it when that name is taken, for example because several
-	// PromotionStrategies with the same environment branches share one dry repository. Every environment
-	// needs its own tag.
+	// Tag overrides the name of the ref in the dry repository that this environment's hydrator reads. The
+	// ref is a branch, and this is its name without the refs/heads/ prefix; the field is called tag because
+	// the first version of the gate used tags. The default is promoter/dry/<branch>, or
+	// promoter/dry/<branch>/<activePath> when the environment has an activePath. Set it when that name is
+	// taken, for example because several PromotionStrategies with the same environment branches share one
+	// dry repository. Every environment needs its own ref. A push of a ref with a name of its own that no
+	// gate reads yet is retried by the webhook receiver like a push of any other branch.
 	// Must not start with '-', contain ':', or contain '..'.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
@@ -212,6 +218,21 @@ type ValidatedCommitStatusEnvironment struct {
 	// +optional
 	// +kubebuilder:default=Immediately
 	Advance AdvancePolicy `json:"advance,omitempty"`
+
+	// AdvanceWhen lists commit statuses that must all be success on a dry commit before the controller
+	// moves this environment's ref to it on its own. They are looked up as CommitStatus resources in the
+	// gate's namespace whose spec.sha is the dry commit, the way a ChangeTransferPolicy looks up the
+	// statuses of a hydrated commit. The controller moves the ref to the newest commit, between where the
+	// ref is and where it would otherwise go, that has every status successful, and reports the commit it
+	// is waiting for in held with reason CommitStatus. Commits are taken from the first-parent history of
+	// the dry branch, so that a commit of a merged side branch is never hydrated on its own. A validation
+	// by a person is not held back by these statuses, and neither is creating a ref that does not exist or
+	// putting one back on a dry branch that was rewritten.
+	// +optional
+	// +listType=map
+	// +listMapKey=key
+	// +kubebuilder:validation:MaxItems=20
+	AdvanceWhen []CommitStatusSelector `json:"advanceWhen,omitempty"`
 }
 
 // ValidatedCommitStatusDryStatus is the observed state of the dry branch.
@@ -277,8 +298,9 @@ type ValidatedCommitStatusHeld struct {
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	Sha string `json:"sha"`
 
-	// Reason is Pinned when the commit does not contain the commit the tag is on, and Busy when the
-	// environment advances WhenIdle and is not idle.
+	// Reason is Pinned when the commit does not contain the commit the tag is on, Busy when the
+	// environment advances WhenIdle and is not idle, and CommitStatus when an advanceWhen commit status
+	// is not successful on any commit the tag could move to.
 	// +required
 	Reason ValidatedHeldReason `json:"reason"`
 

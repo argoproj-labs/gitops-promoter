@@ -22,10 +22,14 @@ Monitor the configured DRY branch for new commits. When a new commit arrives, tr
 
 If the PromotionStrategy is ordered by a
 [ValidatedCommitStatus](../gating-promotions/built-in-gates/validated-commit-status.md), each environment is hydrated
-from its own git tag instead: `<active-branch>-tag`, or `<active-branch>-tag/<activePath>` with `activePath`, unless
-the gate names another tag for the environment. Hydrate
-an environment when its tag is pushed, from the commit the tag points at, and record that commit as the DRY SHA. Do
-not hydrate an environment whose tag does not exist yet. The rest of the contract is the same.
+from its own branch in the DRY repository instead: `promoter/dry/<active-branch>`, or
+`promoter/dry/<active-branch>/<activePath>` with `activePath`, unless the gate names another branch for the
+environment. Hydrate an environment when that branch is pushed, from the commit it points at, and record that commit
+as the DRY SHA. Do not hydrate an environment whose branch does not exist yet. The rest of the contract is the same.
+
+Seen from the hydrator, the gate is what decides which DRY commit each environment gets, and the branch is how it
+says so. The gate moves a branch forward only, except when a person validates an older commit for the environment
+or the DRY branch itself is rewritten, so a hydrator must accept a branch that moves backward.
 
 ### 2. Push to Proposed Branches
 

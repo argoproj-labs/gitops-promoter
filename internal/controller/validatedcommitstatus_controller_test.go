@@ -3403,6 +3403,152 @@ var _ = Describe("ValidatedCommitStatus Controller", func() {
 			}, constants.EventuallyTimeout).Should(Succeed())
 		})
 
+		It("should hold an environment's ref until advanceWhen's commit statuses pass on a dry commit, and take the newest commit that has them", func() {
+			second := headSha()
+			first := liveSha()
+
+			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+			gate = newGate(name, dryBranch)
+			gate.Spec.Environments[0].AdvanceWhen = []promoterv1alpha1.CommitStatusSelector{{Key: "ci"}}
+			Expect(k8sClient.Create(ctx, gate)).To(Succeed())
+
+			// ciStatus reports the "ci" check on a dry commit, the way a CI integration would.
+			ciStatus := func(suffix, sha string, phase promoterv1alpha1.CommitStatusPhase) *promoterv1alpha1.CommitStatus {
+				GinkgoHelper()
+				status := &promoterv1alpha1.CommitStatus{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      name + "-ci-" + suffix,
+						Namespace: "default",
+						Labels:    map[string]string{promoterv1alpha1.CommitStatusLabel: "ci"},
+					},
+					Spec: promoterv1alpha1.CommitStatusSpec{
+						RepositoryReference: promoterv1alpha1.ObjectReference{Name: gitRepo.Name},
+						Sha:                 sha,
+						Name:                "ci",
+						Description:         "ci of " + suffix,
+						Phase:               phase,
+					},
+				}
+				Expect(k8sClient.Create(ctx, status)).To(Succeed())
+				DeferCleanup(func() { _ = k8sClient.Delete(ctx, status) })
+				return status
+			}
+
+			By("Creating the root's ref at what is live, not at the head of the dry branch, which nothing has cleared")
+			Eventually(func(g Gomega) {
+				g.Expect(tagSha(g, tagDevelopment)).To(Equal(first))
+				held := environmentStatus(g, testBranchDevelopment).Held
+				g.Expect(held).NotTo(BeNil())
+				g.Expect(held.Sha).To(Equal(second))
+				g.Expect(held.Reason).To(Equal(promoterv1alpha1.ValidatedHeldReasonCommitStatus))
+				g.Expect(held.Message).To(Equal(`Waiting for commit status "ci" to be reported on dry ` + second[:7]))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Holding the ref while the check is pending on the second commit")
+			pending := ciStatus("second", second, promoterv1alpha1.CommitPhasePending)
+			Eventually(func(g Gomega) {
+				held := environmentStatus(g, testBranchDevelopment).Held
+				g.Expect(held).NotTo(BeNil())
+				g.Expect(held.Message).To(Equal(`Waiting for commit status "ci" on dry ` + second[:7] + ` (pending)`))
+			}, constants.EventuallyTimeout).Should(Succeed())
+			Expect(vcsRemoteTagSha(ctx, gitPath, tagDevelopment)).To(Equal(first))
+
+			By("Pushing a third commit, which the check has not seen")
+			third, err := makeDryCommit(ctx, gitPath, "third release")
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func(g Gomega) {
+				held := environmentStatus(g, testBranchDevelopment).Held
+				g.Expect(held).NotTo(BeNil())
+				g.Expect(held.Sha).To(Equal(third))
+			}, constants.EventuallyTimeout).Should(Succeed())
+			Expect(vcsRemoteTagSha(ctx, gitPath, tagDevelopment)).To(Equal(first))
+
+			By("Passing the check on the second commit: the ref moves there, and the third commit is still held")
+			Eventually(func(g Gomega) {
+				current := &promoterv1alpha1.CommitStatus{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pending), current)).To(Succeed())
+				current.Spec.Phase = promoterv1alpha1.CommitPhaseSuccess
+				g.Expect(k8sClient.Update(ctx, current)).To(Succeed())
+			}, constants.EventuallyTimeout).Should(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(tagSha(g, tagDevelopment)).To(Equal(second))
+				development := environmentStatus(g, testBranchDevelopment)
+				g.Expect(development.Tag.Source).To(Equal(promoterv1alpha1.ValidatedTagSourceAutomatic))
+				g.Expect(development.Held).NotTo(BeNil())
+				g.Expect(development.Held.Sha).To(Equal(third))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Promoting the second commit to development")
+			hydrate(testBranchDevelopmentNext, tagDevelopment)
+			Eventually(func(g Gomega) {
+				g.Expect(activeDrySha(g, testBranchDevelopment)).To(Equal(second))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Passing the check on the third commit: the ref moves on and nothing is held")
+			ciStatus("third", third, promoterv1alpha1.CommitPhaseSuccess)
+			Eventually(func(g Gomega) {
+				g.Expect(tagSha(g, tagDevelopment)).To(Equal(third))
+				g.Expect(environmentStatus(g, testBranchDevelopment).Held).To(BeNil())
+			}, constants.EventuallyTimeout).Should(Succeed())
+		})
+
+		It("should roll an environment back to an older dry commit a person validates, rendered again by the hydrator", func() {
+			second := headSha()
+			first := liveSha()
+
+			Expect(k8sClient.Create(ctx, promotionStrategy)).To(Succeed())
+			gate = newGate(name, dryBranch)
+			gate.Spec.Environments[2].Validation = promoterv1alpha1.ValidationManual
+			Expect(k8sClient.Create(ctx, gate)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(tagSha(g, tagProduction)).To(Equal(first))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Releasing the second commit to production")
+			validate(tagProduction, second, "release")
+			Eventually(func(g Gomega) {
+				g.Expect(tagSha(g, tagProduction)).To(Equal(second))
+			}, constants.EventuallyTimeout).Should(Succeed())
+			hydrate(testBranchProductionNext, tagProduction)
+			var released string
+			Eventually(func(g Gomega) {
+				g.Expect(activeDrySha(g, testBranchProduction)).To(Equal(second))
+				released = activeHydratedSha(g, testBranchProduction)
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Validating the first commit again: the ref is rewound, which only a validation may do")
+			validate(tagProduction, first, "roll back")
+			Eventually(func(g Gomega) {
+				g.Expect(tagSha(g, tagProduction)).To(Equal(first))
+				production := environmentStatus(g, testBranchProduction)
+				g.Expect(production.Tag.Source).To(Equal(promoterv1alpha1.ValidatedTagSourceManual))
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Hydrating the first commit again and promoting it like any other change")
+			hydrate(testBranchProductionNext, tagProduction)
+			Eventually(func(g Gomega) {
+				production := environmentStatus(g, testBranchProduction)
+				g.Expect(production.Phase).To(Equal(promoterv1alpha1.CommitPhaseSuccess))
+				g.Expect(activeDrySha(g, testBranchProduction)).To(Equal(first))
+				g.Expect(activeHydratedSha(g, testBranchProduction)).NotTo(Equal(released), "a new hydrated commit, on top of the one it replaces")
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			By("Leaving the ref on the validated commit, with a newer commit on the dry branch")
+			Consistently(func(g Gomega) {
+				g.Expect(tagSha(g, tagProduction)).To(Equal(first))
+			}, 3*time.Second, 500*time.Millisecond).Should(Succeed())
+		})
+
+		It("should reject advanceWhen for an environment people validate for", func() {
+			gate = newGate(name, dryBranch)
+			gate.Spec.Environments[2].Validation = promoterv1alpha1.ValidationManual
+			gate.Spec.Environments[2].AdvanceWhen = []promoterv1alpha1.CommitStatusSelector{{Key: "ci"}}
+			err := k8sClient.Create(ctx, gate)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("advanceWhen"))
+			gate = nil
+		})
+
 		It("should hold a tag while its environment is promoting, with advance: WhenIdle, and move it when the promotion is done", func() {
 			second := headSha()
 			first := liveSha()

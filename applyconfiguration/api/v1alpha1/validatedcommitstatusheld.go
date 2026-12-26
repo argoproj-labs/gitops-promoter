@@ -28,8 +28,9 @@ import (
 type ValidatedCommitStatusHeldApplyConfiguration struct {
 	// Sha is the dry commit that is waiting.
 	Sha *string `json:"sha,omitempty"`
-	// Reason is Pinned when the commit does not contain the commit the tag is on, and Busy when the
-	// environment advances WhenIdle and is not idle.
+	// Reason is Pinned when the commit does not contain the commit the tag is on, Busy when the
+	// environment advances WhenIdle and is not idle, and CommitStatus when an advanceWhen commit status
+	// is not successful on any commit the tag could move to.
 	Reason *apiv1alpha1.ValidatedHeldReason `json:"reason,omitempty"`
 	// Message says what the commit is waiting for.
 	Message *string `json:"message,omitempty"`

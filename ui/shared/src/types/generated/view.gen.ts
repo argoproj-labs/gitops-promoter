@@ -2210,12 +2210,14 @@ export type components = {
         ValidatedCommitStatusEnvironment: {
             /** @description Advance says when the controller may move this environment's tag. Immediately (the default), or WhenIdle to wait until the environment has finished what it is promoting, so that a promotion that is under way is not replaced by the next one. A validation by a person always applies immediately. */
             advance?: string;
+            /** @description AdvanceWhen lists commit statuses that must all be success on a dry commit before the controller moves this environment's ref to it on its own. They are looked up as CommitStatus resources in the gate's namespace whose spec.sha is the dry commit, the way a ChangeTransferPolicy looks up the statuses of a hydrated commit. The controller moves the ref to the newest commit, between where the ref is and where it would otherwise go, that has every status successful, and reports the commit it is waiting for in held with reason CommitStatus. Commits are taken from the first-parent history of the dry branch, so that a commit of a merged side branch is never hydrated on its own. A validation by a person is not held back by these statuses, and neither is creating a ref that does not exist or putting one back on a dry branch that was rewritten. */
+            advanceWhen?: components["schemas"]["CommitStatusSelector"][];
             /**
              * @description Branch is the environment's active branch. It must match an environment of the referenced PromotionStrategy. Must not start with '-', contain ':', or contain '..'.
              * @default
              */
             branch: string;
-            /** @description Tag overrides the name of the tag in the dry repository that this environment's hydrator reads (without the refs/tags/ prefix). The default is <branch>-tag, or <branch>-tag/<activePath> when the environment has an activePath. Set it when that name is taken, for example because several PromotionStrategies with the same environment branches share one dry repository. Every environment needs its own tag. Must not start with '-', contain ':', or contain '..'. */
+            /** @description Tag overrides the name of the ref in the dry repository that this environment's hydrator reads. The ref is a branch, and this is its name without the refs/heads/ prefix; the field is called tag because the first version of the gate used tags. The default is promoter/dry/<branch>, or promoter/dry/<branch>/<activePath> when the environment has an activePath. Set it when that name is taken, for example because several PromotionStrategies with the same environment branches share one dry repository. Every environment needs its own ref. A push of a ref with a name of its own that no gate reads yet is retried by the webhook receiver like a push of any other branch. Must not start with '-', contain ':', or contain '..'. */
             tag?: string;
             /** @description Validation says who validates dry commits for this environment. Automatic (the default): the controller moves the tag to the newest commit every environment this one depends on has qualified. Manual: a person or CI moves the tag; the controller still verifies that what they tagged is hydrated and qualified upstream before it may be promoted. */
             validation?: string;
@@ -2257,7 +2259,7 @@ export type components = {
             /** @description Message says what the commit is waiting for. */
             message?: string;
             /**
-             * @description Reason is Pinned when the commit does not contain the commit the tag is on, and Busy when the environment advances WhenIdle and is not idle.
+             * @description Reason is Pinned when the commit does not contain the commit the tag is on, Busy when the environment advances WhenIdle and is not idle, and CommitStatus when an advanceWhen commit status is not successful on any commit the tag could move to.
              * @default
              */
             reason: string;

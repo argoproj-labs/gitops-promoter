@@ -77,6 +77,9 @@ const (
 	vcsLostCursorWalk = 500
 	// vcsValidatedByLength is how much of a validator's name is shown in commit status descriptions.
 	vcsValidatedByLength = 60
+	// vcsAdvanceCandidateLimit is how many dry commits back from where a ref is headed the gate looks for one
+	// that has every advanceWhen commit status successful.
+	vcsAdvanceCandidateLimit = 50
 	// vcsHandMoveReason is the reason written with the record of a tag that was moved by hand.
 	vcsHandMoveReason = "Tag moved by hand"
 )
@@ -128,6 +131,11 @@ type vcsEnvironment struct {
 	// moved there by hand, for the records its status does not have: the reconcile that wrote them did not
 	// get to write status.
 	HandMoves map[string]metav1.Time
+	// AdvanceWhen lists the keys of the commit statuses a dry commit needs before the controller moves the
+	// ref to it on its own (advanceWhen). Candidates are the commits the ref could move to, newest first,
+	// with what those statuses say about each. They are only observed when the ref has somewhere to go.
+	AdvanceWhen []string
+	Candidates  []vcsCandidate
 	// Branch is the environment's active branch.
 	Branch string
 	// Tag is the name of the environment's tag; TagSha is the dry commit it points at, "" when it does not exist.
@@ -157,6 +165,17 @@ type vcsEnvironment struct {
 	// Restored is true when the live commit was put there by a RestoreActiveCommit. It is only known to be
 	// right when an older commit than Qualified is live, which is the only time it is used.
 	Restored bool
+}
+
+// vcsCandidate is a dry commit an environment's ref could move to, and whether the environment's advanceWhen
+// commit statuses clear it.
+type vcsCandidate struct {
+	// Sha is the dry commit.
+	Sha string
+	// Waiting says what the commit is waiting for. Empty when it is cleared.
+	Waiting string
+	// Cleared is true when every advanceWhen commit status is success on the commit.
+	Cleared bool
 }
 
 // vcsValidation is a validation of a dry commit for an environment: a person or CI said the commit may
@@ -535,6 +554,11 @@ func vcsNewTagSha(ctx context.Context, graph vcsCommitGraph, head string, env vc
 	if base == "" {
 		return target, nil
 	}
+	if len(env.AdvanceWhen) > 0 {
+		// The ref starts where the environment is. From there it advances like any other, and only to
+		// commits its advanceWhen statuses clear.
+		return base, nil
+	}
 	ahead, err := graph.Contains(ctx, target, base)
 	if err != nil {
 		return "", fmt.Errorf("failed to compare the target of tag %q with %q's live commit: %w", env.Tag, env.Branch, err)
@@ -648,6 +672,39 @@ func vcsOwnMove(ctx context.Context, graph vcsCommitGraph, head string, env vcsE
 	return promoterv1alpha1.ValidatedTagSourceAutomatic, !wasOnBranch, nil
 }
 
+// vcsMoveForward plans the move of a tag toward a target that is ahead of it: at once, or held while the
+// environment is busy (advance: WhenIdle) or while no commit on the way has its advanceWhen commit statuses.
+func vcsMoveForward(ctx context.Context, graph vcsCommitGraph, env vcsEnvironment, plan vcsTagPlan) (vcsTagPlan, error) {
+	if env.WhenIdle && !env.Idle {
+		// The environment is still busy with what its tag last asked of it. Moving the tag now would
+		// replace a promotion that is under way with the next one.
+		plan.Held = &promoterv1alpha1.ValidatedCommitStatusHeld{
+			Sha:     plan.Target,
+			Reason:  promoterv1alpha1.ValidatedHeldReasonBusy,
+			Message: "Waiting for the environment to finish promoting " + vcsShortSha(plan.From),
+		}
+		return plan, nil
+	}
+	to := plan.Target
+	if len(env.AdvanceWhen) > 0 {
+		cleared, waiting, err := vcsNewestCleared(ctx, graph, env, plan)
+		if err != nil {
+			return vcsTagPlan{}, err
+		}
+		if cleared == "" {
+			plan.Held = &promoterv1alpha1.ValidatedCommitStatusHeld{
+				Sha:     plan.Target,
+				Reason:  promoterv1alpha1.ValidatedHeldReasonCommitStatus,
+				Message: waiting,
+			}
+			return plan, nil
+		}
+		to = cleared
+	}
+	plan.To, plan.MoveSource = to, promoterv1alpha1.ValidatedTagSourceAutomatic
+	return plan, nil
+}
+
 // vcsAdvanceTag decides whether the controller moves an existing, automatically validated tag to its
 // target, which is known.
 func vcsAdvanceTag(ctx context.Context, graph vcsCommitGraph, head string, env vcsEnvironment, plan vcsTagPlan) (vcsTagPlan, error) {
@@ -676,18 +733,7 @@ func vcsAdvanceTag(ctx context.Context, graph vcsCommitGraph, head string, env v
 		return vcsTagPlan{}, fmt.Errorf("failed to compare tag %q with its target: %w", plan.Tag, err)
 	}
 	if ahead {
-		if env.WhenIdle && !env.Idle {
-			// The environment is still busy with what its tag last asked of it. Moving the tag now would
-			// replace a promotion that is under way with the next one.
-			plan.Held = &promoterv1alpha1.ValidatedCommitStatusHeld{
-				Sha:     plan.Target,
-				Reason:  promoterv1alpha1.ValidatedHeldReasonBusy,
-				Message: "Waiting for the environment to finish promoting " + vcsShortSha(plan.From),
-			}
-			return plan, nil
-		}
-		plan.To, plan.MoveSource = plan.Target, promoterv1alpha1.ValidatedTagSourceAutomatic
-		return plan, nil
+		return vcsMoveForward(ctx, graph, env, plan)
 	}
 	behind, err := graph.Contains(ctx, plan.From, plan.Target)
 	if err != nil {
@@ -703,6 +749,40 @@ func vcsAdvanceTag(ctx context.Context, graph vcsCommitGraph, head string, env v
 		Message: "Waiting for the dry branch to contain " + vcsShortSha(plan.From),
 	}
 	return plan, nil
+}
+
+// vcsNewestCleared returns the newest commit the environment's ref may move to under its advanceWhen commit
+// statuses: the newest observed candidate that is cleared and lies between where the ref is and its target.
+// When there is none it returns "" and what the newest candidate is waiting for.
+//
+// Stopping at the target alone would bring back what the gate exists to prevent. Under steady commits the
+// target is a new commit every time its statuses come in, and the ref would never move. Taking the newest
+// commit that is cleared moves the ref whenever any commit on the way is ready.
+func vcsNewestCleared(ctx context.Context, graph vcsCommitGraph, env vcsEnvironment, plan vcsTagPlan) (cleared, waiting string, err error) {
+	for _, candidate := range env.Candidates {
+		// Only a commit that is forward of the ref and not past the target is a candidate, whatever was observed.
+		forward, err := graph.Contains(ctx, candidate.Sha, plan.From)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to compare tag %q with a commit it could move to: %w", plan.Tag, err)
+		}
+		within, err := graph.Contains(ctx, plan.Target, candidate.Sha)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to compare the target of tag %q with a commit it could move to: %w", plan.Tag, err)
+		}
+		if !forward || !within || candidate.Sha == plan.From {
+			continue
+		}
+		if candidate.Cleared {
+			return candidate.Sha, "", nil
+		}
+		if waiting == "" {
+			waiting = candidate.Waiting
+		}
+	}
+	if waiting == "" {
+		waiting = "Waiting for the commit statuses of " + vcsShortSha(plan.Target) + " to be read"
+	}
+	return "", waiting, nil
 }
 
 // vcsTargetAcknowledged reports whether the tag's target is nothing new to the person who placed the tag.
@@ -962,6 +1042,9 @@ func (b *vcsBackoff) forget(key string) {
 type vcsEnvironmentSetting struct {
 	// Tag is the name of the tag the environment's hydrator reads.
 	Tag string
+	// AdvanceWhen lists the keys of the commit statuses a dry commit needs before the controller moves the
+	// ref to it (advanceWhen).
+	AdvanceWhen []string
 	// Manual is true when a person moves the tag (validation: Manual).
 	Manual bool
 	// WhenIdle is true when the controller moves the tag only while the environment is idle (advance: WhenIdle).
@@ -986,6 +1069,9 @@ func vcsEnvironmentSettings(vcs *promoterv1alpha1.ValidatedCommitStatus, ps *pro
 		}
 		setting.Manual = env.Validation == promoterv1alpha1.ValidationManual
 		setting.WhenIdle = env.Advance == promoterv1alpha1.AdvanceWhenIdle
+		for _, selector := range env.AdvanceWhen {
+			setting.AdvanceWhen = append(setting.AdvanceWhen, selector.Key)
+		}
 		settings[env.Branch] = setting
 	}
 	return settings
@@ -1419,6 +1505,9 @@ func (r *ValidatedCommitStatusReconciler) reconcileEnvironments(ctx context.Cont
 	if err := r.observeIdleness(ctx, ps, envs); err != nil {
 		return 0, err
 	}
+	if err := r.observeCandidates(ctx, vcs, graph, dry, envs); err != nil {
+		return 0, err
+	}
 
 	// Move tags.
 	vcs.Status.Dry = &promoterv1alpha1.ValidatedCommitStatusDryStatus{Sha: dry.head}
@@ -1596,15 +1685,17 @@ func (r *ValidatedCommitStatusReconciler) observeEnvironments(
 		activePath := activePaths[branch]
 
 		env := vcsEnvironment{
-			Branch:    branch,
-			Tag:       setting.Tag,
-			TagSha:    dry.tags[setting.Tag].Commit,
-			TagRaw:    dry.tags[setting.Tag].Raw,
-			Manual:    setting.Manual,
-			WhenIdle:  setting.WhenIdle,
-			DependsOn: dependencies.dependsOn[branch],
-			Status:    status,
-			Restored:  vcsRestored(racs, branch, status.Active.Hydrated.Sha),
+			Branch:   branch,
+			Tag:      setting.Tag,
+			TagSha:   dry.tags[setting.Tag].Commit,
+			TagRaw:   dry.tags[setting.Tag].Raw,
+			Manual:   setting.Manual,
+			WhenIdle: setting.WhenIdle,
+			// A person's tag is not the controller's to hold back.
+			AdvanceWhen: vcsAdvanceWhen(setting),
+			DependsOn:   dependencies.dependsOn[branch],
+			Status:      status,
+			Restored:    vcsRestored(racs, branch, status.Active.Hydrated.Sha),
 		}
 
 		live, err := vcsLiveDrySha(status, func() (bool, error) {
@@ -2059,6 +2150,103 @@ func (r *ValidatedCommitStatusReconciler) observeIdleness(ctx context.Context, p
 		env.Idle = !env.Settling
 	}
 	return nil
+}
+
+// vcsAdvanceWhen returns the advanceWhen keys that apply to an environment: none when a person moves its ref.
+func vcsAdvanceWhen(setting vcsEnvironmentSetting) []string {
+	if setting.Manual {
+		return nil
+	}
+	return setting.AdvanceWhen
+}
+
+// observeCandidates fills in, for every environment with advanceWhen commit statuses whose ref has a newer
+// commit to move to, the commits it could move to and what those statuses say about each (Candidates).
+//
+// The commits are the first-parent history of the target, newest first, down to where the ref is. Looking
+// stops at the first one that is cleared, since the ref moves to the newest, and after
+// vcsAdvanceCandidateLimit commits.
+func (r *ValidatedCommitStatusReconciler) observeCandidates(ctx context.Context, vcs *promoterv1alpha1.ValidatedCommitStatus, graph vcsCommitGraph, dry *vcsDryState, envs []vcsEnvironment) error {
+	byBranch := make(map[string]vcsEnvironment, len(envs))
+	for _, env := range envs {
+		byBranch[env.Branch] = env
+	}
+	for i := range envs {
+		env := &envs[i]
+		if len(env.AdvanceWhen) == 0 || env.TagSha == "" {
+			continue
+		}
+		target, err := vcsTagTarget(ctx, graph, dry.head, *env, byBranch)
+		if err != nil {
+			return err
+		}
+		if target == "" || target == env.TagSha {
+			continue
+		}
+		ahead, err := graph.Contains(ctx, target, env.TagSha)
+		if err != nil {
+			return fmt.Errorf("failed to compare tag %q with its target: %w", env.Tag, err)
+		}
+		if !ahead {
+			continue
+		}
+		commits, err := dry.ops.GetRevListFirstParent(ctx, target, vcsAdvanceCandidateLimit)
+		if err != nil {
+			return fmt.Errorf("failed to list the commits tag %q could move to: %w", env.Tag, err)
+		}
+		for _, sha := range commits {
+			if sha == env.TagSha {
+				break
+			}
+			forward, err := graph.Contains(ctx, sha, env.TagSha)
+			if err != nil {
+				return fmt.Errorf("failed to compare tag %q with a commit it could move to: %w", env.Tag, err)
+			}
+			if !forward {
+				// The first-parent history has left the commits that contain the ref's commit.
+				break
+			}
+			waiting, err := r.dryCommitWaiting(ctx, vcs.Namespace, env.AdvanceWhen, sha)
+			if err != nil {
+				return err
+			}
+			env.Candidates = append(env.Candidates, vcsCandidate{Sha: sha, Waiting: waiting, Cleared: waiting == ""})
+			if waiting == "" {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// dryCommitWaiting says which of the given commit statuses a dry commit is waiting for, "" when every one of
+// them is success. A status is the one CommitStatus in the namespace with that key whose spec.sha is the
+// commit, which is how a ChangeTransferPolicy finds the statuses of a hydrated commit.
+func (r *ValidatedCommitStatusReconciler) dryCommitWaiting(ctx context.Context, namespace string, keys []string, sha string) (string, error) {
+	for _, key := range keys {
+		var statuses promoterv1alpha1.CommitStatusList
+		err := r.List(ctx, &statuses, client.InNamespace(namespace),
+			client.MatchingLabels{promoterv1alpha1.CommitStatusLabel: utils.KubeSafeLabel(key)},
+			client.MatchingFields{".spec.sha": sha})
+		if err != nil {
+			return "", fmt.Errorf("failed to list CommitStatuses for key %q and dry commit %q: %w", key, sha, err)
+		}
+		switch {
+		case len(statuses.Items) == 0:
+			return fmt.Sprintf("Waiting for commit status %q to be reported on dry %s", key, vcsShortSha(sha)), nil
+		case len(statuses.Items) > 1:
+			return fmt.Sprintf("%d commit statuses %q are reported on dry %s; there must be one", len(statuses.Items), key, vcsShortSha(sha)), nil
+		case statuses.Items[0].Spec.Phase != promoterv1alpha1.CommitPhaseSuccess:
+			phase := statuses.Items[0].Spec.Phase
+			if phase == "" {
+				phase = promoterv1alpha1.CommitPhasePending
+			}
+			return fmt.Sprintf("Waiting for commit status %q on dry %s (%s)", key, vcsShortSha(sha), phase), nil
+		default:
+			// This status clears the commit.
+		}
+	}
+	return "", nil
 }
 
 // vcsBusy reports whether an environment still has something to do for the commit its tag points at: the
@@ -2577,6 +2765,8 @@ func (r *ValidatedCommitStatusReconciler) SetupWithManager(ctx context.Context, 
 		Watches(&promoterv1alpha1.PromotionStrategy{}, CommitStatusGatePromotionStrategyWatchHandler[promoterv1alpha1.ValidatedCommitStatusList](r.Client)).
 		// A restore revokes qualifications, so look again when one appears or reports what it restored.
 		Watches(&promoterv1alpha1.RestoreActiveCommit{}, handler.EnqueueRequestsFromMapFunc(r.gatesForRestoreActiveCommit)).
+		// An advanceWhen commit status of a dry commit decides whether a ref may move to it.
+		Watches(&promoterv1alpha1.CommitStatus{}, handler.EnqueueRequestsFromMapFunc(r.gatesForCommitStatus)).
 		WatchesRawSource(source.Channel(externalEnqueueChan, &handler.EnqueueRequestForObject{})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Named("validatedcommitstatus").
@@ -2585,6 +2775,40 @@ func (r *ValidatedCommitStatusReconciler) SetupWithManager(ctx context.Context, 
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 	return nil
+}
+
+// gatesForCommitStatus maps a CommitStatus to the gates in its namespace that list its key under advanceWhen.
+// A gate's own child CommitStatuses, and every other one that no advanceWhen names, wake nothing.
+func (r *ValidatedCommitStatusReconciler) gatesForCommitStatus(ctx context.Context, obj client.Object) []reconcile.Request {
+	key := obj.GetLabels()[promoterv1alpha1.CommitStatusLabel]
+	if key == "" {
+		return nil
+	}
+	var gates promoterv1alpha1.ValidatedCommitStatusList
+	if err := r.List(ctx, &gates, client.InNamespace(obj.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list ValidatedCommitStatuses for CommitStatus", "commitStatus", obj.GetName())
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range gates.Items {
+		if vcsAdvancesWhen(&gates.Items[i], key) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&gates.Items[i])})
+		}
+	}
+	return requests
+}
+
+// vcsAdvancesWhen reports whether the gate lists a commit status with the given label value under an
+// environment's advanceWhen.
+func vcsAdvancesWhen(vcs *promoterv1alpha1.ValidatedCommitStatus, keyLabel string) bool {
+	for _, env := range vcs.Spec.Environments {
+		for _, selector := range env.AdvanceWhen {
+			if utils.KubeSafeLabel(selector.Key) == keyLabel {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gatesForRestoreActiveCommit maps a RestoreActiveCommit to the gates that order its PromotionStrategy.
