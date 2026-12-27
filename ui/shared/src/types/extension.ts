@@ -39,6 +39,7 @@ export interface TreeNode {
   namespace: string;
   group?: string;
   version?: string;
+  uid?: string;
 }
 
 export interface Tree {
