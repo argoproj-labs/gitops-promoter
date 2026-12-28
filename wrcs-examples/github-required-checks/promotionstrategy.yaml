@@ -1,0 +1,30 @@
+# A PromotionStrategy that uses the github-required-checks gate on every environment.
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: PromotionStrategy
+metadata:
+  name: my-app
+spec:
+  gitRepositoryRef:
+    name: my-app
+  # Promote one environment after the other.
+  orderCommitStatusRef:
+    group: promoter.argoproj.io
+    kind: DependentsSuccessfulCommitStatus
+    name: my-app
+  # Must match spec.key in webrequestcommitstatus.yaml. To gate only some environments, list it under
+  # proposedCommitStatuses of those environments instead.
+  proposedCommitStatuses:
+    - key: github-required-checks
+  environments:
+    - branch: environment/development
+    - branch: environment/staging
+    - branch: environment/production
+---
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: DependentsSuccessfulCommitStatus
+metadata:
+  name: my-app
+spec:
+  key: dependents-successful
+  promotionStrategyRef:
+    name: my-app

@@ -1,0 +1,386 @@
+# GitHub required checks gate
+#
+# Holds a promotion until every required check on its commit has passed in GitHub. "Required" means
+# the checks GitHub requires on the environment branch, a list you write below, or both.
+#
+# WHAT TO EDIT
+#   1. promotionStrategyRef.name   your PromotionStrategy
+#   2. owner and repository        under httpRequest
+#   3. SETTINGS                    under success: your own check list, and how often to ask GitHub
+#   Everything else works as it is. GitHub Enterprise also needs a different urlTemplate.
+#
+# WHAT HAPPENS ON EACH RECONCILE (at least once a minute, and whenever the PromotionStrategy changes)
+#   1. mode.trigger   Is it time to ask GitHub? Usually not, and then no request is sent.
+#   2. httpRequest    If it is, ask about every environment in one request.
+#   3. success        Turn the answer into a phase per environment, and decide when to ask again.
+#   4. descriptionTemplate   Show the reason on the commit status.
+#
+# WHAT IT REMEMBERS (kubectl get webrequestcommitstatus github-required-checks -o yaml)
+#   Step 3 saves this under status.promotionStrategyContext.successOutput. The next reconcile reads it
+#   back as SuccessOutput.
+#     generation: 3                             the version of this spec the results belong to
+#     rateLimitedUntil: ""                      no requests before this time; empty when not limited
+#     environments:
+#       environment/production:
+#         sha: 1f0c...                          the commit the results belong to
+#         phase: pending
+#         summary: "Waiting for 1 of 3 required checks: e2e"
+#         failed: []                            names of required checks that failed
+#         waitingFor: [e2e]                     names of required checks with no result yet
+#         otherGatesGreen: true                 is this the only gate still holding the promotion?
+#         waitingSince: "2026-01-05T14:00:00Z"  when otherGatesGreen last changed for this commit
+#         nextQueryAt: "2026-01-05T14:07:00Z"   when to ask GitHub again
+#         errorCount: 0                         failed requests in a row
+#         error: ""                             the last error; empty when the last request worked
+#
+# The README next to this file explains the behavior and the limits.
+apiVersion: promoter.argoproj.io/v1alpha1
+kind: WebRequestCommitStatus
+metadata:
+  name: github-required-checks
+spec:
+  promotionStrategyRef:
+    name: my-app # <-- EDIT
+
+  # The PromotionStrategy lists this key under proposedCommitStatuses.
+  key: github-required-checks
+
+  # Check the proposed commit, before it is merged into the environment branch.
+  reportOn: proposed
+
+  # For example "Waiting for 1 of 3 required checks: e2e". After a failed request, the last known
+  # result stays and the error is added.
+  descriptionTemplate: >-
+    {{- $environment := index .SuccessVariables.environments .Branch -}}
+    {{- $environment.summary -}}
+    {{- with $environment.error }} ({{ . }}; will retry){{ end -}}
+
+  httpRequest:
+    # GitHub Enterprise Server: https://<your ScmProvider domain>/api/graphql
+    urlTemplate: https://api.github.com/graphql
+    methodTemplate: POST
+    headerTemplates:
+      Content-Type: application/json
+    timeout: 15s
+    # Use the GitHub App that the PromotionStrategy's ScmProvider already uses.
+    authentication:
+      scm: {}
+
+    # Sends the {query, variables} object built below.
+    bodyTemplate: "{{ toJson .HTTPRequestVariables }}"
+    httpRequestVariables:
+      expression: |
+        let owner = "my-org"; // <-- EDIT
+        let repository = "my-repo"; // <-- EDIT
+
+        // One pair of lookups per environment: its branch, for the rules, and its proposed commit, for
+        // the results. They are numbered by the environment's position in the PromotionStrategy, because
+        // GraphQL names can't contain "/". The success step uses the same numbers to read the answer.
+        let lookups = map(TriggerVariables.openEnvironments, {
+          let environment = #;
+          let number = string(findIndex(PromotionStrategy.Status.Environments, .Branch == environment.Branch));
+          "branch" + number + ": ref(qualifiedName: " + toJSON("refs/heads/" + environment.Branch) + ") { ...RequiredChecks }\n" +
+          "commit" + number + ": object(oid: " + toJSON(environment.Proposed.Hydrated.Sha) + ") { ...CheckResults }"
+        });
+
+        {
+          variables: { owner: owner, name: repository },
+          query: `
+            query RequiredChecks($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                ` + join(lookups, "\n") + `
+              }
+            }
+
+            # Which checks are required? GitHub has two places to set this, and a branch can use both.
+            fragment RequiredChecks on Ref {
+              # Classic branch protection.
+              refUpdateRule { requiredStatusCheckContexts }
+              # Repository and organization rulesets.
+              rules(first: 100) {
+                totalCount
+                nodes {
+                  parameters {
+                    ... on RequiredStatusChecksParameters {
+                      requiredStatusChecks { context integrationId }
+                    }
+                  }
+                }
+              }
+            }
+
+            # How did the checks on the commit go? GitHub returns at most 100 per list, so ask for both
+            # ends of the list to cover 200.
+            fragment CheckResults on Commit {
+              statusCheckRollup {
+                firstChecks: contexts(first: 100) { totalCount nodes { ...Check } }
+                lastChecks: contexts(last: 100) { nodes { ...Check } }
+              }
+            }
+
+            # Apps such as GitHub Actions report check runs. Older integrations report commit statuses.
+            fragment Check on StatusCheckRollupContext {
+              ... on CheckRun { name status conclusion checkSuite { app { databaseId } } }
+              ... on StatusContext { context state }
+            }
+          `
+        }
+
+  success:
+    when:
+      variables:
+        expression: |
+          // ======================================= SETTINGS =======================================
+
+          // Your own required checks, by environment branch. "*" is for every branch without its own
+          // entry. A branch with no entry, or an empty one, uses the checks GitHub marks as required.
+          // Use the name GitHub shows on the commit. For GitHub Actions that is the job name.
+          let requiredChecks = {
+            // "*": ["build"],
+            // "environment/production": ["build", "e2e"],
+          };
+
+          // What to do on branches where you do have a list:
+          //   "replace"  require only your list, and ignore GitHub's
+          //   "merge"    require GitHub's checks and your list
+          let requiredChecksMode = "replace";
+
+          // Minutes between requests. The trigger runs once a minute, so 1 is the shortest.
+          let minutesWhileWaiting = 1;      // checks are running and only this gate is left
+          let minutesAfterFifteen = 2;      // the same, after waiting for 15 minutes
+          let minutesAfterAnHour = 5;       // the same, after waiting for an hour
+          let minutesAfterFailure = 2;      // a required check failed; notices when it is re-run
+          let minutesWhileNotUrgent = 10;   // passed, or other gates still hold the promotion
+          let minutesAfterErrors = [1, 2, 4, 8, 10]; // after the 1st, 2nd, ... error in a row; the last repeats
+
+          // Share of GitHub's hourly request budget to leave for other users of the same GitHub App.
+          let slowDownBelow = 0.20;         // under 20% left: wait 5 times longer between requests
+          let stopBelow = 0.05;             // under 5% left: stop until GitHub resets the budget
+
+          // ============================= Nothing below needs editing. =============================
+
+          let clock = now();
+          let gateKey = WebRequestCommitStatus.Spec.Key;
+          let generation = WebRequestCommitStatus.Generation;
+          let saved = SuccessOutput ?? {};
+
+          // STEP 1: Did GitHub answer?
+          // GraphQL reports most errors with HTTP 200, so the status code alone isn't enough. An error
+          // that belongs to one environment is handled in step 3, so it can't hold up the others.
+          let answered = Response != nil;
+          let body = answered && type(Response.Body) == "map" ? Response.Body : {};
+          let errors = body.errors ?? [];
+          let sharedError = find(errors, len(.path ?? []) < 2);
+          let requestError =
+            !answered ? "" :
+            Response.StatusCode != 200 ? "GitHub returned HTTP " + string(Response.StatusCode) :
+            sharedError != nil ? "GitHub error: " + (sharedError.type != nil ? sharedError.message : "query failed") :
+            body.data?.repository == nil ? "GitHub returned an unexpected response" :
+            "";
+
+          // STEP 2: How much of the hourly budget is left?
+          // GitHub reports it in the headers of every response. GitHub Enterprise Server can leave them
+          // out, and then there is no budget to protect.
+          let headers = answered ? Response.Headers : {};
+          let budgetLimit = float(first(headers["X-Ratelimit-Limit"] ?? []) ?? "0");
+          let budgetLeft = float(first(headers["X-Ratelimit-Remaining"] ?? []) ?? "0");
+          let budgetResetsAt = int(first(headers["X-Ratelimit-Reset"] ?? []) ?? "0"); // seconds since 1970
+          let budgetShare = budgetLimit > 0 ? budgetLeft / budgetLimit : 1.0;
+          let retryAfter = first(headers["Retry-After"] ?? []) ?? "";
+          let rateLimitedUntil =
+            !answered ? (saved.rateLimitedUntil ?? "") :
+            retryAfter matches "^[0-9]+$" ? clock + duration(retryAfter + "s") :
+            budgetShare < stopBelow ? date("1970-01-01T00:00:00Z") + duration(string(budgetResetsAt) + "s") :
+            "";
+
+          // STEP 3: Work out the result for each environment.
+          let environments = map(PromotionStrategy.Status.Environments, {
+            let environment = #;
+            let number = string(#index);
+            let branch = environment.Branch;
+            let sha = environment.Proposed.Hydrated.Sha;
+            let gates = environment.Proposed.CommitStatuses ?? [];
+            let isOpen = any(gates, .Key == gateKey) &&
+              environment.PullRequest != nil && string(environment.PullRequest.State) == "open";
+
+            // Saved results only count for the same commit and the same version of this spec. Anything
+            // else would let an old pass approve a new commit, or ignore an edit to the check list.
+            // This can't help when the connection to GitHub fails: then none of this runs, and the last
+            // status stays as it was, even after an edit.
+            let previous = saved.environments?.[branch] ?? {};
+            let previousCounts = previous.sha == sha && saved.generation == generation;
+
+            // 3a. Which checks are required? {name, app}, where app is set when a ruleset accepts the
+            // check from one GitHub App only. This gate's own check is left out: it would wait for itself.
+            let rules = body.data?.repository?.["branch" + number];
+            let ownList = requiredChecks[branch] ?? requiredChecks["*"] ?? [];
+            let useGitHubList = len(ownList) == 0 || requiredChecksMode != "replace";
+            let ruleChecks = flatten(map(rules?.rules?.nodes ?? [], .parameters?.requiredStatusChecks ?? []));
+            let required = filter(concat(
+              map(ownList, ({name: #, app: nil})),
+              useGitHubList ? map(rules?.refUpdateRule?.requiredStatusCheckContexts ?? [], ({name: #, app: nil})) : [],
+              useGitHubList ? map(ruleChecks, ({name: .context, app: .integrationId})) : []
+            ), .name != gateKey + "/" + branch);
+
+            // 3b. How did the checks on the commit go? Each becomes passed, failed or waiting.
+            // Like GitHub, count skipped and neutral check runs as passed.
+            let commit = body.data?.repository?.["commit" + number];
+            let rollup = commit?.statusCheckRollup;
+            let results = map(concat(rollup?.firstChecks?.nodes ?? [], rollup?.lastChecks?.nodes ?? []), ({
+              name: .name ?? .context,
+              app: .checkSuite?.app?.databaseId,
+              isCheckRun: .name != nil,
+              outcome: .name != nil
+                ? (.status != "COMPLETED" ? "waiting" : .conclusion in ["SUCCESS", "SKIPPED", "NEUTRAL"] ? "passed" : "failed")
+                : (.state in ["PENDING", "EXPECTED"] ? "waiting" : .state == "SUCCESS" ? "passed" : "failed")
+            }));
+
+            // 3c. Compare the two. A required check that never reported is waiting, not passed. If a
+            // name reported more than once, every one of them has to pass. Commit statuses don't say
+            // which app sent them, so an app requirement is only checked for check runs.
+            let compared = map(required, {
+              let check = #;
+              let matching = filter(results, .name == check.name && (check.app == nil || !.isCheckRun || .app == check.app));
+              {
+                name: check.name,
+                outcome: any(matching, .outcome == "failed") ? "failed" :
+                  len(matching) == 0 || any(matching, .outcome == "waiting") ? "waiting" : "passed"
+              }
+            });
+            let requiredNames = uniq(map(compared, .name));
+            let failed = uniq(map(filter(compared, .outcome == "failed"), .name));
+            let waitingFor = filter(uniq(map(filter(compared, .outcome == "waiting"), .name)), not (# in failed));
+
+            // 3d. Can the answer be trusted? A missing branch, a missing commit or a cut-off list must
+            // never look like "nothing required" or "all passed".
+            let ownError = find(errors, len(.path ?? []) > 1 && .path[1] in ["branch" + number, "commit" + number]);
+            let error =
+              requestError != "" ? requestError :
+              ownError != nil ? "GitHub error: " + (ownError.type != nil ? ownError.message : "query failed") :
+              rules == nil ? "GitHub can't find branch " + branch :
+              commit == nil ? "GitHub can't find commit " + sha :
+              "";
+            let isCutOff = (useGitHubList && (rules?.rules?.totalCount ?? 0) > 100) || (rollup?.firstChecks?.totalCount ?? 0) > 200;
+
+            // 3e. The phase, and the sentence that explains it.
+            let total = string(len(requiredNames));
+            let names = {
+              failed: join(take(failed, 5), ", ") + (len(failed) > 5 ? ", ..." : ""),
+              waitingFor: join(take(waitingFor, 5), ", ") + (len(waitingFor) > 5 ? ", ..." : "")
+            };
+            let result =
+              len(failed) > 0 ? { phase: "failure", summary: string(len(failed)) + " of " + total + " required checks failed: " + names.failed } :
+              isCutOff ? { phase: "pending", summary: "Too many checks or rules in GitHub to read them all, see the gate's README" } :
+              len(waitingFor) > 0 ? { phase: "pending", summary: "Waiting for " + string(len(waitingFor)) + " of " + total + " required checks: " + names.waitingFor } :
+              len(requiredNames) == 0 ? { phase: "success", summary: "No checks are required for this branch" } :
+              { phase: "success", summary: total + " of " + total + " required checks passed" };
+
+            // 3f. When to ask again. Ask often only when the answer can release the promotion right now.
+            let otherGatesGreen = all(gates, .Key == gateKey || .Phase == "success");
+            let stillWaiting = previousCounts && previous.otherGatesGreen == otherGatesGreen && previous.waitingSince != nil;
+            let waitingSince = stillWaiting ? previous.waitingSince : clock;
+            let waited = stillWaiting ? clock - date(previous.waitingSince) : duration("0s");
+            let minutes =
+              result.phase == "success" || !otherGatesGreen ? minutesWhileNotUrgent :
+              result.phase == "failure" ? minutesAfterFailure :
+              waited < duration("15m") ? minutesWhileWaiting :
+              waited < duration("1h") ? minutesAfterFifteen :
+              minutesAfterAnHour;
+            let slowDown = budgetShare < slowDownBelow ? 5 : 1;
+            let errorCount = int(previous.errorCount ?? 0) + 1;
+            let minutesAfterError = minutesAfterErrors[min(errorCount, len(minutesAfterErrors)) - 1];
+
+            // 3g. Put it together. There are four cases.
+            // No request was sent, or this environment has nothing to promote: keep what we know.
+            !answered || !isOpen ? [branch, previousCounts ? previous : {
+              sha: "",
+              phase: "pending",
+              summary: isOpen ? "Waiting to ask GitHub about this commit" : "No open pull request, nothing to check yet"
+            }] :
+            // The request failed: keep the last result for this commit. Without one, stay pending.
+            error != "" ? [branch, {
+              sha: sha,
+              phase: previousCounts ? previous.phase : "pending",
+              summary: previousCounts ? previous.summary : "No result from GitHub yet",
+              failed: previousCounts ? previous.failed ?? [] : [],
+              waitingFor: previousCounts ? previous.waitingFor ?? [] : [],
+              otherGatesGreen: otherGatesGreen,
+              waitingSince: waitingSince,
+              nextQueryAt: clock + duration(string(minutesAfterError) + "m"),
+              errorCount: errorCount,
+              error: error
+            }] :
+            // GitHub answered: save the new result.
+            [branch, {
+              sha: sha,
+              phase: result.phase,
+              summary: result.summary,
+              failed: failed,
+              waitingFor: waitingFor,
+              otherGatesGreen: otherGatesGreen,
+              waitingSince: waitingSince,
+              nextQueryAt: clock + duration(string(minutes * slowDown) + "m"),
+              errorCount: 0,
+              error: ""
+            }]
+          });
+
+          {
+            generation: answered ? generation : saved.generation,
+            rateLimitedUntil: rateLimitedUntil,
+            environments: fromPairs(environments)
+          }
+
+      # The phase of each environment, as worked out above.
+      expression: |
+        {
+          defaultPhase: "pending",
+          environments: map(toPairs(Variables.environments), ({ branch: #[0], phase: #[1].phase }))
+        }
+
+      # Save everything for the next reconcile.
+      output:
+        expression: Variables
+
+  mode:
+    # One request for all environments, instead of one request each.
+    context: promotionstrategy
+    trigger:
+      # How often to look at the clock. This does not call GitHub.
+      requeueDuration: 1m
+      when:
+        variables:
+          expression: |
+            let clock = now();
+            let gateKey = WebRequestCommitStatus.Spec.Key;
+            let saved = SuccessOutput ?? {};
+
+            // Only environments with this gate and an open pull request have something to promote.
+            let openEnvironments = filter(PromotionStrategy.Status.Environments, {
+              any(.Proposed.CommitStatuses ?? [], .Key == gateKey) &&
+              .PullRequest != nil && string(.PullRequest.State) == "open"
+            });
+
+            // The success step saved when to ask again. Don't wait for that time when the commit is new,
+            // or when the last other gate just turned green and only this one is left.
+            let isDue = any(openEnvironments, {
+              let environment = #;
+              let previous = saved.environments?.[environment.Branch] ?? {};
+              let otherGatesGreen = all(environment.Proposed.CommitStatuses, .Key == gateKey || .Phase == "success");
+              previous.sha != environment.Proposed.Hydrated.Sha ||
+              (otherGatesGreen && !previous.otherGatesGreen) ||
+              clock >= date(previous.nextQueryAt)
+            });
+
+            // This spec was edited, for example the check list, so the saved results no longer count.
+            let specChanged = saved.generation != WebRequestCommitStatus.Generation;
+
+            // GitHub told us to stop for a while. Nothing overrides this.
+            let rateLimitedUntil = saved.rateLimitedUntil ?? "";
+            let isRateLimited = rateLimitedUntil != "" && clock < date(rateLimitedUntil);
+
+            {
+              openEnvironments: openEnvironments,
+              askGitHub: len(openEnvironments) > 0 && !isRateLimited && (isDue || specChanged)
+            }
+        expression: Variables.askGitHub
