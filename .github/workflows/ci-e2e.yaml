@@ -64,7 +64,7 @@ jobs:
           E2E_COVERAGE: ${{ strategy.job-index == 1 && '1' || '0' }}
       - name: Upload e2e test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           # Ginkgo JUnit report from make test-e2e. Every matrix leg uploads, flagged by Kubernetes version,
           # so a flake on one version is not hidden by a pass on another.
@@ -96,7 +96,7 @@ jobs:
           go tool covdata textfmt -i=e2e-covdata -o e2e-cover.out
       - name: Upload e2e coverage to Codecov
         if: ${{ !cancelled() && strategy.job-index == 1 && steps.e2e-coverage.outcome == 'success' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           # flags labels this upload in the Codecov UI. It still merges into the project total alongside the
           # integration upload from the unit-test workflow.
