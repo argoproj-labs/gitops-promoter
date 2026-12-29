@@ -67,8 +67,9 @@ type RestoreActiveCommitReconciler struct {
 // ChangeTransferPolicy, makes the policy the owner of this RestoreActiveCommit, and restores the policy's
 // active branch to spec.sha exactly once. A successful status (status.restoredFrom == spec.sha) is
 // not repeated, so a later promotion is not overwritten when this resource is reconciled again. A
-// spec.sha that carries Promoter-restored-from is refused. When the active tip already restores
-// spec.sha and its note carries Promoter-restore-unblocked-at, this object deletes itself and
+// spec.sha that carries Promoter-restored-from is refused. When a restore commit for spec.sha is
+// already in force (the active tip, or with an activePath the latest commit that changed it) and its
+// note carries Promoter-restore-unblocked-at, this object deletes itself and
 // leaves that note unchanged, so it does not stay pending and block promotion. status.blockedDrySha
 // is the dry SHA that was on the active branch; the
 // ChangeTransferPolicy does not open a pull request that would put it
@@ -154,10 +155,10 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	if err != nil {
 		var released *git.RestoreAlreadyReleasedError
 		if errors.As(err, &released) {
-			// The tip was unblocked before this object recorded a restore. Deleting it (while
+			// That restore was unblocked before this object recorded it. Deleting it (while
 			// spec.blockEnvironment is still true) leaves the existing stamp in place. A pending
 			// object would block promotion even though the note already released the gate.
-			return r.deleteAlreadyReleased(ctx, &rc, released.ActiveTip)
+			return r.deleteAlreadyReleased(ctx, &rc, released.RestoreSha)
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to restore %q to %q: %w", ctp.Spec.ActiveBranch, rc.Spec.Sha, err)
 	}
@@ -176,15 +177,16 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	return r.requeueResult(ctx)
 }
 
-// deleteAlreadyReleased removes a RestoreActiveCommit whose target is already the active tip and
-// whose note already carries Promoter-restore-unblocked-at. spec.blockEnvironment is still true, so
-// the finalizer does not write the note again. The existing stamp stays.
-func (r *RestoreActiveCommitReconciler) deleteAlreadyReleased(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit, activeTip string) (ctrl.Result, error) {
-	log.FromContext(ctx).Info("Active tip already carries Promoter-restore-unblocked-at; deleting RestoreActiveCommit",
-		"activeTip", activeTip, "sha", rc.Spec.Sha)
-	r.Recorder.Eventf(rc, nil, "Normal", constants.RestoreAlreadyReleasedReason, "Deleting", constants.RestoreAlreadyReleasedMessage, rc.Name, activeTip)
+// deleteAlreadyReleased removes a RestoreActiveCommit whose target is already restored by a restore
+// commit (the active tip, or with an activePath the latest commit that changed it) whose note already
+// carries Promoter-restore-unblocked-at. spec.blockEnvironment is still true, so the finalizer does
+// not write the note again. The existing stamp stays.
+func (r *RestoreActiveCommitReconciler) deleteAlreadyReleased(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit, restoreSha string) (ctrl.Result, error) {
+	log.FromContext(ctx).Info("Restore commit already carries Promoter-restore-unblocked-at; deleting RestoreActiveCommit",
+		"restoreSha", restoreSha, "sha", rc.Spec.Sha)
+	r.Recorder.Eventf(rc, nil, "Normal", constants.RestoreAlreadyReleasedReason, "Deleting", constants.RestoreAlreadyReleasedMessage, rc.Name, restoreSha)
 	if err := r.Delete(ctx, rc); err != nil && !k8s_errors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("failed to delete RestoreActiveCommit for already-unblocked tip %q: %w", activeTip, err)
+		return ctrl.Result{}, fmt.Errorf("failed to delete RestoreActiveCommit for already-unblocked restore %q: %w", restoreSha, err)
 	}
 	return ctrl.Result{}, nil
 }
