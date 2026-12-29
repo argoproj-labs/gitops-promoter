@@ -58,8 +58,7 @@ func NewDemoCommand() *cobra.Command {
 			}
 
 			ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: credentials.Token})
-			tc := oauth2.NewClient(ctx, ts)
-			client, err := github.NewClient(github.WithHTTPClient(tc))
+			client, err := github.NewClient(github.WithTokenSource(ts))
 			if err != nil {
 				return fmt.Errorf("failed to create GitHub client: %w", err)
 			}

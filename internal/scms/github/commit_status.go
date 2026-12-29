@@ -123,7 +123,7 @@ func (cs *CommitStatus) createCheckRun(ctx context.Context, commitStatus *promot
 	status := phaseToCheckRunStatus(commitStatus.Spec.Phase)
 
 	// Build create-specific options
-	checkRunOpts := github.CreateCheckRunOptions{
+	checkRunOpts := github.CreateCheckRunRequest{
 		Name:       commitStatus.Spec.Name,
 		HeadSHA:    commitStatus.Spec.Sha,
 		Status:     new(status),
@@ -171,8 +171,8 @@ func (cs *CommitStatus) updateCheckRun(ctx context.Context, commitStatus *promot
 	status := phaseToCheckRunStatus(commitStatus.Spec.Phase)
 
 	// Build update-specific options
-	updateOpts := github.UpdateCheckRunOptions{
-		Name:       commitStatus.Spec.Name,
+	updateOpts := github.UpdateCheckRunRequest{
+		Name:       new(commitStatus.Spec.Name),
 		Status:     new(status),
 		DetailsURL: buildDetailsURL(commitStatus.Spec.Url),
 		Output:     buildCheckRunOutput(ctx, commitStatus.Spec.Name, commitStatus.Spec.Description),
