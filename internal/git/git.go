@@ -2087,7 +2087,7 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	}
 
 	gate := RestoreBlock{IsRestore: true, Marked: marked, RestoredFrom: detected.RestoredFrom, RestoreSha: restoreSha}
-	if restores {
+	if restores && len(restoredFrom) > 0 {
 		gate.RestoredFrom = restoredFrom[0]
 	}
 
