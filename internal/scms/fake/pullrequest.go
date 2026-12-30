@@ -69,6 +69,7 @@ func readPullRequestCallCount(uid types.UID, read func(pullRequestCallCounts) ui
 type pullRequestProviderState struct {
 	createdAt        time.Time
 	id               string
+	title            string
 	state            v1alpha1.PullRequestState
 	mergedTargetSha  string
 	labels           []string
@@ -124,6 +125,7 @@ func (pr *PullRequest) Create(ctx context.Context, title, head, base, descriptio
 	id = strconv.Itoa(len(pullRequests) + 1)
 	pullRequests[pr.getMapKey(*pullRequestCopy, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)] = pullRequestProviderState{
 		id:        id,
+		title:     title,
 		state:     v1alpha1.PullRequestOpen,
 		createdAt: time.Now(),
 	}
@@ -176,6 +178,21 @@ func (pr *PullRequest) hasCommitsBetween(ctx context.Context, owner, name, base,
 // Update updates an existing pull request with the specified title and description.
 func (pr *PullRequest) Update(ctx context.Context, title, description string, pullRequest v1alpha1.PullRequest) error {
 	recordPullRequestCall(pullRequest, func(c *pullRequestCallCounts) { c.update++ })
+
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	if err != nil {
+		return fmt.Errorf("failed to get GitRepository: %w", err)
+	}
+
+	mutexPR.Lock()
+	defer mutexPR.Unlock()
+	prKey := pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
+	st, ok := pullRequests[prKey]
+	if !ok {
+		return errors.New("pull request not found")
+	}
+	st.title = title
+	pullRequests[prKey] = st
 	return nil
 }
 
@@ -200,6 +217,7 @@ func (pr *PullRequest) Close(ctx context.Context, pullRequest v1alpha1.PullReque
 	prev := pullRequests[prKey]
 	pullRequests[prKey] = pullRequestProviderState{
 		id:        prev.id,
+		title:     prev.title,
 		state:     v1alpha1.PullRequestClosed,
 		createdAt: prev.createdAt,
 		labels:    prev.labels,
@@ -309,6 +327,7 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	prev := pullRequests[prKey]
 	pullRequests[prKey] = pullRequestProviderState{
 		id:              prev.id,
+		title:           prev.title,
 		state:           v1alpha1.PullRequestMerged,
 		createdAt:       prev.createdAt,
 		labels:          prev.labels,
@@ -493,6 +512,7 @@ func (pr *PullRequest) MarkMergedExternally(ctx context.Context, pullRequest v1a
 	}
 	pullRequests[prKey] = pullRequestProviderState{
 		id:              prev.id,
+		title:           prev.title,
 		state:           v1alpha1.PullRequestMerged,
 		createdAt:       prev.createdAt,
 		labels:          prev.labels,
@@ -704,6 +724,18 @@ func SetScmLabels(ctx context.Context, k8sClient client.Client, pullRequest v1al
 	st.labels = slices.Clone(labelNames)
 	pullRequests[prKey] = st
 	return nil
+}
+
+// GetTitle returns the title stored on the fake provider for testing.
+func (pr *PullRequest) GetTitle(ctx context.Context, pullRequest v1alpha1.PullRequest) (string, error) {
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	if err != nil {
+		return "", fmt.Errorf("failed to get GitRepository: %w", err)
+	}
+
+	mutexPR.RLock()
+	defer mutexPR.RUnlock()
+	return pullRequests[pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)].title, nil
 }
 
 // GetAppliedLabels returns labels stored on the fake provider for testing.

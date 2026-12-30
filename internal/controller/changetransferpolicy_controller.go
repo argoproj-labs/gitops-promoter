@@ -1564,7 +1564,7 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 		prState = existingPR.Spec.State
 	}
 
-	desiredLabels, manageLabels, err := r.evaluatePullRequestLabels(ctp, ps)
+	desiredLabels, err := r.evaluatePullRequestLabels(ctp, ps)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate pull request labels: %w", err)
 	}
@@ -1598,12 +1598,8 @@ func (r *ChangeTransferPolicyReconciler) createOrUpdatePullRequest(ctx context.C
 			Commit:              promoterv1alpha1.CommitConfiguration{Message: commitMessage},
 			MergeSha:            ctp.Status.Proposed.Hydrated.Sha,
 			State:               prState,
+			Labels:              desiredLabels,
 		},
-	}
-	if manageLabels {
-		draftPR.Spec.Labels = desiredLabels
-	} else if prExists {
-		draftPR.Spec.Labels = existingPR.Spec.Labels
 	}
 
 	prApply := pullRequestApplyOwnedByChangeTransferPolicy(draftPR, nil, true)
@@ -1652,9 +1648,12 @@ func (r *ChangeTransferPolicyReconciler) enqueuePullRequestsForCTP(ctx context.C
 	}
 }
 
-func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoterv1alpha1.ChangeTransferPolicy, ps *promoterv1alpha1.PromotionStrategy) ([]string, bool, error) {
+// evaluatePullRequestLabels returns the SCM labels the policy wants on its pull request. With no expression it returns
+// nil, which leaves spec.labels out of the apply: Server-Side Apply then removes the labels this controller set earlier
+// and keeps any another field manager set.
+func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoterv1alpha1.ChangeTransferPolicy, ps *promoterv1alpha1.PromotionStrategy) ([]string, error) {
 	if ctp.Spec.PullRequest == nil || ctp.Spec.PullRequest.Labels == nil || ctp.Spec.PullRequest.Labels.Expression == "" {
-		return nil, false, nil
+		return nil, nil
 	}
 
 	desiredLabels, err := r.labelEvaluator.Evaluate(ctp.Spec.PullRequest.Labels.Expression, prlabels.ExpressionContext{
@@ -1663,10 +1662,10 @@ func (r *ChangeTransferPolicyReconciler) evaluatePullRequestLabels(ctp *promoter
 		PromotionStrategy: ps,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to evaluate pull request labels expression: %w", err)
+		return nil, fmt.Errorf("failed to evaluate pull request labels expression: %w", err)
 	}
 
-	return desiredLabels, true, nil
+	return desiredLabels, nil
 }
 
 // skipPullRequestAfterRevert reports whether createOrUpdatePullRequest must not open a pull request

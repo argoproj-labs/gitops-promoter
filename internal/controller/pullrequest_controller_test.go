@@ -125,6 +125,38 @@ var _ = Describe("PullRequest Controller", func() {
 					g.Expect(k8serrors.IsNotFound(err)).To(BeTrue())
 				}, constants.EventuallyTimeout).Should(Succeed())
 			})
+
+			It("should sync the title and labels before merging when one update changes all of them", Label(fakeSCMOnlyLabel), func() {
+				mergeSha := getGitBranchSHA(ctx, gitRepo, pullRequest.Spec.SourceBranch)
+
+				By("Changing the title and labels and requesting the merge in a single update")
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, typeNamespacedName, pullRequest)).To(Succeed())
+					pullRequest.Spec.Title = "Updated Title"
+					pullRequest.Spec.Labels = []string{"approved"}
+					pullRequest.Spec.MergeSha = mergeSha
+					pullRequest.Spec.State = promoterv1alpha1.PullRequestMerged
+					g.Expect(k8sClient.Update(ctx, pullRequest)).To(Succeed())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					err := k8sClient.Get(ctx, typeNamespacedName, &promoterv1alpha1.PullRequest{})
+					g.Expect(k8serrors.IsNotFound(err)).To(BeTrue())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				By("Verifying the merged SCM pull request received the new title and labels")
+				// Nothing syncs metadata once the pull request is merged, so these can only have happened before the merge.
+				fakeProvider := fake.NewFakePullRequestProvider(k8sClient)
+				_, state, _, err := fakeProvider.GetRecordedState(ctx, *pullRequest)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(state).To(Equal(promoterv1alpha1.PullRequestMerged))
+				title, err := fakeProvider.GetTitle(ctx, *pullRequest)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(title).To(Equal("Updated Title"))
+				applied, err := fakeProvider.GetAppliedLabels(ctx, *pullRequest)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(ConsistOf("approved"))
+			})
 		})
 
 		Context("When the PR is already open and nothing has changed", func() {
