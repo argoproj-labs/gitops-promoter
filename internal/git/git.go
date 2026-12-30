@@ -1849,7 +1849,7 @@ func (g *EnvironmentOperations) RestoreActiveBranch(ctx context.Context, activeB
 	restoreSha := activeTip
 	if tipTree == wantTree {
 		var trailers map[string][]string
-		restoreSha, trailers, err = g.restoreCommit(ctx, activeTip, activePath)
+		restoreSha, trailers, _, err = g.restoreCommit(ctx, activeTip, activePath)
 		if err != nil {
 			return RestoreResult{}, err
 		}
@@ -2009,8 +2009,11 @@ type RestoreBlock struct {
 	// IsRestore is true when sha rolls the active branch back: it carries Promoter-restored-from, or
 	// detectRollback found it.
 	IsRestore bool
-	// Marked is true when sha carries Promoter-restored-from. A rollback that is not marked was written
-	// by something other than Promoter (git revert, a pull request merged outside Promoter, a push).
+	// Marked is true when RestoreSha carries Promoter-restored-from, also when that marker is for another
+	// activePath the same commit rolled back (RestoredFrom is then the commit detectRollback found). A
+	// commit has one note, so a marked one is not marked again for a second path. A rollback that is not
+	// marked was written by something other than Promoter (git revert, a pull request merged outside
+	// Promoter, a push).
 	Marked bool
 	// Unblocked is true when the history note carries Promoter-restore-unblocked-at. The commit message is
 	// never consulted: that trailer is note-only. The note counts whether or not it also carries
@@ -2024,12 +2027,14 @@ type RestoreBlock struct {
 //
 // The markers are read from restoreCommit: sha, or the restore in force under commits on top that left
 // activePath alone. It is a rollback when that commit carries Promoter-restored-from (read via
-// promotionTrailers: note, then commit trailers), or when detectRollback, walking from that commit,
-// finds that its content was on the active branch before the content it replaced. An unmarked commit whose trailers
+// promotionTrailers: note, then commit trailers) for activePath (see restoresPath), or when detectRollback,
+// walking from that commit, finds that its content was on the active branch before the content it replaced.
+// On a shared branch one commit can roll one path back and move another forward: the marker holds only
+// the first. An unmarked commit whose trailers
 // show it is a promotion Promoter merged into activeBranch (see isPromoterPromotion) is never treated as a rollback,
 // even when it moves the branch to older content.
 //
-// A commit marked with Promoter-restored-from is always a restore, held until
+// A commit marked with Promoter-restored-from for activePath is always a restore, held until
 // Promoter-restore-unblocked-at, even when it puts back a version newer than the one it replaced (B
 // after A, B, A).
 //
@@ -2052,7 +2057,7 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	if sha == "" {
 		return RestoreBlock{}, nil
 	}
-	restoreSha, trailers, err := g.restoreCommit(ctx, sha, activePath)
+	restoreSha, trailers, restores, err := g.restoreCommit(ctx, sha, activePath)
 	if err != nil {
 		return RestoreBlock{}, err
 	}
@@ -2064,10 +2069,10 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	}
 	restoredFrom := trailers[constants.TrailerRestoredFrom]
 	marked := len(restoredFrom) > 0
-	if !marked && !found {
+	if !restores && !found {
 		return RestoreBlock{}, nil
 	}
-	if !marked {
+	if !restores {
 		// Checked before any hydrator.metadata is read: the versions a promotion moved off of are not
 		// blocked, so their metadata does not have to be readable.
 		promotion, err := g.isKnownPromotion(ctx, sha, restoreSha, activeBranch, activePath, promotions)
@@ -2082,7 +2087,7 @@ func (g *EnvironmentOperations) RestoreBlockState(ctx context.Context, sha, acti
 	}
 
 	gate := RestoreBlock{IsRestore: true, Marked: marked, RestoredFrom: detected.RestoredFrom, RestoreSha: restoreSha}
-	if len(restoredFrom) > 0 {
+	if restores {
 		gate.RestoredFrom = restoredFrom[0]
 	}
 
@@ -2929,7 +2934,9 @@ func (e *RestoreAlreadyReleasedError) Error() string {
 }
 
 // restoreCommit returns the commit whose markers decide whether tip is a restore at activePath, with
-// that commit's promotion trailers (note, then commit trailers; see promotionTrailers):
+// that commit's promotion trailers (note, then commit trailers; see promotionTrailers) and whether it
+// restores activePath (see restoresPath). When it does not, a Promoter-restored-from in the trailers is
+// for another path the same commit rolled back. The commit is:
 //   - tip itself when it restores activePath (see restoresPath), even if it leaves activePath alone
 //     (for example a restore written by hand as an empty commit);
 //   - otherwise the newest commit above RestoreStateCommit(tip, activePath) that restores activePath
@@ -2941,35 +2948,35 @@ func (e *RestoreAlreadyReleasedError) Error() string {
 //     content, under commits that left activePath alone.
 //
 // It returns tip with no trailers when no commit in tip's history changed activePath.
-func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip, activePath string) (string, map[string][]string, error) {
+func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip, activePath string) (string, map[string][]string, bool, error) {
 	trailers, restores, err := g.restoresPath(ctx, tip, activePath)
 	if err != nil || restores {
-		return tip, trailers, err
+		return tip, trailers, restores, err
 	}
 	pathCommit, err := g.RestoreStateCommit(ctx, tip, activePath)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	if pathCommit == "" {
 		// activePath was never on the branch, so any markers on tip are another path's restore.
-		return tip, nil, nil
+		return tip, nil, false, nil
 	}
 	if pathCommit == tip {
-		return tip, trailers, nil
+		return tip, trailers, false, nil
 	}
 	stdout, stderr, err := g.runCmd(ctx, g.ClonePath(), "rev-list", "--grep=^"+constants.TrailerRestoredFrom+":", pathCommit+".."+tip)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to find restores between %q and %q: %w (stderr: %s)", pathCommit, tip, err, stderr)
+		return "", nil, false, fmt.Errorf("failed to find restores between %q and %q: %w (stderr: %s)", pathCommit, tip, err, stderr)
 	}
 	candidates := strings.Fields(stdout)
 	// The range also holds commits a merge brought in. One whose activePath differs from tip's is not
 	// in force: a merge that kept the other side's content left what it restored out of the branch.
 	content, err := g.contentIDs(ctx, append([]string{tip}, candidates...), activePath)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	if len(content) != len(candidates)+1 {
-		return "", nil, fmt.Errorf("got %d content IDs for %d commits; this should not happen, please report a bug", len(content), len(candidates)+1)
+		return "", nil, false, fmt.Errorf("got %d content IDs for %d commits; this should not happen, please report a bug", len(content), len(candidates)+1)
 	}
 	// Newest first. A note can carry the marker without the message, but a restore that left
 	// activePath unchanged is written by hand or by Promoter with both, so the message is searched.
@@ -2979,22 +2986,24 @@ func (g *EnvironmentOperations) restoreCommit(ctx context.Context, tip, activePa
 		}
 		candidateTrailers, restores, err := g.restoresPath(ctx, candidate, activePath)
 		if err != nil {
-			return "", nil, err
+			return "", nil, false, err
 		}
 		if restores {
-			return candidate, candidateTrailers, nil
+			return candidate, candidateTrailers, true, nil
 		}
 	}
-	trailers, err = g.promotionTrailers(ctx, pathCommit)
+	trailers, restores, err = g.restoresPath(ctx, pathCommit, activePath)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
-	return pathCommit, trailers, nil
+	return pathCommit, trailers, restores, nil
 }
 
 // restoresPath returns sha's promotion trailers and whether sha is a restore of activePath: it carries
 // Promoter-restored-from and, with an activePath, has the content the commit it names has there and
-// either changed activePath from its first parent or changed nothing at all.
+// either changed activePath from its first parent or changed nothing at all. Having no content there
+// counts when the commit removed activePath, which is what restoring a commit from before the
+// application existed does.
 //
 // The marker is on the whole commit, so on a shared active branch every policy reads it. A restore of
 // another path leaves activePath alone, and when activePath has not changed since the named commit
@@ -3022,7 +3031,8 @@ func (g *EnvironmentOperations) restoresPath(ctx context.Context, sha, activePat
 	if len(content) != 3 {
 		return nil, false, fmt.Errorf("got %d content IDs for 3 commits; this should not happen, please report a bug", len(content))
 	}
-	if content[0] == "" || content[0] != content[1] {
+	// No content on either side is a restore only when sha removed activePath.
+	if content[0] != content[1] || (content[0] == "" && content[2] == "") {
 		return trailers, false, nil
 	}
 	if content[0] != content[2] {

@@ -1388,6 +1388,101 @@ var _ = Describe("Restore state on a shared active branch", func() {
 		Expect(state(again.ActiveSha, appTwo)).To(Equal(git.RestoreBlock{}))
 	})
 
+	Describe("when one commit written outside Promoter changes both paths", func() {
+		// commitBoth commits a version of each application in one commit.
+		commitBoth := func(dryOne, dryTwo, message string) string {
+			GinkgoHelper()
+			writeApp(appOne, dryOne)
+			writeApp(appTwo, dryTwo)
+			mustGit(workDir, "commit", "-q", "-m", message)
+			return strings.TrimSpace(mustGit(workDir, "rev-parse", "HEAD"))
+		}
+
+		It("holds only the path it rolled back once that rollback is marked", func() {
+			commitApp(appOne, dryOneV3)
+			mixed := commitBoth(dryOneV1, dryTwoV3, "Roll application one back and move application two forward")
+			pushTip(mixed)
+			Expect(state(mixed, appTwo)).To(Equal(git.RestoreBlock{}))
+
+			one := state(mixed, appOne)
+			Expect(one.IsRestore).To(BeTrue())
+			Expect(one.Marked).To(BeFalse())
+			Expect(g.WriteRestoreNote(GinkgoT().Context(), one.RestoreSha, one.RestoredFrom)).To(Succeed())
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+
+			one.Marked = true
+			Expect(state(mixed, appOne)).To(Equal(one))
+			Expect(state(mixed, appTwo)).To(Equal(git.RestoreBlock{}))
+		})
+
+		It("does not hold the other path when backfill marks the commit later", func() {
+			commitApp(appOne, dryOneV2)
+			mixed := commitBoth(dryOneV1, dryTwoV3, "Roll application one back and move application two forward")
+			// Application one has moved on. The commit is still the latest that changed application two.
+			later := commitApp(appOne, dryOneV3)
+			pushTip(later)
+
+			marked, err := g.BackfillRestoreNotes(GinkgoT().Context(), later, branch, appOne)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(marked).To(BeNumerically(">", 0))
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+			isRestore, err := g.CommitIsRestore(GinkgoT().Context(), mixed)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(isRestore).To(BeTrue(), "backfill has to mark the commit for this spec to test anything")
+
+			Expect(state(later, appOne)).To(Equal(git.RestoreBlock{}))
+			Expect(state(later, appTwo)).To(Equal(git.RestoreBlock{}))
+		})
+
+		It("holds both paths, and marks the commit once, when it puts them back from different commits", func() {
+			const (
+				dryOneV4 = "4444444444444444444444444444444444444444"
+				dryTwoV4 = "dddddddddddddddddddddddddddddddddddddddd"
+			)
+			sourceOne := commitBoth(dryOneV3, dryTwoV1, "one v3, two v1")
+			sourceTwo := commitBoth(dryOneV2, dryTwoV3, "one v2, two v3")
+			commitBoth(dryOneV4, dryTwoV4, "one v4, two v4")
+			back := commitBoth(dryOneV3, dryTwoV3, "Put both back")
+			pushTip(back)
+
+			one := state(back, appOne)
+			Expect(one.IsRestore).To(BeTrue())
+			Expect(one.RestoredFrom).To(Equal(sourceOne))
+			Expect(g.WriteRestoreNote(GinkgoT().Context(), one.RestoreSha, one.RestoredFrom)).To(Succeed())
+			Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+
+			// Marked for both, or each policy would replace the other's note on every reconcile.
+			for activePath, source := range map[string]string{appOne: sourceOne, appTwo: sourceTwo} {
+				block := state(back, activePath)
+				Expect(block.IsRestore).To(BeTrue(), activePath)
+				Expect(block.Unblocked).To(BeFalse(), activePath)
+				Expect(block.Marked).To(BeTrue(), activePath)
+				Expect(block.RestoredFrom).To(Equal(source), activePath)
+			}
+			Expect(state(back, appTwo).BlockedDrySha).To(Equal(dryTwoV4))
+		})
+	})
+
+	It("holds a path restored to a commit from before it was on the branch", func() {
+		const (
+			appThree = "apps/app-three"
+			dryThree = "9999999999999999999999999999999999999999"
+		)
+		pushTip(commitApp(appThree, dryThree))
+		removed, err := g.RestoreActiveBranch(GinkgoT().Context(), branch, appThree, first)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g.FetchNotes(GinkgoT().Context())).To(Succeed())
+		held := git.RestoreBlock{IsRestore: true, Marked: true, RestoredFrom: first, RestoreSha: removed.ActiveSha, BlockedDrySha: dryThree, BlockedDryShas: []string{dryThree}}
+		Expect(state(removed.ActiveSha, appThree)).To(Equal(held))
+		Expect(state(removed.ActiveSha, appTwo)).To(Equal(git.RestoreBlock{}))
+
+		By("Promoting another application on top of the restore")
+		checkoutTip()
+		later := commitApp(appTwo, dryTwoV3)
+		pushTip(later)
+		Expect(state(later, appThree)).To(Equal(held))
+	})
+
 	It("reports a restore written as an empty commit for every path whose content matches", func() {
 		// An empty commit names no path, so it restores each path that has the target's content.
 		mustGit(workDir, "commit", "-q", "--allow-empty", "-m", "Restore by hand\n\n"+constants.TrailerRestoredFrom+": "+restored.ActiveSha)
