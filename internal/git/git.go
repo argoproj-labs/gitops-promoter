@@ -1909,8 +1909,9 @@ type RestoreBlock struct {
 }
 
 // RestoreBlockState reports whether sha is a restore commit, whether promotion has been unblocked for
-// it, and the dry SHA that restore moved off of. Callers that gate on a pending RestoreActiveCommit
-// (status.restoredFrom still empty) should not call this: that hold is decided from the CR alone.
+// it, and the dry SHA that restore moved off of. The ChangeTransferPolicy calls it even while a
+// RestoreActiveCommit is pending, because the restore commit can be on the active branch before the
+// RestoreActiveCommit records it.
 //
 // Promoter-restored-from is read via promotionTrailers (note, then commit trailers). Promoter-restore-unblocked-at
 // is read from the history note only. BlockedDrySha comes from the first parent's hydrator.metadata,

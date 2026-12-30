@@ -313,6 +313,12 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: observedGeneration
       type:
         scalar: numeric
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ChangeTransferPolicyRestoreStatus
+  map:
+    fields:
+    - name: state
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RestoreState
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ChangeTransferPolicySpec
   map:
     fields:
@@ -377,6 +383,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: pullRequest
       type:
         namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.PullRequestCommonStatus
+    - name: restore
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ChangeTransferPolicyRestoreStatus
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ClusterAzureDevOps
   map:
     fields:
@@ -1694,6 +1703,8 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: restoredFrom
       type:
         scalar: string
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RestoreState
+  scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.RevisionReference
   map:
     fields:

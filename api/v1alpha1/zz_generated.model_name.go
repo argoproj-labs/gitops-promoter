@@ -146,6 +146,11 @@ func (in ChangeTransferPolicyList) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ChangeTransferPolicyRestoreStatus) OpenAPIModelName() string {
+	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicyRestoreStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ChangeTransferPolicySpec) OpenAPIModelName() string {
 	return "io.argoproj.promoter.v1alpha1.ChangeTransferPolicySpec"
 }

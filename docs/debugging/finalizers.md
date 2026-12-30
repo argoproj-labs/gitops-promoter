@@ -40,7 +40,7 @@ The promoter still writes the same trailers into every managed pull request's co
 
 ### Supported path: controller-initiated merge
 
-When the promoter merges the pull request (`autoMerge: true`, the default), the SCM merge call includes `spec.mergeSha` as a required head match. If the proposed branch has moved since the last reconcile, the SCM rejects the merge and the controller refreshes `PullRequest.spec` before retrying. The snapshot in `spec.commit.message` (trailers) and `spec.mergeSha` therefore matches what actually merged.
+When the promoter merges the pull request (`autoMerge: true`, the default), the SCM merge call includes `spec.mergeSha` as a required head match. If the proposed branch has moved since the last reconcile, the SCM rejects the merge. The ChangeTransferPolicy then points `PullRequest.spec` at the new commit and sets `spec.state` back to `open` until that commit's checks pass. The snapshot in `spec.commit.message` (trailers) and `spec.mergeSha` therefore matches what actually merged.
 
 In this path, history is accurate and `status.history[].mergeCommitSnapshotMismatch` stays false.
 

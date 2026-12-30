@@ -63,6 +63,15 @@ spec:
       title: "Promote {{ with .ChangeTransferPolicy.Spec.ActivePath }}`{{ . }}` {{ end }}({{ trunc 5 .ChangeTransferPolicy.Status.Proposed.Dry.Sha }}) to `{{ .ChangeTransferPolicy.Spec.ActiveBranch }}`"
       description: |
         This PR promotes changes to **`{{ .ChangeTransferPolicy.Spec.ActiveBranch }}`**{{ if .PromotionStrategy }} (PromotionStrategy `{{ .PromotionStrategy.Name }}`){{ end }}.
+        {{- with .ChangeTransferPolicy.Status.Restore }}
+        {{- if eq .State "restoring" }}
+
+        **Auto-merge is on hold:** a RestoreActiveCommit has not restored the active branch yet.
+        {{- else if eq .State "restored" }}
+
+        **Auto-merge is on hold:** the active branch was restored, and the restore has not been released (set spec.blockEnvironment to false on its RestoreActiveCommit).
+        {{- end }}
+        {{- end }}
 
         ### Deployment commit
 

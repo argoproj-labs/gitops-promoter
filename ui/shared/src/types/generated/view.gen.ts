@@ -272,6 +272,14 @@ export type components = {
              */
             observedGeneration?: number;
         };
+        /** @description ChangeTransferPolicyRestoreStatus mirrors the restore gate for one environment. The gate reads git (promotion-history notes) and RestoreActiveCommits, never this struct, so it can be stale after a failed reconcile and is rebuilt on the next one. */
+        ChangeTransferPolicyRestoreStatus: {
+            /**
+             * @description State is where the restore is: restoring while a RestoreActiveCommit is pending, restored while the restore is at the active tip and not released, released once it is. Nothing auto-merges in this environment unless it is released; pull requests still open, except for the dry SHA the restore moved off of.
+             * @default
+             */
+            state: string;
+        };
         /** @description ChangeTransferPolicySpec defines the desired state of ChangeTransferPolicy */
         ChangeTransferPolicySpec: {
             /**
@@ -322,6 +330,8 @@ export type components = {
             proposed?: components["schemas"]["CommitBranchState"];
             /** @description PullRequest is the state of the pull request that was created for this ChangeTransferPolicy. */
             pullRequest?: components["schemas"]["PullRequestCommonStatus"];
+            /** @description Restore is the restore state of this environment, read on every reconcile. Nil when the active tip is not a restore and no RestoreActiveCommit is pending. */
+            restore?: components["schemas"]["ChangeTransferPolicyRestoreStatus"];
         };
         /** @description ClusterAzureDevOps is the Azure DevOps configuration of a ClusterScmProvider. It extends AzureDevOps with authentication that is only safe on a cluster-scoped resource, which only cluster admins can create. */
         ClusterAzureDevOps: {
@@ -1595,7 +1605,7 @@ export type components = {
              */
             sourceBranch: string;
             /**
-             * @description State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request. This value may not be changed to "closed" or "merged" unless the pull request status.id is set.
+             * @description State of the pull request (closed, merged, or open). Must always be "open" when creating a new pull request. This value may not be changed to "merged" unless the pull request status.id is set, nor to "closed" until the PullRequest controller has recorded a status (so a pull request cannot be created closed). A pull request closed before it has an ID was never created on the SCM, and is deleted without calling it.
              * @default
              */
             state: string;
