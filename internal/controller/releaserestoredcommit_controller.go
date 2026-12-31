@@ -29,8 +29,9 @@ import (
 //
 // A ReleaseRestoredCommit is a one-shot git operation. It stamps Promoter-restore-unblocked-at on the
 // rollback in force on its environment's activePath, wakes the ChangeTransferPolicy, and deletes
-// itself. It records the rollback in status.restoreSha on one pass and stamps it on the next, so a
-// retry, for example after the delete failed, never releases a rollback made in the meantime. The
+// itself. It records the rollback in status.restoreSha on one pass and stamps it on the next, and it
+// records how the request ended in status.state before it deletes the object. A retry, for example
+// after the delete failed, therefore never releases a rollback made in the meantime. The
 // ChangeTransferPolicy reads the release from git, so a stamp pushed by hand has the same
 // effect, and no finalizer is needed: deleting the object at any point leaves git either released or
 // not, never half-written.
@@ -56,10 +57,10 @@ type ReleaseRestoredCommitReconciler struct {
 
 // Reconcile resolves spec.promotionStrategyRef and spec.branch to that environment's
 // ChangeTransferPolicy, finds the rollback in force on its activePath (git.RestoreBlockState), records it
-// in status.restoreSha, and on the next pass stamps Promoter-restore-unblocked-at on it. The object then
-// deletes itself, and also when there is no rollback in force, it is already released, or another
-// rollback has replaced the recorded one. Git errors leave it in place with Ready=False, and
-// the normal retry runs it again.
+// in status.restoreSha, and on the next pass stamps Promoter-restore-unblocked-at on it. Every outcome
+// is recorded in status.state the same way, and the object is deleted on the following pass: a stamped
+// rollback, no rollback in force, one that is already released, and one that another rollback has
+// replaced. Git errors leave the object in place with Ready=False, and the normal retry runs it again.
 func (r *ReleaseRestoredCommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling ReleaseRestoredCommit")
@@ -99,33 +100,33 @@ func (r *ReleaseRestoredCommitReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, err
 	}
 
-	done, err := r.release(ctx, &rrc, ctp)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !done {
-		// status.restoreSha is stored by the status apply at the end of this reconcile. A status write
-		// does not change the generation, so without the requeue nothing would wake this object again.
-		return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
+	if rrc.Status.State != "" && rrc.Status.State != promoterv1alpha1.ReleaseStateReleasing {
+		// The outcome was persisted on the previous pass. Git is not read again, so however often the
+		// delete is retried, a rollback made since then stays held.
+		logger.Info("Release finished; deleting ReleaseRestoredCommit", "state", rrc.Status.State, "restoreSha", rrc.Status.RestoreSha)
+		if err := r.Delete(ctx, &rrc); err != nil && !k8s_errors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("failed to delete ReleaseRestoredCommit after its outcome was recorded: %w", err)
+		}
+		return ctrl.Result{}, nil
 	}
 
-	if err := r.Delete(ctx, &rrc); err != nil && !k8s_errors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("failed to delete ReleaseRestoredCommit: %w", err)
-	}
-	return ctrl.Result{}, nil
+	return r.release(ctx, &rrc, ctp)
 }
 
-// release clones the repository and runs releaseRollback in the clone.
-func (r *ReleaseRestoredCommitReconciler) release(ctx context.Context, rrc *promoterv1alpha1.ReleaseRestoredCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) (bool, error) {
+// release clones the repository and runs releaseRollback in the clone. It requeues so the next pass
+// stamps the recorded rollback, or deletes the object, after the status apply at the end of this
+// reconcile has stored what this pass recorded. A status write does not change the generation, so
+// without the requeue nothing would wake this object again.
+func (r *ReleaseRestoredCommitReconciler) release(ctx context.Context, rrc *promoterv1alpha1.ReleaseRestoredCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
 	scmProvider, secret, gitRepo, err := utils.GetScmProviderSecretAndGitRepositoryFromRepositoryReference(ctx, r.Client, r.SettingsMgr, ctp.Spec.RepositoryReference, ctp)
 	if err != nil {
-		return false, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
+		return ctrl.Result{}, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
 	gitAuthProvider, err := gitauth.CreateGitOperationsProvider(ctx, r.Client, scmProvider, secret, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
 	if err != nil {
-		return false, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
+		return ctrl.Result{}, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
 	}
 	// A clone of its own, removed when this reconcile ends: the object lives for only a few passes.
 	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, "release/"+rrc.Namespace+"/"+rrc.Name)
@@ -135,16 +136,19 @@ func (r *ReleaseRestoredCommitReconciler) release(ctx context.Context, rrc *prom
 		}
 	}()
 	if err := gitOperations.CloneRepo(ctx); err != nil {
-		return false, fmt.Errorf("failed to clone repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
+		return ctrl.Result{}, fmt.Errorf("failed to clone repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
-	return r.releaseRollback(ctx, rrc, ctp, gitOperations)
+	if err := r.releaseRollback(ctx, rrc, ctp, gitOperations); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 }
 
-// releaseRollback releases the rollback in force on ctp's active branch in the clone gitOperations. The
-// first call that finds a held rollback only sets rrc's status.restoreSha and returns false: the caller
-// stores it and calls again, and that call writes the stamp. It returns true when the object has nothing
-// left to do, whether it stamped the rollback or emitted an event for why there was nothing to stamp.
-func (r *ReleaseRestoredCommitReconciler) releaseRollback(ctx context.Context, rrc *promoterv1alpha1.ReleaseRestoredCommit, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) (bool, error) {
+// releaseRollback releases the rollback in force on ctp's active branch in the clone gitOperations, and
+// sets rrc's status.state. The first call that finds a held rollback only records it (status.restoreSha,
+// state releasing): the caller stores that and calls again, and that call writes the stamp. Every other
+// call that succeeds ends the request, and emits an event for what it did or why there was nothing to stamp.
+func (r *ReleaseRestoredCommitReconciler) releaseRollback(ctx context.Context, rrc *promoterv1alpha1.ReleaseRestoredCommit, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) error {
 	logger := log.FromContext(ctx)
 
 	// The same promotions the ChangeTransferPolicy's own gate passes (the proposed commit and the
@@ -160,61 +164,71 @@ func (r *ReleaseRestoredCommitReconciler) releaseRollback(ctx context.Context, r
 	// status is only as new as its last reconcile.
 	proposedSha, err := gitOperations.GetBranchSha(ctx, ctp.Spec.ProposedBranch, "")
 	if err != nil {
-		return false, fmt.Errorf("failed to get proposed branch %q: %w", ctp.Spec.ProposedBranch, err)
+		return fmt.Errorf("failed to get proposed branch %q: %w", ctp.Spec.ProposedBranch, err)
 	}
 	promotions, err := knownPromotions(ctx, r.Client, ctp, proposedSha)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err := gitOperations.FetchNotes(ctx); err != nil {
-		return false, fmt.Errorf("failed to fetch git notes: %w", err)
+		return fmt.Errorf("failed to fetch git notes: %w", err)
 	}
 	activeTip, err := gitOperations.GetBranchSha(ctx, ctp.Spec.ActiveBranch, "")
 	if err != nil {
-		return false, fmt.Errorf("failed to get active branch %q: %w", ctp.Spec.ActiveBranch, err)
+		return fmt.Errorf("failed to get active branch %q: %w", ctp.Spec.ActiveBranch, err)
 	}
 
 	state, err := gitOperations.RestoreBlockState(ctx, activeTip, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, promotions...)
 	if err != nil {
-		return false, fmt.Errorf("failed to read the rollback in force on %q at %q: %w", ctp.Spec.ActiveBranch, activeTip, err)
+		return fmt.Errorf("failed to read the rollback in force on %q at %q: %w", ctp.Spec.ActiveBranch, activeTip, err)
 	}
 	switch {
 	case !state.IsRestore:
 		logger.Info("No rollback in force; nothing to release", "branch", ctp.Spec.ActiveBranch, "activeTip", activeTip)
+		rrc.Status.State = promoterv1alpha1.ReleaseStateNothingToRelease
 		r.Recorder.Eventf(rrc, nil, "Normal", constants.NothingToReleaseReason, "Releasing", constants.NothingToReleaseMessage, ctp.Spec.ActiveBranch, activeTip)
-		return true, nil
+		return nil
 	case rrc.Status.RestoreSha != "" && rrc.Status.RestoreSha != state.RestoreSha:
 		// Whoever created this object asked to release the recorded rollback, not this one.
 		logger.Info("Another rollback is in force; not releasing it", "branch", ctp.Spec.ActiveBranch, "recorded", rrc.Status.RestoreSha, "rollback", state.RestoreSha)
+		rrc.Status.State = promoterv1alpha1.ReleaseStateSuperseded
 		r.Recorder.Eventf(rrc, nil, "Normal", constants.ReleaseSupersededReason, "Releasing", constants.ReleaseSupersededMessage, rrc.Status.RestoreSha, ctp.Spec.ActiveBranch, state.RestoreSha)
-		return true, nil
+		return nil
 	case state.Unblocked:
 		logger.Info("Rollback in force is already released", "branch", ctp.Spec.ActiveBranch, "rollback", state.RestoreSha)
+		rrc.Status.State = promoterv1alpha1.ReleaseStateNothingToRelease
+		if rrc.Status.RestoreSha != "" {
+			// The recorded rollback was stamped, but that outcome was not stored, or someone else has
+			// stamped it since it was recorded.
+			rrc.Status.State = promoterv1alpha1.ReleaseStateReleased
+		}
 		r.Recorder.Eventf(rrc, nil, "Normal", constants.RestoreAlreadyReleasedReason, "Releasing", constants.RestoreAlreadyReleasedMessage, state.RestoreSha)
-		return true, nil
+		return nil
 	}
 
 	if rrc.Status.RestoreSha == "" {
 		rrc.Status.RestoreSha = state.RestoreSha
-		return false, nil
+		rrc.Status.State = promoterv1alpha1.ReleaseStateReleasing
+		return nil
 	}
 
 	wrote, err := gitOperations.UnblockRestore(ctx, state.RestoreSha, state.RestoredFrom, time.Now())
 	if err != nil {
-		return false, fmt.Errorf("failed to release rollback %q on %q: %w", state.RestoreSha, ctp.Spec.ActiveBranch, err)
+		return fmt.Errorf("failed to release rollback %q on %q: %w", state.RestoreSha, ctp.Spec.ActiveBranch, err)
 	}
 	if !wrote {
 		// RestoreBlockState found a rollback but could not name the commit it put back, and the commit is
 		// not marked, so there is no restore note to build. Retrying cannot change that.
-		return false, fmt.Errorf("rollback %q on %q is not marked with %s and its restored commit is unknown; release it by pushing %s to its promotion-history note by hand",
+		return fmt.Errorf("rollback %q on %q is not marked with %s and its restored commit is unknown; release it by pushing %s to its promotion-history note by hand",
 			state.RestoreSha, ctp.Spec.ActiveBranch, constants.TrailerRestoredFrom, constants.TrailerRestoreUnblockedAt)
 	}
 	logger.Info("Released rollback", "branch", ctp.Spec.ActiveBranch, "rollback", state.RestoreSha)
+	rrc.Status.State = promoterv1alpha1.ReleaseStateReleased
 	r.Recorder.Eventf(rrc, nil, "Normal", constants.RestoreReleasedReason, "Releasing", constants.RestoreReleasedMessage, ctp.Spec.ActiveBranch, state.RestoreSha)
 	if r.EnqueueCTP != nil {
 		r.EnqueueCTP(ctp.Namespace, ctp.Name)
 	}
-	return true, nil
+	return nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

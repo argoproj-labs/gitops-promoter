@@ -1155,6 +1155,86 @@ var _ = Describe("ReleaseRestoredCommit Controller", func() {
 		})
 	})
 
+	Context("When the request ended but could not be deleted", func() {
+		It("does not release a rollback made since then", func() {
+			ctx := context.Background()
+			name, scmSecret, scmProvider, gitRepo, _, ctp := changeTransferPolicyResources(ctx, "release-ended", "default")
+			strategyName := name + "-ps"
+			ctp.Name = utils.ChangeTransferPolicyNameForEnvironment(strategyName, testBranchDevelopment)
+			ctp.Spec.ActiveBranch = testBranchDevelopment
+			ctp.Spec.ProposedBranch = testBranchDevelopmentNext
+			ctp.Spec.AutoMerge = new(false)
+
+			gitPath, err := os.MkdirTemp("", "release-ended-*")
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _ = os.RemoveAll(gitPath) })
+			mustRun := func(args ...string) string {
+				GinkgoHelper()
+				out, err := runGitCmd(ctx, gitPath, args...)
+				Expect(err).NotTo(HaveOccurred())
+				return strings.TrimSpace(out)
+			}
+			mustRun("clone", testGitRepoCloneURL(gitRepo), ".")
+			mustRun("config", "user.name", "testuser")
+			mustRun("config", "user.email", "testemail@test.com")
+			mustRun("config", "commit.gpgsign", "false")
+			mustRun("checkout", testBranchDevelopment)
+			for _, version := range []string{"v1", "v2", "v1"} {
+				Expect(os.WriteFile(path.Join(gitPath, "version.txt"), []byte(version+"\n"), 0o644)).To(Succeed())
+				mustRun("add", "version.txt")
+				mustRun("commit", "-m", "version "+version)
+			}
+			rollback := mustRun("rev-parse", "HEAD")
+			mustRun("push", "origin", "HEAD:refs/heads/"+testBranchDevelopment)
+
+			for _, obj := range []ctrlclient.Object{scmSecret, scmProvider, gitRepo, ctp} {
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+				DeferCleanup(func() { _ = k8sClient.Delete(ctx, obj) })
+			}
+			expectHeld := func() {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					var live promoterv1alpha1.ChangeTransferPolicy
+					g.Expect(k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(ctp), &live)).To(Succeed())
+					g.Expect(live.Status.Restore).NotTo(BeNil())
+					g.Expect(live.Status.Restore.RestoreSha).To(Equal(rollback))
+					g.Expect(live.Status.Restore.State).To(Equal(promoterv1alpha1.RestoreStateRestored))
+				}, constants.EventuallyTimeout).Should(Succeed())
+			}
+			expectHeld()
+
+			By("Leaving a request that found nothing to release before the rollback was made")
+			// Without its PromotionStrategy the request waits, which leaves time to put it in the state it
+			// is in after its delete failed.
+			rrc := &promoterv1alpha1.ReleaseRestoredCommit{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-rrc", Namespace: "default"},
+				Spec: promoterv1alpha1.ReleaseRestoredCommitSpec{
+					PromotionStrategyRef: promoterv1alpha1.ObjectReference{Name: strategyName},
+					Branch:               testBranchDevelopment,
+				},
+			}
+			Expect(k8sClient.Create(ctx, rrc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, rrc) })
+			ended := rrc.DeepCopy()
+			ended.Status.State = promoterv1alpha1.ReleaseStateNothingToRelease
+			Expect(k8sClient.Status().Patch(ctx, ended, ctrlclient.MergeFrom(rrc))).To(Succeed())
+
+			By("Letting the request be retried")
+			ps := promotionStrategyForRestore(strategyName, gitRepo.Name, testBranchDevelopment)
+			Expect(k8sClient.Create(ctx, ps)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ps) })
+			Eventually(func(g Gomega) {
+				err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(rrc), &promoterv1alpha1.ReleaseRestoredCommit{})
+				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "the request still exists")
+			}, constants.EventuallyTimeout).Should(Succeed())
+
+			note, err := fetchPromotionHistoryNote(ctx, gitPath, rollback)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(note).NotTo(HaveKey(constants.TrailerRestoreUnblockedAt), "a request that had ended released a later rollback")
+			expectHeld()
+		})
+	})
+
 	Context("When the release cannot reach git", func() {
 		It("is owned by its ChangeTransferPolicy, so a release that keeps failing is garbage-collected with the policy", func() {
 			ctx := context.Background()
@@ -1657,14 +1737,14 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 			Recorder: events.NewFakeRecorder(10),
 		}
 		// The first pass records the rollback, the second one stamps it.
-		done, err := r.releaseRollback(ctx, rrc, ctp, gitOps)
-		if err != nil || done {
+		err := r.releaseRollback(ctx, rrc, ctp, gitOps)
+		if err != nil || rrc.Status.State != promoterv1alpha1.ReleaseStateReleasing {
 			return err
 		}
 		Expect(rrc.Status.RestoreSha).NotTo(BeEmpty())
-		done, err = r.releaseRollback(ctx, rrc, ctp, gitOps)
+		err = r.releaseRollback(ctx, rrc, ctp, gitOps)
 		if err == nil {
-			Expect(done).To(BeTrue())
+			Expect(rrc.Status.State).NotTo(Equal(promoterv1alpha1.ReleaseStateReleasing))
 		}
 		return err
 	}
@@ -1732,6 +1812,7 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 
 	It("does not stamp the merge commit of a pull request the ChangeTransferPolicy still holds", func() {
 		Expect(release(mergedPR(promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer))).To(Succeed())
+		Expect(rrc.Status.State).To(Equal(promoterv1alpha1.ReleaseStateNothingToRelease))
 
 		Expect(gitOps.FetchNotes(ctx)).To(Succeed())
 		note, err := gitOps.GetHistoryNote(ctx, mergeSha)
@@ -1783,10 +1864,12 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 	})
 
 	It("does not release a rollback made after the one it recorded", func() {
-		// The release stamped mergeSha, but the object could not be deleted. Another rollback lands
+		// The release stamped mergeSha, but status.state could not be stored. Another rollback lands
 		// before the retry.
 		Expect(release(mergedPR())).To(Succeed())
 		Expect(rrc.Status.RestoreSha).To(Equal(mergeSha))
+		Expect(rrc.Status.State).To(Equal(promoterv1alpha1.ReleaseStateReleased))
+		rrc.Status.State = promoterv1alpha1.ReleaseStateReleasing
 		mustRunGit(workDir, "checkout", activeBranch)
 		commitVersion("dry-4-sha", "v4")
 		newRollback := commitVersion("dry-1-sha", "Roll back v4")
@@ -1794,6 +1877,8 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 		Expect(gitOps.FetchBranch(ctx, activeBranch)).To(Succeed())
 
 		Expect(release(mergedPR())).To(Succeed())
+		Expect(rrc.Status.State).To(Equal(promoterv1alpha1.ReleaseStateSuperseded))
+		Expect(rrc.Status.RestoreSha).To(Equal(mergeSha), "the request stays on the rollback it recorded")
 
 		Expect(gitOps.FetchNotes(ctx)).To(Succeed())
 		note, err := gitOps.GetHistoryNote(ctx, newRollback)
@@ -1803,6 +1888,19 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 		Expect(err).NotTo(HaveOccurred())
 		Expect(state.IsRestore).To(BeTrue())
 		Expect(state.Unblocked).To(BeFalse())
+	})
+
+	It("ends as released when it stamped the rollback but could not store that", func() {
+		Expect(release(mergedPR())).To(Succeed())
+		released, err := fetchPromotionHistoryNote(ctx, workDir, mergeSha)
+		Expect(err).NotTo(HaveOccurred())
+		rrc.Status.State = promoterv1alpha1.ReleaseStateReleasing
+
+		Expect(release(mergedPR())).To(Succeed())
+		Expect(rrc.Status.State).To(Equal(promoterv1alpha1.ReleaseStateReleased))
+		note, err := fetchPromotionHistoryNote(ctx, workDir, mergeSha)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(note).To(Equal(released), "the release stamp was rewritten")
 	})
 
 	It("writes nothing and is done when the rollback in force is already released", func() {
@@ -1821,9 +1919,9 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 			Name: "release-promotion-again", Namespace: "default",
 			Spec: rrc.Spec,
 		}
-		done, err := r.releaseRollback(ctx, again, ctp, gitOps)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(done).To(BeTrue(), "an already released rollback leaves nothing to do, so the object deletes itself")
+		Expect(r.releaseRollback(ctx, again, ctp, gitOps)).To(Succeed())
+		Expect(again.Status.State).To(Equal(promoterv1alpha1.ReleaseStateNothingToRelease),
+			"an already released rollback leaves nothing to do, so the object deletes itself")
 		Expect(again.Status.RestoreSha).To(BeEmpty(), "nothing is recorded for a rollback that needs no release")
 		Expect(recorder.Events).To(Receive(ContainSubstring(constants.RestoreAlreadyReleasedReason)))
 
@@ -1837,9 +1935,8 @@ var _ = Describe("ReleaseRestoredCommit on a merged promotion whose note is pend
 			Client:   ctrlfake.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build(),
 			Recorder: events.NewFakeRecorder(10),
 		}
-		done, err := r.releaseRollback(ctx, rrc, ctp, gitOps)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(done).To(BeFalse())
+		Expect(r.releaseRollback(ctx, rrc, ctp, gitOps)).To(Succeed())
+		Expect(rrc.Status.State).To(Equal(promoterv1alpha1.ReleaseStateReleasing))
 		Expect(rrc.Status.RestoreSha).To(Equal(mergeSha))
 		Expect(gitOps.FetchNotes(ctx)).To(Succeed())
 		note, err := gitOps.GetHistoryNote(ctx, mergeSha)

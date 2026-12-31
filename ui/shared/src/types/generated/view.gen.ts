@@ -1703,6 +1703,8 @@ export type components = {
             observedGeneration?: number;
             /** @description RestoreSha is the rollback commit this object releases: the one in force when the controller first found a held rollback. It is recorded before the release is written, so a retry never releases a rollback made later. Empty until then. */
             restoreSha?: string;
+            /** @description State is how far this request has got. It is releasing once the rollback to release is recorded in RestoreSha, and otherwise how the request ended: released, superseded, or nothing-to-release. Once it has ended, the object only deletes itself on the next reconcile, so a retry never releases a rollback made later. Empty until the controller has read the branch. */
+            state?: string;
         };
         /** @description ResponseOutputSpec holds the expression that extracts data from the HTTP response into ResponseOutput. */
         ResponseOutputSpec: {

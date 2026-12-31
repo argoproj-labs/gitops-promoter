@@ -18,6 +18,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	apiv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
@@ -32,6 +33,11 @@ type ReleaseRestoredCommitStatusApplyConfiguration struct {
 	// found a held rollback. It is recorded before the release is written, so a retry never releases a
 	// rollback made later. Empty until then.
 	RestoreSha *string `json:"restoreSha,omitempty"`
+	// State is how far this request has got. It is releasing once the rollback to release is recorded in
+	// RestoreSha, and otherwise how the request ended: released, superseded, or nothing-to-release. Once
+	// it has ended, the object only deletes itself on the next reconcile, so a retry never releases a
+	// rollback made later. Empty until the controller has read the branch.
+	State *apiv1alpha1.ReleaseState `json:"state,omitempty"`
 	// Conditions represent the latest available observations of an object's state.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 	// InstanceID mirrors metadata.labels[promoter.argoproj.io/instance-id] stamped on each
@@ -59,6 +65,14 @@ func (b *ReleaseRestoredCommitStatusApplyConfiguration) WithObservedGeneration(v
 // If called multiple times, the RestoreSha field is set to the value of the last call.
 func (b *ReleaseRestoredCommitStatusApplyConfiguration) WithRestoreSha(value string) *ReleaseRestoredCommitStatusApplyConfiguration {
 	b.RestoreSha = &value
+	return b
+}
+
+// WithState sets the State field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the State field is set to the value of the last call.
+func (b *ReleaseRestoredCommitStatusApplyConfiguration) WithState(value apiv1alpha1.ReleaseState) *ReleaseRestoredCommitStatusApplyConfiguration {
+	b.State = &value
 	return b
 }
 

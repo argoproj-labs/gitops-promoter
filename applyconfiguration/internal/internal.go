@@ -1705,6 +1705,11 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: restoreSha
       type:
         scalar: string
+    - name: state
+      type:
+        namedType: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseState
+- name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ReleaseState
+  scalar: string
 - name: com.github.argoproj-labs.gitops-promoter.api.v1alpha1.ResponseOutputSpec
   map:
     fields:

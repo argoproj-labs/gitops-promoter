@@ -42,6 +42,14 @@ type ReleaseRestoredCommitStatus struct {
 	// +kubebuilder:validation:Pattern=`^([a-f0-9]{40}|[a-f0-9]{64})$`
 	RestoreSha string `json:"restoreSha,omitempty"`
 
+	// State is how far this request has got. It is releasing once the rollback to release is recorded in
+	// RestoreSha, and otherwise how the request ended: released, superseded, or nothing-to-release. Once
+	// it has ended, the object only deletes itself on the next reconcile, so a retry never releases a
+	// rollback made later. Empty until the controller has read the branch.
+	// +optional
+	// +kubebuilder:validation:Enum=releasing;released;superseded;nothing-to-release
+	State ReleaseState `json:"state,omitempty"`
+
 	// Conditions represent the latest available observations of an object's state.
 	// +listType=map
 	// +listMapKey=type
@@ -57,6 +65,22 @@ type ReleaseRestoredCommitStatus struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$`
 	InstanceID *string `json:"instanceID,omitempty"`
 }
+
+// ReleaseState is how far a ReleaseRestoredCommit has got, from finding the rollback to its outcome.
+type ReleaseState string
+
+const (
+	// ReleaseStateReleasing indicates that the rollback to release is recorded and not released yet.
+	ReleaseStateReleasing ReleaseState = "releasing"
+	// ReleaseStateReleased indicates that the recorded rollback is released.
+	ReleaseStateReleased ReleaseState = "released"
+	// ReleaseStateSuperseded indicates that another rollback replaced the recorded one, so nothing was
+	// released.
+	ReleaseStateSuperseded ReleaseState = "superseded"
+	// ReleaseStateNothingToRelease indicates that no rollback was in force, or that it was already
+	// released before this request recorded it.
+	ReleaseStateNothingToRelease ReleaseState = "nothing-to-release"
+)
 
 // GetConditions returns the conditions of the ReleaseRestoredCommit.
 func (r *ReleaseRestoredCommit) GetConditions() *[]metav1.Condition {
@@ -84,6 +108,7 @@ func (r *ReleaseRestoredCommit) SetStatusInstanceID(v *string) {
 // namespace can release that environment, and the controller's git credentials perform the push.
 // +kubebuilder:printcolumn:name="Strategy",type=string,JSONPath=`.spec.promotionStrategyRef.name`
 // +kubebuilder:printcolumn:name="Branch",type=string,JSONPath=`.spec.branch`
+// +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.status.state`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 type ReleaseRestoredCommit struct {
 	metav1.TypeMeta   `json:",inline"`

@@ -86,6 +86,15 @@ ChangeTransferPolicy reports it as `status.restore.restoreSha`. The ReleaseResto
 `status.restoreSha` before it writes the release, and never releases a different one. The spec is immutable. See
 [Resuming promotion](advanced-usage/rolling-back.md#resuming-promotion).
 
+`status.state` is `releasing` once the rollback is recorded, and then how the request ended:
+
+- `released`: the recorded rollback is released.
+- `superseded`: another rollback replaced the recorded one, so nothing was released.
+- `nothing-to-release`: no rollback was in force, or it was already released.
+
+A request that has ended only deletes itself. If the delete fails, the retries do not read git again, so a rollback
+made in the meantime stays held.
+
 ```yaml
 {!internal/controller/testdata/ReleaseRestoredCommit.yaml!}
 ```

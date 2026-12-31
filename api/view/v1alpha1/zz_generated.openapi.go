@@ -5828,6 +5828,13 @@ func schema_argoproj_labs_gitops_promoter_api_v1alpha1_ReleaseRestoredCommitStat
 							Format:      "",
 						},
 					},
+					"state": {
+						SchemaProps: spec.SchemaProps{
+							Description: "State is how far this request has got. It is releasing once the rollback to release is recorded in RestoreSha, and otherwise how the request ended: released, superseded, or nothing-to-release. Once it has ended, the object only deletes itself on the next reconcile, so a retry never releases a rollback made later. Empty until the controller has read the branch.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
