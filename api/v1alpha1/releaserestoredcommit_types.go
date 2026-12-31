@@ -74,8 +74,8 @@ const (
 	ReleaseStateReleasing ReleaseState = "releasing"
 	// ReleaseStateReleased indicates that the recorded rollback is released.
 	ReleaseStateReleased ReleaseState = "released"
-	// ReleaseStateSuperseded indicates that another rollback replaced the recorded one, so nothing was
-	// released.
+	// ReleaseStateSuperseded indicates that another rollback replaced the recorded one before this request
+	// ended. The newer rollback was not released. The recorded one may have been, if storing that failed.
 	ReleaseStateSuperseded ReleaseState = "superseded"
 	// ReleaseStateNothingToRelease indicates that no rollback was in force, or that it was already
 	// released before this request recorded it.

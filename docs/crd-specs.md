@@ -89,7 +89,7 @@ ChangeTransferPolicy reports it as `status.restore.restoreSha`. The ReleaseResto
 `status.state` is `releasing` once the rollback is recorded, and then how the request ended:
 
 - `released`: the recorded rollback is released.
-- `superseded`: another rollback replaced the recorded one, so nothing was released.
+- `superseded`: another rollback replaced the recorded one before the request ended. The newer rollback was not released.
 - `nothing-to-release`: no rollback was in force, or it was already released.
 
 A request that has ended only deletes itself. If the delete fails, the retries do not read git again, so a rollback
