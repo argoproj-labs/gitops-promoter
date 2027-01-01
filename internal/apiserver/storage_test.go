@@ -87,6 +87,26 @@ var _ = Describe("REST storage", func() {
 			Expect(ok).To(BeTrue())
 			Expect(list.Items).To(BeEmpty())
 		})
+
+		It("serves an exact resourceVersion match only for the current resourceVersion", func() {
+			ctx := nsContext()
+			current := store.provider.currentResourceVersion()
+			obj, err := store.List(ctx, &metainternalversion.ListOptions{
+				ResourceVersion:      current,
+				ResourceVersionMatch: metav1.ResourceVersionMatchExact,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			list, ok := obj.(*viewv1alpha1.PromotionStrategyDetailsList)
+			Expect(ok).To(BeTrue())
+			Expect(list.ResourceVersion).To(Equal(current))
+
+			Expect(store.provider.reconcileKey(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testPSName})).To(Succeed())
+			_, err = store.List(ctx, &metainternalversion.ListOptions{
+				ResourceVersion:      current,
+				ResourceVersionMatch: metav1.ResourceVersionMatchExact,
+			})
+			Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "expected 410 Gone, got %v", err)
+		})
 	})
 
 	Describe("Watch", func() {
@@ -133,11 +153,51 @@ var _ = Describe("REST storage", func() {
 
 		It("skips the snapshot when a resourceVersion is supplied", func() {
 			ctx := nsContext()
-			w, err := store.Watch(ctx, &metainternalversion.ListOptions{ResourceVersion: "5"})
+			w, err := store.Watch(ctx, &metainternalversion.ListOptions{ResourceVersion: store.provider.currentResourceVersion()})
 			Expect(err).NotTo(HaveOccurred())
 			defer w.Stop()
 
 			Consistently(w.ResultChan(), 200*time.Millisecond).ShouldNot(Receive())
+		})
+
+		It("resumes from the resourceVersion of a list and streams the next delta", func() {
+			ctx := nsContext()
+			obj, err := store.List(ctx, &metainternalversion.ListOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			list, ok := obj.(*viewv1alpha1.PromotionStrategyDetailsList)
+			Expect(ok).To(BeTrue())
+
+			w, err := store.Watch(ctx, &metainternalversion.ListOptions{ResourceVersion: list.ResourceVersion})
+			Expect(err).NotTo(HaveOccurred())
+			defer w.Stop()
+
+			Expect(store.provider.reconcileKey(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testPSName})).To(Succeed())
+			var delta watch.Event
+			Eventually(w.ResultChan()).Should(Receive(&delta))
+			Expect(delta.Type).To(Equal(watch.Added))
+		})
+
+		It("returns 410 Gone for a resourceVersion from before a change it cannot replay", func() {
+			ctx := nsContext()
+			obj, err := store.List(ctx, &metainternalversion.ListOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			list, ok := obj.(*viewv1alpha1.PromotionStrategyDetailsList)
+			Expect(ok).To(BeTrue())
+
+			// A change lands between the list and the watch. No event history is
+			// kept, so a watch from the list's resourceVersion would miss it.
+			Expect(store.provider.reconcileKey(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testPSName})).To(Succeed())
+
+			_, err = store.Watch(ctx, &metainternalversion.ListOptions{ResourceVersion: list.ResourceVersion})
+			Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "expected 410 Gone, got %v", err)
+		})
+
+		It("returns 410 Gone for a resourceVersion from a previous apiserver process", func() {
+			ctx := nsContext()
+			// Resource versions restart at 1 with each process, so a client that
+			// watched the previous process can come back with a larger value.
+			_, err := store.Watch(ctx, &metainternalversion.ListOptions{ResourceVersion: "1234"})
+			Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "expected 410 Gone, got %v", err)
 		})
 
 		It("ends the initial events with an annotated bookmark for the watch-list protocol", func() {

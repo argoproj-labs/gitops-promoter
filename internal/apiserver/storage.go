@@ -91,12 +91,20 @@ func (r *REST) Get(ctx context.Context, name string, _ *metav1.GetOptions) (runt
 
 // List returns the bundles for the PromotionStrategies in the request namespace,
 // honoring the label selector and the metadata.name field selector. Unsupported
-// field selectors are rejected rather than silently ignored.
+// field selectors are rejected rather than silently ignored. An exact
+// resourceVersion match can only be served for the current resource version, since
+// bundles are built from the live cache and no older state is kept.
 func (r *REST) List(ctx context.Context, options *metainternalversion.ListOptions) (runtime.Object, error) {
 	namespace := genericapirequest.NamespaceValue(ctx)
 	name, err := nameFromFieldSelector(options)
 	if err != nil {
 		return nil, err
+	}
+	if options != nil && options.ResourceVersionMatch == metav1.ResourceVersionMatchExact {
+		if current := r.provider.currentResourceVersion(); options.ResourceVersion != current {
+			//nolint:wrapcheck // StatusError must be returned unwrapped for apiserver recognition
+			return nil, apierrors.NewResourceExpired(fmt.Sprintf("too old resource version: %s (%s)", options.ResourceVersion, current))
+		}
 	}
 	return r.provider.List(ctx, namespace, name, labelSelectorFromOptions(options))
 }
@@ -126,7 +134,11 @@ func (r *REST) Watch(ctx context.Context, options *metainternalversion.ListOptio
 	// apiserver's own isListWatchRequest gate: the watch handler installs its
 	// watchlist-complete hook only for that combination, and an annotated bookmark on
 	// any other request makes the handler invoke a nil hook and panic.
-	return r.provider.Watch(ctx, namespace, name, labelSelectorFromOptions(options), sendInitial, sendInitialEvents && allowWatchBookmarks)
+	var resourceVersion string
+	if options != nil {
+		resourceVersion = options.ResourceVersion
+	}
+	return r.provider.Watch(ctx, namespace, name, labelSelectorFromOptions(options), resourceVersion, sendInitial, sendInitialEvents && allowWatchBookmarks)
 }
 
 // labelSelectorFromOptions extracts the label selector, normalizing "everything"
