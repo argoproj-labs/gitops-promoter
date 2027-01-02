@@ -540,7 +540,7 @@ DEADCODE_VERSION ?= v0.52.0
 DEADCODE_FILTER ?= github.com/argoproj-labs/gitops-promoter/internal
 MOCKERY_VERSION ?= v3.8.1
 # nilaway has no tagged releases; pin a commit on main so cached CI binaries stay in sync (Renovate bumps it).
-NILAWAY_VERSION ?= 322dedfa8ef2201402ce13394cb54530d2729010
+NILAWAY_VERSION ?= 01c9d108e0a73d562ec3149ad910122c71424ab8
 GORELEASER_VERSION ?= v2.20.7
 
 .PHONY: kustomize
