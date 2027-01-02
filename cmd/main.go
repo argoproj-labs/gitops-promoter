@@ -289,9 +289,10 @@ func runController(
 	runCtx, shutdown := context.WithCancel(processSignalsCtx)
 
 	mcMgr, err := mcmanager.New(restConfig, provider, ctrl.Options{
-		Scheme: scheme,
-		Client: promotercache.ClientOptions(),
-		Cache:  cacheOpts,
+		Scheme:         scheme,
+		MapperProvider: promotercache.NewRESTMapper,
+		Client:         promotercache.ClientOptions(),
+		Cache:          cacheOpts,
 		Metrics: metricsserver.Options{
 			BindAddress:    metricsAddr,
 			SecureServing:  secureMetrics,
