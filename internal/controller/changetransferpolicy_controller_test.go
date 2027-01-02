@@ -1981,6 +1981,26 @@ var _ = Describe("ChangeTransferPolicy Controller", func() {
 							g.Expect(oldUIDs).To(HaveKey(stalePR.UID))
 							g.Expect(stalePR.Finalizers).To(ContainElement(promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer))
 						}
+						if faultsInjected {
+							// The policy gets stuck only if it creates the legacy-named PullRequest in the same reconcile
+							// that records the closed state. If an injected fault fails that apply, the next reconcile
+							// releases the other PullRequest first and the policy recovers with a single legacy-named
+							// PullRequest, so accept either outcome.
+							stuckOrRecovered := func(g Gomega) {
+								var prs promoterv1alpha1.PullRequestList
+								g.Expect(k8sClient.List(ctx, &prs, ctpPullRequestListOptions(changeTransferPolicy))).To(Succeed())
+								if len(prs.Items) == 1 {
+									g.Expect(prs.Items[0].Name).To(Equal(legacyName))
+									g.Expect(oldUIDs).NotTo(HaveKey(prs.Items[0].UID))
+									g.Expect(prs.Items[0].DeletionTimestamp.IsZero()).To(BeTrue())
+									return
+								}
+								stuck(g)
+							}
+							Eventually(stuckOrRecovered, constants.EventuallyTimeout).Should(Succeed())
+							Consistently(stuckOrRecovered, 5*time.Second).Should(Succeed())
+							return
+						}
 						Eventually(stuck, constants.EventuallyTimeout).Should(Succeed())
 						Consistently(stuck, 5*time.Second).Should(Succeed())
 						return
