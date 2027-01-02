@@ -114,7 +114,7 @@ var _ = Describe("Watch fan-out behavior", func() {
 
 			// A watch at a specific resourceVersion gets no initial snapshot; every
 			// event it sees is a delta.
-			w, err := store.Watch(nsContext(testNamespace), &metainternalversion.ListOptions{ResourceVersion: "5"})
+			w, err := store.Watch(nsContext(testNamespace), &metainternalversion.ListOptions{ResourceVersion: provider.currentResourceVersion()})
 			Expect(err).NotTo(HaveOccurred())
 			defer w.Stop()
 

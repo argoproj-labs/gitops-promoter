@@ -418,9 +418,20 @@ func (p *BundleProvider) List(ctx context.Context, namespace, name string, label
 // input queue — they are never dropped, no matter how many bundles exist — and a
 // per-watcher goroutine forwards them to the result channel as the watch handler
 // drains it.
-func (p *BundleProvider) Watch(ctx context.Context, namespace, name string, labelSelector labels.Selector, sendInitial, sendInitialEventsBookmark bool) (watch.Interface, error) {
+//
+// Without sendInitial the watch resumes from resourceVersion. The provider keeps no
+// event history and its resource versions restart at 1 with the process, so only the
+// current resource version can be resumed. Any other value is answered with 410 Gone,
+// which makes client-go reflectors re-list instead of waiting on a watch that has
+// already missed events.
+func (p *BundleProvider) Watch(ctx context.Context, namespace, name string, labelSelector labels.Selector, resourceVersion string, sendInitial, sendInitialEventsBookmark bool) (watch.Interface, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	if current := p.currentResourceVersion(); !sendInitial && resourceVersion != current {
+		//nolint:wrapcheck // StatusError must be returned unwrapped for apiserver recognition
+		return nil, apierrors.NewResourceExpired(fmt.Sprintf("too old resource version: %s (%s)", resourceVersion, current))
+	}
 
 	var initial []watch.Event
 	if sendInitial {
