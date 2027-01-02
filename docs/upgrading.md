@@ -77,6 +77,36 @@ To recover, for each affected ChangeTransferPolicy:
 The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
 pending promotion. Upgrading again later needs no action.
 
+## 0.51 — KubernetesResourceCommitStatus configuration section
+
+`ControllerConfiguration.spec.kubernetesResourceCommitStatus` is a new required section (like every other controller
+section). The installation manifests include it with the standard work-queue defaults, an empty `resources` list, and
+`templateCRDs: Enabled`. If you maintain your own ControllerConfiguration, add:
+
+```yaml
+spec:
+  kubernetesResourceCommitStatus:
+    workQueue:
+      maxConcurrentReconciles: 10
+      requeueDuration: "5m"
+      rateLimiter:
+        maxOf:
+          - bucket:
+              qps: 10
+              bucket: 100
+          - fastSlow:
+              fastDelay: "1s"
+              slowDelay: "5m"
+              maxFastAttempts: 3
+    resources: []
+    templateCRDs: Enabled
+```
+
+The controller ClusterRole gains `get`, `list`, `watch`, `create`, and `update` on `customresourcedefinitions` so it can
+generate the wrapped template CRDs for the kinds you list. Nothing is generated while `resources` is empty. The
+namespaced install bundle sets `templateCRDs: Disabled`. RBAC for the kinds you list (and their template kinds) is not
+generated; see [Kubernetes Resource Commit Status](gating-promotions/built-in-gates/kubernetes-resource-commit-status.md#rbac).
+
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from

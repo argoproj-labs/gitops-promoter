@@ -301,6 +301,15 @@ func KubeSafeUniqueName(name string) string {
 	return kubeSafeNameWithHash(s, s)
 }
 
+// KubeSafeUniqueNameWithMaxLength is KubeSafeUniqueName with a caller-supplied length limit instead of the
+// DNS-1123 subdomain maximum. Use validation.DNS1123LabelMaxLength (63) for kinds whose name is copied into
+// a label value, for example batch/v1 Job (batch.kubernetes.io/job-name). The hash still covers the full
+// sanitized input, so names that differ only in truncated characters stay distinct.
+func KubeSafeUniqueNameWithMaxLength(name string, limit int) string {
+	s := kubeSafeStem(name)
+	return kubeSafeNameWithHashLimited(s, s, limit)
+}
+
 // kubeSafeStem lowercases name and replaces each run of non-alphanumeric characters with '-'.
 func kubeSafeStem(name string) string {
 	return strings.ToLower(m1.ReplaceAllString(name, "-"))
@@ -309,13 +318,17 @@ func kubeSafeStem(name string) string {
 // kubeSafeNameWithHash returns "<stem>-<FNV-1a hash of hashInput>", with the stem trimmed and truncated so the
 // result is a DNS-1123 subdomain. stem must already be sanitized by kubeSafeStem.
 func kubeSafeNameWithHash(stem, hashInput string) string {
+	return kubeSafeNameWithHashLimited(stem, hashInput, validation.DNS1123SubdomainMaxLength)
+}
+
+// kubeSafeNameWithHashLimited is kubeSafeNameWithHash with a caller-supplied length limit.
+func kubeSafeNameWithHashLimited(stem, hashInput string, limit int) string {
 	h := fnv.New32a()
 	if _, err := h.Write([]byte(hashInput)); err != nil {
 		// hash.Hash.Write is documented to never return an error; this panic should never be reached.
 		panic(fmt.Sprintf("KubeSafeUniqueName: unexpected error writing to FNV hash: %v", err))
 	}
 	hash := strconv.FormatUint(uint64(h.Sum32()), 16)
-	limit := validation.DNS1123SubdomainMaxLength
 	if len(hash)+1 > limit {
 		return TruncateString(hash, limit)
 	}
