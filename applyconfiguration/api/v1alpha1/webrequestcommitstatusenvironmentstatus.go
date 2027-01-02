@@ -19,7 +19,7 @@ package v1alpha1
 
 import (
 	apiv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
-	v1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	v1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 )
 
 // WebRequestCommitStatusEnvironmentStatusApplyConfiguration represents a declarative configuration of the WebRequestCommitStatusEnvironmentStatus type for use
