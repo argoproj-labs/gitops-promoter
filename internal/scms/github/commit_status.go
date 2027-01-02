@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 	v1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -123,7 +123,7 @@ func (cs *CommitStatus) createCheckRun(ctx context.Context, commitStatus *promot
 	status := phaseToCheckRunStatus(commitStatus.Spec.Phase)
 
 	// Build create-specific options
-	checkRunOpts := github.CreateCheckRunOptions{
+	checkRunOpts := github.CreateCheckRunRequest{
 		Name:       commitStatus.Spec.Name,
 		HeadSHA:    commitStatus.Spec.Sha,
 		Status:     new(status),
@@ -171,8 +171,8 @@ func (cs *CommitStatus) updateCheckRun(ctx context.Context, commitStatus *promot
 	status := phaseToCheckRunStatus(commitStatus.Spec.Phase)
 
 	// Build update-specific options
-	updateOpts := github.UpdateCheckRunOptions{
-		Name:       commitStatus.Spec.Name,
+	updateOpts := github.UpdateCheckRunRequest{
+		Name:       new(commitStatus.Spec.Name),
 		Status:     new(status),
 		DetailsURL: buildDetailsURL(commitStatus.Spec.Url),
 		Output:     buildCheckRunOutput(ctx, commitStatus.Spec.Name, commitStatus.Spec.Description),
