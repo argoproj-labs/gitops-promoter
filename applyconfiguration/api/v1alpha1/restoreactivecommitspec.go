@@ -20,13 +20,9 @@ package v1alpha1
 // RestoreActiveCommitSpecApplyConfiguration represents a declarative configuration of the RestoreActiveCommitSpec type for use
 // with apply.
 //
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
-// RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. promotionStrategyRef,
-// branch, and sha are immutable: the restore runs once, and status.blockedDrySha is read from the
-// active tip it moved off of, so pointing an existing RestoreActiveCommit at a different sha,
-// strategy, or branch would lose track of what dry SHA it moved off. To restore something else, create a new
-// RestoreActiveCommit. blockEnvironment may change.
+// RestoreActiveCommitSpec defines the desired state of RestoreActiveCommit. The whole spec is
+// immutable: a RestoreActiveCommit performs one restore and then deletes itself. To restore
+// something else, create a new RestoreActiveCommit.
 type RestoreActiveCommitSpecApplyConfiguration struct {
 	// PromotionStrategyRef selects the PromotionStrategy that owns the environment to restore.
 	PromotionStrategyRef *ObjectReferenceApplyConfiguration `json:"promotionStrategyRef,omitempty"`
@@ -36,27 +32,16 @@ type RestoreActiveCommitSpecApplyConfiguration struct {
 	Branch *string `json:"branch,omitempty"`
 	// Sha is the hydrated commit to restore onto the active branch. It must already be in the active
 	// branch's history (the tip or one of its ancestors); any other commit is refused. A commit that
-	// carries Promoter-restored-from is itself a restore and is refused. Once the active tip already
-	// restores this sha and its note carries Promoter-restore-unblocked-at, another RestoreActiveCommit
-	// for the same sha deletes itself without writing a commit or changing that note, so it does not
-	// stay and block promotion. Otherwise the controller writes a new commit (the commit's tree, or only
-	// activePath when the policy sets
-	// one) parented on the current active tip and records a promotion-history note with
-	// Promoter-restored-from. When the active branch already has that content, nothing is written.
-	// The proposed branch is left as the hydrator wrote it. The ChangeTransferPolicy does not open
-	// a promotion pull request that would put the active branch's dry SHA back. A pull request
-	// for a different proposed dry SHA may open, but nothing is auto-merged while this
-	// RestoreActiveCommit exists. Deleting it lifts that block but does not by itself propose the
-	// blocked dry SHA again; see status.blockedDrySha.
-	// The restore runs once. Later promotions are left alone.
+	// carries Promoter-restored-from is itself a restore and is refused. The controller writes a new
+	// commit (the commit's tree, or only activePath when the policy sets one) parented on the current
+	// active tip, with a promotion-history note that carries Promoter-restored-from. When the active
+	// branch already has that content, nothing is written. The proposed branch is left as the hydrator
+	// wrote it.
+	//
+	// The restore holds the environment until it is released by pushing Promoter-restore-unblocked-at onto its note: nothing is
+	// auto-merged, and the dry SHAs the restore moved off of get no pull request. The hold is read from
+	// git, not from this object, which deletes itself once the restore is written.
 	Sha *string `json:"sha,omitempty"`
-	// BlockEnvironment blocks promotion for this environment while true. It defaults to true.
-	// Set it to false to stamp Promoter-restore-unblocked-at on the restore commit's promotion-history
-	// note and delete this object. Deleting it while the field is still true does not stamp that
-	// trailer, so deleting the PromotionStrategy cannot release the block. While the active tip is
-	// still a blocked restore, the ChangeTransferPolicy recreates this object (with the default true)
-	// so the field can be set false again.
-	BlockEnvironment *bool `json:"blockEnvironment,omitempty"`
 }
 
 // RestoreActiveCommitSpecApplyConfiguration constructs a declarative configuration of the RestoreActiveCommitSpec type for use with
@@ -86,13 +71,5 @@ func (b *RestoreActiveCommitSpecApplyConfiguration) WithBranch(value string) *Re
 // If called multiple times, the Sha field is set to the value of the last call.
 func (b *RestoreActiveCommitSpecApplyConfiguration) WithSha(value string) *RestoreActiveCommitSpecApplyConfiguration {
 	b.Sha = &value
-	return b
-}
-
-// WithBlockEnvironment sets the BlockEnvironment field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the BlockEnvironment field is set to the value of the last call.
-func (b *RestoreActiveCommitSpecApplyConfiguration) WithBlockEnvironment(value bool) *RestoreActiveCommitSpecApplyConfiguration {
-	b.BlockEnvironment = &value
 	return b
 }

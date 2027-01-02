@@ -34,8 +34,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
 	acv1alpha1 "github.com/argoproj-labs/gitops-promoter/applyconfiguration/api/v1alpha1"
@@ -47,6 +49,19 @@ import (
 )
 
 // RestoreActiveCommitReconciler reconciles a RestoreActiveCommit object.
+//
+// A RestoreActiveCommit is a one-shot git operation. It writes the restore commit and its
+// promotion-history note, records the result in status, and deletes itself on the next pass. The hold
+// the restore puts on the environment lives in git and is lifted by pushing Promoter-restore-unblocked-at onto that note.
+//
+// Two finalizers sit on every RestoreActiveCommit, and each controller removes only its own. This
+// controller adds both before any git work, so the ChangeTransferPolicy sees every restore whatever
+// order the two controllers run in:
+//   - RestoreActiveCommitFinalizer is this controller's. It is removed once the object is terminating.
+//     Reconciles of one object never overlap, so its removal means no restore write is in flight.
+//   - ChangeTransferPolicyRestoreFinalizer is the ChangeTransferPolicy's. The policy holds every pull
+//     request and auto-merge while it is present, and removes it once its persisted status has caught
+//     up with status.activeSha (see ChangeTransferPolicyReconciler.releaseRestoreActiveCommits).
 type RestoreActiveCommitReconciler struct {
 	client.Client
 	Scheme      *runtime.Scheme
@@ -54,8 +69,9 @@ type RestoreActiveCommitReconciler struct {
 	SettingsMgr *settings.Manager
 }
 
-// +kubebuilder:rbac:groups=promoter.argoproj.io,resources=restoreactivecommits,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=promoter.argoproj.io,resources=restoreactivecommits,verbs=get;list;watch;update;patch;delete
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=restoreactivecommits/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=promoter.argoproj.io,resources=restoreactivecommits/finalizers,verbs=update
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=promotionstrategies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=changetransferpolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=promoter.argoproj.io,resources=gitrepositories,verbs=get;list;watch
@@ -64,21 +80,10 @@ type RestoreActiveCommitReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // Reconcile resolves spec.promotionStrategyRef and spec.branch to that environment's
-// ChangeTransferPolicy, makes the policy the owner of this RestoreActiveCommit, and restores the policy's
-// active branch to spec.sha exactly once. A successful status (status.restoredFrom == spec.sha) is
-// not repeated, so a later promotion is not overwritten when this resource is reconciled again. A
-// spec.sha that carries Promoter-restored-from is refused. When the active tip already restores
-// spec.sha and its note carries Promoter-restore-unblocked-at, this object deletes itself and
-// leaves that note unchanged, so it does not stay pending and block promotion. status.blockedDrySha
-// is the dry SHA that was on the active branch; the
-// ChangeTransferPolicy does not open a pull request that would put it
-// back while the restore commit's note lacks Promoter-restore-unblocked-at. A pull request for a different
-// proposed dry SHA may open, but nothing is auto-merged until that trailer is written. Setting
-// spec.blockEnvironment to false (it defaults to true) deletes this resource. The finalizer then
-// stamps Promoter-restore-unblocked-at before the object can disappear. Deleting it while the field
-// is still true does not stamp the trailer, so deleting the PromotionStrategy cannot release the
-// hold. It does not by itself propose the blocked dry SHA again: see
-// ChangeTransferPolicyReconciler.skipPullRequestAfterRevert.
+// ChangeTransferPolicy, adds both finalizers, restores the policy's active branch to spec.sha once,
+// records status.activeSha, and deletes the object on the following pass. Every outcome that reaches
+// git records status.activeSha the same way: a written restore, a restore already released (nothing
+// written), and an active branch that already had spec.sha's content (nothing written).
 func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling RestoreActiveCommit")
@@ -98,7 +103,14 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, fmt.Errorf("failed to get RestoreActiveCommit: %w", err)
 	}
 
-	if deleted, err := r.handleFinalizer(ctx, &rc); err != nil || deleted {
+	if !rc.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.releaseFinalizers(ctx, &rc)
+	}
+
+	// Both finalizers before any git work, so the ChangeTransferPolicy's hold covers the push and the
+	// policy records the result before the object can disappear. This runs before RemoveReadyCondition
+	// because the update response replaces rc, status included.
+	if err := r.addFinalizers(ctx, &rc); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -108,30 +120,39 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 
-	ctp, err := r.resolveChangeTransferPolicy(ctx, &rc)
+	ctp, err := changeTransferPolicyForEnvironment(ctx, r.Client, rc.Namespace, rc.Spec.PromotionStrategyRef.Name, rc.Spec.Branch)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Owner reference first, before any git work: it ties the gate to the policy for garbage collection
-	// and for the ChangeTransferPolicy controller's watch, and must exist even when the restore fails.
+	// Owner reference first: deleting the policy garbage-collects its RestoreActiveCommits.
 	if err := r.applyOwnerReference(ctx, &rc, ctp); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if rc.Status.RestoredFrom == rc.Spec.Sha {
-		if rc.Spec.BlocksEnvironment() {
-			logger.V(4).Info("restore already applied", "sha", rc.Spec.Sha, "activeSha", rc.Status.ActiveSha)
-			return r.requeueResult(ctx)
+	if rc.Status.ActiveSha != "" {
+		// The result was persisted on the previous pass. The ChangeTransferPolicy's finalizer keeps the
+		// object until the policy's status has caught up with it.
+		logger.Info("Restore recorded; deleting RestoreActiveCommit", "activeSha", rc.Status.ActiveSha)
+		if err := r.Delete(ctx, &rc); err != nil && !k8s_errors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("failed to delete RestoreActiveCommit after its restore was recorded: %w", err)
 		}
-		return r.unblockAndSelfDelete(ctx, &rc)
+		return ctrl.Result{}, nil
 	}
+
+	return r.restore(ctx, &rc, ctp)
+}
+
+// restore writes the restore commit and records status.activeSha. It requeues so the next pass deletes
+// the object after the status apply at the end of this reconcile has stored the result. A status write
+// does not change the generation, so without the requeue nothing would wake this object again.
+func (r *RestoreActiveCommitReconciler) restore(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
 
 	scmProvider, secret, gitRepo, err := utils.GetScmProviderSecretAndGitRepositoryFromRepositoryReference(ctx, r.Client, r.SettingsMgr, ctp.Spec.RepositoryReference, ctp)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
 	}
-
 	gitAuthProvider, err := gitauth.CreateGitOperationsProvider(ctx, r.Client, scmProvider, secret, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
@@ -140,7 +161,7 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	// the restore clone independent of the policy's long-lived clone of the same repo. The restore
 	// runs once, so the clone is removed when this reconcile ends rather than kept for the life of
 	// the process.
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, rc.Namespace+"/"+rc.Name+"-revert")
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, "restore/"+rc.Namespace+"/"+rc.Name)
 	defer func() {
 		if rmErr := gitOperations.RemoveClone(); rmErr != nil {
 			logger.Error(rmErr, "failed to remove RestoreActiveCommit clone")
@@ -151,190 +172,108 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	restored, err := gitOperations.RestoreActiveBranch(ctx, ctp.Spec.ActiveBranch, ctp.Spec.ActivePath, rc.Spec.Sha)
-	if err != nil {
-		var released *git.RestoreAlreadyReleasedError
-		if errors.As(err, &released) {
-			// The tip was unblocked before this object recorded a restore. Deleting it (while
-			// spec.blockEnvironment is still true) leaves the existing stamp in place. A pending
-			// object would block promotion even though the note already released the gate.
-			return r.deleteAlreadyReleased(ctx, &rc, released.ActiveTip)
-		}
+	var released *git.RestoreAlreadyReleasedError
+	switch {
+	case errors.As(err, &released):
+		// The same restore is already in force and was released. Nothing is written, and the existing
+		// stamp stays. The object finishes like any other restore.
+		rc.Status.ActiveSha = released.RestoreSha
+		r.Recorder.Eventf(rc, nil, "Normal", constants.RestoreAlreadyReleasedReason, "Restoring", constants.RestoreAlreadyReleasedMessage, released.RestoreSha)
+	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("failed to restore %q to %q: %w", ctp.Spec.ActiveBranch, rc.Spec.Sha, err)
+	case restored.Unchanged:
+		rc.Status.ActiveSha = restored.ActiveSha
+		r.Recorder.Eventf(rc, nil, "Normal", constants.AlreadyRestoredReason, "Restoring", constants.AlreadyRestoredMessage, ctp.Spec.ActiveBranch, rc.Spec.Sha, restored.ActiveSha)
+	default:
+		rc.Status.ActiveSha = restored.ActiveSha
+		rc.Status.BlockedDrySha = restored.BlockedDrySha
+		r.Recorder.Eventf(rc, nil, "Normal", constants.RestoredReason, "Restoring", constants.RestoredMessage, ctp.Spec.ActiveBranch, rc.Spec.Sha, restored.ActiveSha)
 	}
-
-	rc.Status.ActiveSha = restored.ActiveSha
-	rc.Status.BlockedDrySha = restored.BlockedDrySha
-	rc.Status.RestoredFrom = rc.Spec.Sha
-
-	if restored.Unchanged {
-		r.Recorder.Eventf(&rc, nil, "Normal", "AlreadyRestored", "Restoring", "%s already matches %s at %s; nothing was written", ctp.Spec.ActiveBranch, rc.Spec.Sha, restored.ActiveSha)
-	} else {
-		r.Recorder.Eventf(&rc, nil, "Normal", "Restored", "Restoring", "Restored %s to %s as %s", ctp.Spec.ActiveBranch, rc.Spec.Sha, restored.ActiveSha)
-	}
-	// blockEnvironment false deletes on the next pass, after this status is stored, so the
-	// finalizer observes activeSha and stamps the note before the object disappears.
-	return r.requeueResult(ctx)
+	return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 }
 
-// deleteAlreadyReleased removes a RestoreActiveCommit whose target is already the active tip and
-// whose note already carries Promoter-restore-unblocked-at. spec.blockEnvironment is still true, so
-// the finalizer does not write the note again. The existing stamp stays.
-func (r *RestoreActiveCommitReconciler) deleteAlreadyReleased(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit, activeTip string) (ctrl.Result, error) {
-	log.FromContext(ctx).Info("Active tip already carries Promoter-restore-unblocked-at; deleting RestoreActiveCommit",
-		"activeTip", activeTip, "sha", rc.Spec.Sha)
-	r.Recorder.Eventf(rc, nil, "Normal", constants.RestoreAlreadyReleasedReason, "Deleting", constants.RestoreAlreadyReleasedMessage, rc.Name, activeTip)
-	if err := r.Delete(ctx, rc); err != nil && !k8s_errors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("failed to delete RestoreActiveCommit for already-unblocked tip %q: %w", activeTip, err)
-	}
-	return ctrl.Result{}, nil
-}
-
-// unblockAndSelfDelete stamps Promoter-restore-unblocked-at then deletes the RestoreActiveCommit.
-// Stamping first keeps a ChangeTransferPolicy reconcile in this window from adopting a second
-// object against a still-blocked note. The finalizer stamps again, idempotently, and will not
-// release until that write has succeeded.
-func (r *RestoreActiveCommitReconciler) unblockAndSelfDelete(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) (ctrl.Result, error) {
-	if err := r.unblockRestoreOnDelete(ctx, rc); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.Delete(ctx, rc); err != nil && !k8s_errors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("failed to delete RestoreActiveCommit after blockEnvironment was set false: %w", err)
-	}
-	return ctrl.Result{}, nil
-}
-
-// handleFinalizer keeps RestoreActiveCommitFinalizer on the resource until deletion. When
-// spec.blockEnvironment is false the finalizer stamps Promoter-restore-unblocked-at before it
-// releases, so a self-delete cannot drop the object ahead of the note. A delete while the field
-// is still true releases without writing. The first bool is true when Reconcile should not run
-// the restore path (the resource is terminating).
-func (r *RestoreActiveCommitReconciler) handleFinalizer(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) (bool, error) {
-	finalizer := promoterv1alpha1.RestoreActiveCommitFinalizer
-
-	if rc.DeletionTimestamp.IsZero() {
-		if !controllerutil.AddFinalizer(rc, finalizer) {
-			// Already has the finalizer.
-			return false, nil
-		}
-
-		// A single attempt, not a Get-retry loop: on conflict Reconcile returns the error and the
-		// standard workqueue rate limiter retries with a fresh top-level Get on the next Reconcile
-		// call. Re-Getting here would overwrite rc -- including status.conditions, which Reconcile
-		// already reset via RemoveReadyCondition -- with whatever was last persisted, silently
-		// reintroducing a stale Ready condition from an earlier failed reconcile.
-		if err := r.Update(ctx, rc); err != nil {
-			return false, fmt.Errorf("failed to add finalizer: %w", err)
-		}
-		return false, nil
-	}
-
-	if !controllerutil.ContainsFinalizer(rc, finalizer) {
-		return true, nil
-	}
-
-	if !rc.Spec.BlocksEnvironment() {
-		if err := r.unblockRestoreOnDelete(ctx, rc); err != nil {
-			return false, err
-		}
-	}
-
-	// A single attempt, not a Get-retry loop: see the add-finalizer path above.
-	if controllerutil.RemoveFinalizer(rc, finalizer) {
-		if err := r.Update(ctx, rc); err != nil {
-			return true, fmt.Errorf("failed to remove finalizer: %w", err)
-		}
-	}
-	return true, nil
-}
-
-// unblockRestoreOnDelete stamps Promoter-restore-unblocked-at on the restore commit when a
-// successful restore was recorded and spec.blockEnvironment is false. When the ChangeTransferPolicy
-// is already gone the git write is skipped so the finalizer can still release.
-func (r *RestoreActiveCommitReconciler) unblockRestoreOnDelete(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) error {
-	logger := log.FromContext(ctx)
-	if rc.Status.RestoredFrom != rc.Spec.Sha || rc.Status.ActiveSha == "" {
-		logger.Info("RestoreActiveCommit deleted before a restore was recorded; nothing to unblock")
+// addFinalizers adds this controller's finalizer and the ChangeTransferPolicy's in one update. A
+// single attempt, not a Get-retry loop: on conflict Reconcile returns the error and the standard
+// workqueue rate limiter retries with a fresh top-level Get on the next Reconcile call.
+func (r *RestoreActiveCommitReconciler) addFinalizers(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) error {
+	addedOwn := controllerutil.AddFinalizer(rc, promoterv1alpha1.RestoreActiveCommitFinalizer)
+	addedPolicy := controllerutil.AddFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer)
+	if !addedOwn && !addedPolicy {
 		return nil
 	}
-
-	ctp, err := r.changeTransferPolicyForUnblock(ctx, rc)
-	if err != nil {
-		if k8s_errors.IsNotFound(err) {
-			logger.Info("ChangeTransferPolicy or PromotionStrategy gone; skipping Promoter-restore-unblocked-at", "error", err)
-			return nil
-		}
-		return fmt.Errorf("failed to resolve ChangeTransferPolicy for unblock: %w", err)
-	}
-
-	scmProvider, secret, gitRepo, err := utils.GetScmProviderSecretAndGitRepositoryFromRepositoryReference(ctx, r.Client, r.SettingsMgr, ctp.Spec.RepositoryReference, ctp)
-	if err != nil {
-		return fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
-	}
-	gitAuthProvider, err := gitauth.CreateGitOperationsProvider(ctx, r.Client, scmProvider, secret, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
-	if err != nil {
-		return fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
-	}
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, rc.Namespace+"/"+rc.Name+"-revert")
-	defer func() {
-		if rmErr := gitOperations.RemoveClone(); rmErr != nil {
-			logger.Error(rmErr, "failed to remove RestoreActiveCommit clone during unblock")
-		}
-	}()
-	if err := gitOperations.CloneRepo(ctx); err != nil {
-		return fmt.Errorf("failed to clone repo %q for unblock: %w", ctp.Spec.RepositoryReference.Name, err)
-	}
-	if err := gitOperations.FetchNotes(ctx); err != nil {
-		return fmt.Errorf("failed to fetch git notes for unblock: %w", err)
-	}
-
-	wrote, err := gitOperations.UnblockRestore(ctx, rc.Status.ActiveSha, time.Now())
-	if err != nil {
-		return fmt.Errorf("failed to stamp Promoter-restore-unblocked-at on %q: %w", rc.Status.ActiveSha, err)
-	}
-	if wrote {
-		r.Recorder.Eventf(rc, nil, "Normal", "RestoreUnblocked", "Unblocking", "Stamped Promoter-restore-unblocked-at on %s so promotion may resume", rc.Status.ActiveSha)
+	if err := r.Update(ctx, rc); err != nil {
+		return fmt.Errorf("failed to add finalizers: %w", err)
 	}
 	return nil
 }
 
-// changeTransferPolicyForUnblock loads the ChangeTransferPolicy named for this RestoreActiveCommit's
-// strategy and branch without requiring the branch to still be listed on the PromotionStrategy.
-func (r *RestoreActiveCommitReconciler) changeTransferPolicyForUnblock(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) (*promoterv1alpha1.ChangeTransferPolicy, error) {
-	if rc.Spec.PromotionStrategyRef.Name == "" || rc.Spec.Branch == "" {
-		return nil, fmt.Errorf("RestoreActiveCommit %q has empty promotionStrategyRef or branch", rc.Name)
+// releaseFinalizers runs on a terminating RestoreActiveCommit. It removes this controller's finalizer,
+// which tells the ChangeTransferPolicy that no restore write is in flight. Nothing is written to git on
+// delete, so deleting an object before it recorded status.activeSha cancels the restore.
+//
+// The ChangeTransferPolicy's finalizer is removed here too when the policy can no longer release it:
+// the policy is gone, or it is the owner of this object and is itself being deleted. A terminating
+// policy skips its normal reconcile, so it never records the restore or releases the finalizer. Under
+// foreground deletion it also stays until this object, its dependent, is gone, so waiting for it
+// would leave both terminating forever.
+func (r *RestoreActiveCommitReconciler) releaseFinalizers(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) error {
+	changed := controllerutil.RemoveFinalizer(rc, promoterv1alpha1.RestoreActiveCommitFinalizer)
+
+	if controllerutil.ContainsFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer) {
+		ctpName := changeTransferPolicyNameForRevert(rc)
+		ctp := &promoterv1alpha1.ChangeTransferPolicy{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: ctpName}, ctp)
+		switch {
+		case k8s_errors.IsNotFound(err):
+			log.FromContext(ctx).Info("ChangeTransferPolicy is gone; removing its finalizer from the RestoreActiveCommit", "changeTransferPolicy", ctpName)
+			changed = controllerutil.RemoveFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer) || changed
+		case err != nil:
+			return fmt.Errorf("failed to get ChangeTransferPolicy %q: %w", ctpName, err)
+		case !ctp.DeletionTimestamp.IsZero() && ownedBy(rc, ctp):
+			log.FromContext(ctx).Info("ChangeTransferPolicy that owns the RestoreActiveCommit is being deleted; removing its finalizer from the RestoreActiveCommit", "changeTransferPolicy", ctpName)
+			changed = controllerutil.RemoveFinalizer(rc, promoterv1alpha1.ChangeTransferPolicyRestoreFinalizer) || changed
+		default:
+			// The ChangeTransferPolicy is live, or is a different object from the one that owns this
+			// RestoreActiveCommit, and releases its finalizer itself.
+		}
 	}
-	ctpName := utils.ChangeTransferPolicyNameForEnvironment(rc.Spec.PromotionStrategyRef.Name, rc.Spec.Branch)
-	ctp := &promoterv1alpha1.ChangeTransferPolicy{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: ctpName}, ctp); err != nil {
-		return nil, fmt.Errorf("failed to get ChangeTransferPolicy %q: %w", ctpName, err)
+
+	if !changed {
+		return nil
 	}
-	return ctp, nil
+	// A single attempt, not a Get-retry loop: see addFinalizers.
+	if err := r.Update(ctx, rc); err != nil && !k8s_errors.IsNotFound(err) {
+		return fmt.Errorf("failed to remove finalizers: %w", err)
+	}
+	return nil
 }
 
-// requeueResult schedules the next reconcile from ControllerConfiguration. The git restore itself
-// still runs once: a later pass returns before cloning when status.restoredFrom already matches spec.sha.
-func (r *RestoreActiveCommitReconciler) requeueResult(ctx context.Context) (ctrl.Result, error) {
-	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.RestoreActiveCommitConfiguration](ctx, r.SettingsMgr)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get requeue duration for RestoreActiveCommit: %w", err)
+// ownedBy reports whether rc has an owner reference to ctp itself, matched by UID so a policy
+// re-created under the same name is not taken for the one that owned rc.
+func ownedBy(rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
+	for i := range rc.OwnerReferences {
+		if rc.OwnerReferences[i].UID == ctp.UID {
+			return true
+		}
 	}
-	return ctrl.Result{RequeueAfter: requeueDuration}, nil
+	return false
 }
 
-// resolveChangeTransferPolicy loads the PromotionStrategy and the ChangeTransferPolicy the strategy
-// controller created for spec.branch.
-func (r *RestoreActiveCommitReconciler) resolveChangeTransferPolicy(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit) (*promoterv1alpha1.ChangeTransferPolicy, error) {
+// changeTransferPolicyForEnvironment loads the PromotionStrategy named psName and the
+// ChangeTransferPolicy the strategy controller created for branch, which is how a
+// RestoreActiveCommit names its environment.
+func changeTransferPolicyForEnvironment(ctx context.Context, c client.Client, namespace, psName, branch string) (*promoterv1alpha1.ChangeTransferPolicy, error) {
 	ps := &promoterv1alpha1.PromotionStrategy{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: rc.Spec.PromotionStrategyRef.Name}, ps); err != nil {
-		return nil, fmt.Errorf("failed to get PromotionStrategy %q: %w", rc.Spec.PromotionStrategyRef.Name, err)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: psName}, ps); err != nil {
+		return nil, fmt.Errorf("failed to get PromotionStrategy %q: %w", psName, err)
 	}
-	if !strategyHasBranch(ps, rc.Spec.Branch) {
-		return nil, fmt.Errorf("branch %q is not an environment on PromotionStrategy %q", rc.Spec.Branch, ps.Name)
+	if !strategyHasBranch(ps, branch) {
+		return nil, fmt.Errorf("branch %q is not an environment on PromotionStrategy %q", branch, ps.Name)
 	}
-	ctpName := utils.ChangeTransferPolicyNameForEnvironment(ps.Name, rc.Spec.Branch)
+	ctpName := utils.ChangeTransferPolicyNameForEnvironment(ps.Name, branch)
 	ctp := &promoterv1alpha1.ChangeTransferPolicy{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: rc.Namespace, Name: ctpName}, ctp); err != nil {
-		return nil, fmt.Errorf("failed to get ChangeTransferPolicy %q for PromotionStrategy %q branch %q: %w", ctpName, ps.Name, rc.Spec.Branch, err)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ctpName}, ctp); err != nil {
+		return nil, fmt.Errorf("failed to get ChangeTransferPolicy %q for PromotionStrategy %q branch %q: %w", ctpName, ps.Name, branch, err)
 	}
 	return ctp, nil
 }
@@ -398,18 +337,48 @@ func (r *RestoreActiveCommitReconciler) SetupWithManager(ctx context.Context, mg
 		For(&promoterv1alpha1.RestoreActiveCommit{}, builder.WithPredicates(predicate.Or(
 			predicate.GenerationChangedPredicate{},
 			// deletionTimestamp is metadata, so generation does not change when a delete is requested.
-			// Without this, a terminating RestoreActiveCommit would never run the finalizer that
-			// stamps Promoter-restore-unblocked-at when spec.blockEnvironment is false.
+			// Without this, a terminating RestoreActiveCommit would never release its own finalizer.
 			predicate.Funcs{
 				UpdateFunc: func(e event.UpdateEvent) bool {
 					return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
 				},
 			},
 		))).
+		// A terminating RestoreActiveCommit waits on its ChangeTransferPolicy (see releaseFinalizers).
+		// When that policy starts terminating or is removed nothing changes on the RestoreActiveCommit,
+		// so without this watch it would wait for the next resync.
+		Watches(&promoterv1alpha1.ChangeTransferPolicy{}, handler.EnqueueRequestsFromMapFunc(r.terminatingRestoreActiveCommitsForPolicy),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc:  func(event.CreateEvent) bool { return false },
+				GenericFunc: func(event.GenericEvent) bool { return false },
+				DeleteFunc:  func(event.DeleteEvent) bool { return true },
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
+				},
+			})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: rateLimiter}).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("failed to create controller: %w", err)
 	}
 	return nil
+}
+
+// terminatingRestoreActiveCommitsForPolicy maps a ChangeTransferPolicy to the RestoreActiveCommits that
+// select it and are being deleted: the ones that may be waiting on it to release its finalizer.
+func (r *RestoreActiveCommitReconciler) terminatingRestoreActiveCommitsForPolicy(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &promoterv1alpha1.RestoreActiveCommitList{}
+	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "failed to list RestoreActiveCommits for ChangeTransferPolicy", "changeTransferPolicy", obj.GetName())
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		rc := &list.Items[i]
+		if rc.DeletionTimestamp.IsZero() || changeTransferPolicyNameForRevert(rc) != obj.GetName() {
+			continue
+		}
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(rc)})
+	}
+	return requests
 }

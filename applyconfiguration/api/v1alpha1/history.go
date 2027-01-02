@@ -49,10 +49,10 @@ type HistoryApplyConfiguration struct {
 	// restored version and describe the original promotion, not the restore. active.hydrated is the restore commit
 	// itself, so active.hydrated.commitTime is when the restore was written.
 	RestoredFrom *string `json:"restoredFrom,omitempty"`
-	// RestoreUnblockedAt is set on a restore entry once spec.blockEnvironment is false and the controller
-	// has stamped Promoter-restore-unblocked-at on the restore commit's promotion-history note (RFC 3339).
-	// While restoredFrom is set and this field is empty, auto-merge is blocked and the dry SHA the restore
-	// moved off of is blocked from opening a pull request.
+	// RestoreUnblockedAt is Promoter-restore-unblocked-at from the restore commit's promotion-history note
+	// (RFC 3339): when the rollback was released, pushed by hand. While the restore is
+	// in force and this field is empty, auto-merge is blocked. The dry SHAs the restore moved off of stay
+	// blocked from opening a pull request either way.
 	RestoreUnblockedAt *v1.Time `json:"restoreUnblockedAt,omitempty"`
 }
 

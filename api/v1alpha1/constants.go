@@ -71,11 +71,19 @@ const ScmProviderSecretFinalizer = "scmprovider.promoter.argoproj.io/secret-fina
 // ClusterScmProviderSecretFinalizer prevents deletion of Secret while ClusterScmProvider references it
 const ClusterScmProviderSecretFinalizer = "clusterscmprovider.promoter.argoproj.io/secret-finalizer"
 
-// RestoreActiveCommitFinalizer holds deletion until, when spec.blockEnvironment is false, the controller
-// has stamped Promoter-restore-unblocked-at on the restore commit. A delete while the field is still
-// true (for example garbage collection after the PromotionStrategy is deleted) removes the finalizer
-// without writing the note.
+// RestoreActiveCommitFinalizer is the RestoreActiveCommit controller's own finalizer. The controller
+// removes it once the object is terminating. Reconciles of one object never overlap, so its removal
+// tells the ChangeTransferPolicy that no restore write for this object is still in flight. Nothing is
+// written to git on delete.
 const RestoreActiveCommitFinalizer = "restoreactivecommit.promoter.argoproj.io/finalizer"
+
+// ChangeTransferPolicyRestoreFinalizer is owned by the ChangeTransferPolicy but added to a
+// RestoreActiveCommit by the RestoreActiveCommit controller before it does any git work, so the policy
+// sees every restore whatever order the two controllers run in. The ChangeTransferPolicy removes it
+// once the RestoreActiveCommit is terminating, its own finalizer is gone, and the policy's persisted
+// status has caught up with status.activeSha (or nothing was recorded). Until then the policy holds
+// every pull request and auto-merge in the environment.
+const ChangeTransferPolicyRestoreFinalizer = "changetransferpolicy.promoter.argoproj.io/restore-active-commit"
 
 // InstanceIDLabel partitions resources between multiple controller installs sharing an API server.
 // Each install configures ControllerConfiguration.spec.instanceID (exact label match) or leaves it

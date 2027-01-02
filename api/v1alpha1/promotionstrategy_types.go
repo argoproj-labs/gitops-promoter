@@ -236,6 +236,11 @@ type EnvironmentStatus struct {
 	// PullRequest is the state of the pull request that was created for this environment.
 	PullRequest *PullRequestCommonStatus `json:"pullRequest,omitempty"`
 
+	// Restore is the rollback state of this environment, copied from its ChangeTransferPolicy's
+	// status.restore. Nil when no rollback is in force and no RestoreActiveCommit is pending.
+	// +optional
+	Restore *ChangeTransferPolicyRestoreStatus `json:"restore,omitempty"`
+
 	// LastHealthyDryShas is a list of dry commits that were observed to be healthy in the environment.
 	// +kubebuilder:validation:Optional
 	LastHealthyDryShas []HealthyDryShas `json:"lastHealthyDryShas"`

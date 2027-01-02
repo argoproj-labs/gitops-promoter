@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	_ "embed"
+	stderrors "errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,9 +28,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	promoterv1alpha1 "github.com/argoproj-labs/gitops-promoter/api/v1alpha1"
+	"github.com/argoproj-labs/gitops-promoter/internal/git"
 	"github.com/argoproj-labs/gitops-promoter/internal/types/constants"
 	"github.com/argoproj-labs/gitops-promoter/internal/utils"
 )
@@ -233,6 +234,22 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 			promoterv1alpha1.ChangeTransferPolicyStatus{},
 			true,
 		),
+		Entry("fires when status.restore changes, such as a release",
+			promoterv1alpha1.ChangeTransferPolicyStatus{
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", State: promoterv1alpha1.RestoreStateRestored},
+			},
+			promoterv1alpha1.ChangeTransferPolicyStatus{
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", State: promoterv1alpha1.RestoreStateReleased},
+			},
+			true,
+		),
+		Entry("fires when a rollback is first recorded in status.restore",
+			promoterv1alpha1.ChangeTransferPolicyStatus{},
+			promoterv1alpha1.ChangeTransferPolicyStatus{
+				Restore: &promoterv1alpha1.ChangeTransferPolicyRestoreStatus{RestoreSha: "abc", State: promoterv1alpha1.RestoreStateRestored},
+			},
+			true,
+		),
 		Entry("filters out proposed-side churn",
 			promoterv1alpha1.ChangeTransferPolicyStatus{
 				Proposed: promoterv1alpha1.CommitBranchState{Hydrated: promoterv1alpha1.CommitShaState{Sha: "abc"}},
@@ -244,67 +261,56 @@ var _ = Describe("ChangeTransferPolicyHistory Controller", func() {
 		),
 	)
 
-	Describe("restoreActiveCommitEnqueuesChangeTransferPolicyHistoryPredicate", func() {
-		p := restoreActiveCommitEnqueuesChangeTransferPolicyHistoryPredicate()
-
-		It("ignores creates", func() {
-			Expect(p.Create(event.CreateEvent{Object: &promoterv1alpha1.RestoreActiveCommit{}})).To(BeFalse())
-		})
-
-		It("wakes on delete", func() {
-			Expect(p.Delete(event.DeleteEvent{Object: &promoterv1alpha1.RestoreActiveCommit{}})).To(BeTrue())
-		})
-
-		It("ignores generic events", func() {
-			Expect(p.Generic(event.GenericEvent{Object: &promoterv1alpha1.RestoreActiveCommit{}})).To(BeFalse())
-		})
-
-		DescribeTable("updates",
-			func(oldRestoredFrom, newRestoredFrom string, expected bool) {
-				e := event.UpdateEvent{
-					ObjectOld: &promoterv1alpha1.RestoreActiveCommit{Status: promoterv1alpha1.RestoreActiveCommitStatus{RestoredFrom: oldRestoredFrom}},
-					ObjectNew: &promoterv1alpha1.RestoreActiveCommit{Status: promoterv1alpha1.RestoreActiveCommitStatus{RestoredFrom: newRestoredFrom}},
-				}
-				Expect(p.Update(e)).To(Equal(expected))
-			},
-			Entry("fires when the restore is recorded", "", "abc", true),
-			Entry("filters out a status rewrite that leaves restoredFrom unchanged", "abc", "abc", false),
-			Entry("filters out an update before any restore", "", "", false),
+	Describe("the record of the notes ref the saved history was built from", func() {
+		var (
+			r    *ChangeTransferPolicyHistoryReconciler
+			ctph *promoterv1alpha1.ChangeTransferPolicyHistory
+			key  types.NamespacedName
 		)
-
-		It("filters out an update of a different type", func() {
-			e := event.UpdateEvent{
-				ObjectOld: &promoterv1alpha1.ChangeTransferPolicy{},
-				ObjectNew: &promoterv1alpha1.ChangeTransferPolicy{},
+		saved := func() (savedHistoryNotes, bool) {
+			value, ok := r.savedNotes.Load(key)
+			if !ok {
+				return savedHistoryNotes{}, false
 			}
-			Expect(p.Update(e)).To(BeFalse())
-		})
-	})
+			record, isRecord := value.(savedHistoryNotes)
+			return record, isRecord
+		}
 
-	Describe("mapRestoreActiveCommitToChangeTransferPolicyHistories", func() {
-		r := &ChangeTransferPolicyHistoryReconciler{}
-
-		It("maps a revert to the history object for its strategy and branch", func() {
-			rc := &promoterv1alpha1.RestoreActiveCommit{}
-			rc.Namespace = "dev"
-			rc.Spec.PromotionStrategyRef.Name = "my-strategy"
-			rc.Spec.Branch = "environment/prod"
-			ctpName := utils.ChangeTransferPolicyNameForEnvironment("my-strategy", "environment/prod")
-			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, rc)).To(Equal([]reconcile.Request{{
-				Namespace: "dev",
-				Name:      utils.GetChangeTransferPolicyHistoryName(ctpName),
-			}}))
+		BeforeEach(func() {
+			r = &ChangeTransferPolicyHistoryReconciler{}
+			ctph = &promoterv1alpha1.ChangeTransferPolicyHistory{}
+			ctph.Name = "history"
+			ctph.Namespace = "default"
+			ctph.UID = "uid-1"
+			key = types.NamespacedName{Namespace: "default", Name: "history"}
 		})
 
-		It("maps nothing when the strategy or branch is empty", func() {
-			rc := &promoterv1alpha1.RestoreActiveCommit{}
-			rc.Namespace = "dev"
-			rc.Spec.Branch = "environment/prod"
-			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, rc)).To(BeNil())
+		It("is written when a rebuild's status write succeeded", func() {
+			r.rememberSavedHistory(ctph, new("notes-1"), nil)
+			record, ok := saved()
+			Expect(ok).To(BeTrue())
+			Expect(record).To(Equal(savedHistoryNotes{uid: "uid-1", notesSha: "notes-1"}))
 		})
 
-		It("maps nothing for a different type", func() {
-			Expect(r.mapRestoreActiveCommitToChangeTransferPolicyHistories(ctx, &promoterv1alpha1.ChangeTransferPolicy{})).To(BeNil())
+		It("is cleared when a rebuild's status write failed, so the next reconcile rebuilds", func() {
+			r.rememberSavedHistory(ctph, new("notes-1"), nil)
+			r.rememberSavedHistory(ctph, new("notes-2"), stderrors.New("failed to apply full status"))
+			_, ok := saved()
+			Expect(ok).To(BeFalse())
+		})
+
+		It("is left alone by a reconcile that did not rebuild", func() {
+			r.rememberSavedHistory(ctph, new("notes-1"), nil)
+			r.rememberSavedHistory(ctph, nil, stderrors.New("failed to clone"))
+			record, ok := saved()
+			Expect(ok).To(BeTrue())
+			Expect(record).To(Equal(savedHistoryNotes{uid: "uid-1", notesSha: "notes-1"}))
+		})
+
+		It("does not count as saved without a snapshot of the remote notes ref", func() {
+			r.rememberSavedHistory(ctph, new(""), nil)
+			gitOperations := git.NewEnvironmentOperations(&promoterv1alpha1.GitRepository{}, nil, "default/history-no-snapshot")
+			Expect(r.historySavedForNotes(ctph, gitOperations)).To(BeFalse())
 		})
 	})
 

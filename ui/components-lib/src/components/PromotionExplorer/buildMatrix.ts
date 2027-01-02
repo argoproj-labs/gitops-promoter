@@ -10,7 +10,7 @@ import type { ScmProviderSpec } from '@shared/types/view';
 import { LANE_COLORS } from './types';
 import type { CellKind, CellState, CommitRow, EnvColumn, RowReference } from './types';
 import { healthFromStatuses, shortSha, commitKey } from './helpers';
-import { proposedIsBlocked } from '@shared/utils/environments';
+import { proposedIsBlocked, restoreHoldLabel } from '@shared/utils/environments';
 
 /**
  * Pull the upstream code commits registered on a dry commit into `ReferenceCommit[]`,
@@ -72,6 +72,7 @@ function buildEnvColumn(
     branch: env.branch,
     changeTransferPolicyName: env.changeTransferPolicyName,
     instanceId: env.instanceId,
+    restore: env.restore,
     autoMerge: specByBranch.get(env.branch)?.autoMerge ?? false,
     color: LANE_COLORS[i % LANE_COLORS.length]!,
     liveCommit: env.active.dry,
@@ -84,12 +85,12 @@ function buildEnvColumn(
   };
 }
 
-// While a RestoreActiveCommit blocks the environment, status.pullRequest is the promotion that landed
+// While a restore holds the environment (restoreHoldLabel), status.pullRequest is the promotion that landed
 // the commit the restore moved off the active branch. That merged pull request belongs on the
 // blocked commit. An open one belongs on a newer proposed commit that is waiting out the block.
 // A merged pull request on any other proposed commit is a previous promotion, not this commit's.
 function blockedEnvPullRequest(env: StatusEnvironment): PullRequest | undefined {
-  if (!env.restoreActiveCommit) return env.pullRequest;
+  if (!restoreHoldLabel(env)) return env.pullRequest;
   if (env.pullRequest?.state === 'open' || proposedIsBlocked(env)) return env.pullRequest;
   return undefined;
 }
@@ -475,9 +476,9 @@ export function buildMatrix(
     if (proposedIsDistinct && env.proposed.dry) {
       const statuses = env.proposed.commitStatuses ?? [];
       const health = healthFromStatuses(statuses);
-      const blockName = env.restoreActiveCommit?.name;
-      // Durable across RestoreActiveCommit deletion: blockedDrySha from the CR, or from history
-      // when the active tip is still the restore that moved this dry SHA off.
+      const blockName = restoreHoldLabel(env);
+      // Durable across RestoreActiveCommit deletion: status.restore lists the dry SHAs blocked
+      // while the rollback that moved them off is the active tip.
       const blocked = proposedIsBlocked(env);
       const pullRequest = blockedEnvPullRequest(env);
       const row = getRow(rowsById, env.proposed.dry, '', scm, pullRequest);

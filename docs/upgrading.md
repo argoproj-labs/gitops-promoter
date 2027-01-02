@@ -77,6 +77,31 @@ To recover, for each affected ChangeTransferPolicy:
 The ChangeTransferPolicy then has one PullRequest. It releases that one and opens a new pull request for the
 pending promotion. Upgrading again later needs no action.
 
+## 0.52 — RestoreActiveCommit is one-shot; rollbacks are released from git
+
+`spec.blockEnvironment` is removed from RestoreActiveCommit, and so is `status.restoredFrom`. A RestoreActiveCommit
+now restores the active branch and then deletes itself. The rollback holds the environment from git: nothing is
+auto-merged until it is released, and the dry SHAs it moved off of are not proposed again while it is in force. To
+release it, stamp `Promoter-restore-unblocked-at` on its promotion-history note (see [Lift the block](advanced-usage/rolling-back.md#lift-the-block)). Remove `blockEnvironment` from any
+RestoreActiveCommit manifests you keep; `kubectl apply` rejects the unknown field by default.
+
+Before you upgrade, release any RestoreActiveCommit that still has `spec.blockEnvironment: true` and that you mean to
+release, by setting it to `false` and letting it delete itself. A RestoreActiveCommit left over from before the upgrade
+is processed under the new rules: it holds the environment until the ChangeTransferPolicy has recorded it, and then
+deletes itself. A rollback that is still held afterwards is released the same way.
+
+Rollbacks written outside Promoter (for example `git revert`, or a pull request merged in the SCM without Promoter) now
+hold the environment the same way, until released. The ChangeTransferPolicy records them, and earlier rollbacks
+further down the active branch, as restores in promotion history by writing their promotion-history notes with
+`Promoter-restored-from`. On the first reconcile after the upgrade this looks back up to 100 commits per environment
+and pushes the new notes in one push. Earlier rollbacks do not hold the environment. See
+[Rollbacks written outside Promoter](advanced-usage/rolling-back.md#rollbacks-written-outside-promoter).
+
+When the ChangeTransferPolicy sets `activePath`, a commit that leaves that directory alone (for example another
+application's promotion on a shared branch) no longer ends a rollback, and a rollback of another application's
+`activePath` no longer holds this one. See
+[On a shared active branch](advanced-usage/rolling-back.md#on-a-shared-active-branch).
+
 ## 0.51 — WebRequestCommitStatus request metadata moves under `lastRequest`
 
 `lastRequestTime` and `lastResponseStatusCode` are removed from `status.environments[]` and from

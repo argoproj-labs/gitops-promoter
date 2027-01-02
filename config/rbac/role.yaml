@@ -63,6 +63,7 @@ rules:
   - gitrepositories/finalizers
   - promotionstrategies/finalizers
   - pullrequests/finalizers
+  - restoreactivecommits/finalizers
   - scheduledcommitstatuses/finalizers
   - scmproviders/finalizers
   - timedcommitstatuses/finalizers
@@ -96,7 +97,6 @@ rules:
   resources:
   - changetransferpolicies
   - pullrequests
-  - restoreactivecommits
   verbs:
   - create
   - delete
@@ -148,3 +148,14 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - promoter.argoproj.io
+  resources:
+  - restoreactivecommits
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch

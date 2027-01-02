@@ -48,7 +48,8 @@ type PromotionStrategyDetails struct {
 	ChangeTransferPolicyHistories []promoterv1alpha1.ChangeTransferPolicyHistory `json:"changeTransferPolicyHistories,omitempty"`
 
 	// RestoreActiveCommits are the RestoreActiveCommits whose spec.promotionStrategyRef names this
-	// PromotionStrategy. While one exists for an environment, its promotions are not auto-merged.
+	// PromotionStrategy. Each one is short-lived: it restores the active branch, then deletes itself.
+	// While one exists for an environment, nothing is promoted there.
 	RestoreActiveCommits []promoterv1alpha1.RestoreActiveCommit `json:"restoreActiveCommits,omitempty"`
 
 	// PullRequests are the PullRequests associated with the PromotionStrategy
