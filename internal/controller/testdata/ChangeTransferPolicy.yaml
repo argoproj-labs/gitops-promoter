@@ -17,6 +17,8 @@ spec:
   pullRequest:
     labels:
       expression: "all(Status.Proposed.CommitStatuses, {.Phase == 'success'}) ? ['lgtm'] : []"
+    merge:
+      method: merge # merge or squash
 status:
   observedGeneration: 123 # compare with metadata.generation to detect stale status
   conditions:

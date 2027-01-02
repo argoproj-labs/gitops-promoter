@@ -192,6 +192,15 @@ func (pr *PullRequest) Merge(ctx context.Context, prObj v1alpha1.PullRequest) (s
 		CloseSourceBranch: false,
 		Message:           prObj.Spec.Commit.Message,
 	}
+	switch {
+	case prObj.Spec.Merge.IsSquash():
+		options.MergeStrategy = bitbucket.Squash
+	case prObj.Spec.Merge.IsMerge():
+		// Without a strategy Bitbucket Cloud uses the repository's default, which may not be a merge commit.
+		options.MergeStrategy = bitbucket.MergeCommit
+	default:
+		// Method unset: keep the repository's default merge strategy.
+	}
 
 	start := time.Now()
 	result, err := pr.client.Repositories.PullRequests.Merge(options)

@@ -24,6 +24,8 @@ package v1alpha1
 type PullRequestPolicySpecApplyConfiguration struct {
 	// Labels configures dynamic SCM labels applied to promotion pull requests.
 	Labels *ScmLabelsSpecApplyConfiguration `json:"labels,omitempty"`
+	// Merge configures how the promoter merges promotion pull requests.
+	Merge *PullRequestMergeSpecApplyConfiguration `json:"merge,omitempty"`
 }
 
 // PullRequestPolicySpecApplyConfiguration constructs a declarative configuration of the PullRequestPolicySpec type for use with
@@ -37,5 +39,13 @@ func PullRequestPolicySpec() *PullRequestPolicySpecApplyConfiguration {
 // If called multiple times, the Labels field is set to the value of the last call.
 func (b *PullRequestPolicySpecApplyConfiguration) WithLabels(value *ScmLabelsSpecApplyConfiguration) *PullRequestPolicySpecApplyConfiguration {
 	b.Labels = value
+	return b
+}
+
+// WithMerge sets the Merge field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Merge field is set to the value of the last call.
+func (b *PullRequestPolicySpecApplyConfiguration) WithMerge(value *PullRequestMergeSpecApplyConfiguration) *PullRequestPolicySpecApplyConfiguration {
+	b.Merge = value
 	return b
 }
