@@ -23,7 +23,12 @@ import {
   displayKind,
 } from '../presentation';
 import { isEmptyCellKind, safeHttpUrl } from '../helpers';
-import { buildRestoreActiveCommitApplyCommand, canShowRestoreCommand } from '../restoreCommand';
+import {
+  buildReleaseRestoredCommitApplyCommand,
+  buildRestoreActiveCommitApplyCommand,
+  canShowReleaseCommand,
+  canShowRestoreCommand,
+} from '../restoreCommand';
 import { restoreBlockTooltip } from '@shared/utils/environments';
 import Tooltip from '../Tooltip/Tooltip';
 import { StatusIcon } from '../../StatusIcon';
@@ -219,6 +224,21 @@ const DetailDrawer: React.FC<{
           instanceId: env?.instanceId,
           branch,
           sha: hydrated.sha,
+        })
+      : null;
+  const releaseRestoreSha = env?.restore?.restoreSha;
+  const releaseCommand =
+    env &&
+    canShowReleaseCommand(cell, env) &&
+    releaseRestoreSha &&
+    namespace &&
+    promotionStrategyName
+      ? buildReleaseRestoredCommitApplyCommand({
+          namespace,
+          promotionStrategyName,
+          instanceId: env.instanceId,
+          branch,
+          restoreSha: releaseRestoreSha,
         })
       : null;
 
@@ -554,6 +574,16 @@ const DetailDrawer: React.FC<{
               <CopyCommandButton command={restoreCommand} />
             </div>
             <pre className="hp-drawer__command">{restoreCommand}</pre>
+          </div>
+        )}
+
+        {releaseCommand && (
+          <div className="hp-drawer__section">
+            <div className="hp-drawer__restore-header">
+              <h3>Release the rollback on {branch}</h3>
+              <CopyCommandButton command={releaseCommand} />
+            </div>
+            <pre className="hp-drawer__command">{releaseCommand}</pre>
           </div>
         )}
       </div>

@@ -16,6 +16,7 @@ rules:
       - changetransferpolicyhistories
       - changetransferpolicies
       - restoreactivecommits
+      - releaserestoredcommits
       - pullrequests
       - commitstatuses
       - argocdcommitstatuses

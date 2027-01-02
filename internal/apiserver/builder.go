@@ -110,6 +110,19 @@ func buildBundle(ctx context.Context, reader client.Reader, namespace, name, res
 	}
 	bundle.RestoreActiveCommits = nilIfEmpty(restoreActiveCommits)
 
+	// ReleaseRestoredCommits name the PromotionStrategy directly.
+	rrcList := &promoterv1alpha1.ReleaseRestoredCommitList{}
+	if err := reader.List(ctx, rrcList, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("failed to list ReleaseRestoredCommits: %w", err)
+	}
+	var releaseRestoredCommits []promoterv1alpha1.ReleaseRestoredCommit
+	for i := range rrcList.Items {
+		if rrcList.Items[i].Spec.PromotionStrategyRef.Name == name {
+			releaseRestoredCommits = append(releaseRestoredCommits, rrcList.Items[i])
+		}
+	}
+	bundle.ReleaseRestoredCommits = nilIfEmpty(releaseRestoredCommits)
+
 	prList := &promoterv1alpha1.PullRequestList{}
 	if err := reader.List(ctx, prList, client.InNamespace(namespace), psLabel); err != nil {
 		return nil, fmt.Errorf("failed to list PullRequests: %w", err)

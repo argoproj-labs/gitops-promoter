@@ -52,6 +52,10 @@ type PromotionStrategyDetails struct {
 	// While one exists for an environment, nothing is promoted there.
 	RestoreActiveCommits []promoterv1alpha1.RestoreActiveCommit `json:"restoreActiveCommits,omitempty"`
 
+	// ReleaseRestoredCommits are the ReleaseRestoredCommits whose spec.promotionStrategyRef names this
+	// PromotionStrategy. Each one releases the rollback in force for its environment, then deletes itself.
+	ReleaseRestoredCommits []promoterv1alpha1.ReleaseRestoredCommit `json:"releaseRestoredCommits,omitempty"`
+
 	// PullRequests are the PullRequests associated with the PromotionStrategy
 	// (selected by the promoter.argoproj.io/promotion-strategy label).
 	PullRequests []promoterv1alpha1.PullRequest `json:"pullRequests,omitempty"`

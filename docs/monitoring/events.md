@@ -65,6 +65,19 @@ failure; the up-to-date failure message stays visible on the resource's Ready co
 | Normal     | AlreadyRestored | The active branch already had `spec.sha`'s content, so no commit was written and this request blocks no additional dry SHA. A rollback detected from git history can still block one. |
 | Normal     | RestoreAlreadyReleased | The rollback in force (the active tip, or with an `activePath` usually the latest commit that changed it, but a marked restore above that commit which left the path alone is the one in force) already restores `spec.sha` and its promotion-history note already carries `Promoter-restore-unblocked-at`. Nothing was written, so the release is kept. |
 
+## ReleaseRestoredCommit
+
+
+[ReleaseRestoredCommits](../crd-specs.md#releaserestoredcommit) may produce the following events:
+
+
+| Event Type | Event Reason | Description |
+|------------|--------------|-------------|
+| Normal     | RestoreReleased | `Promoter-restore-unblocked-at` was stamped on the promotion-history note of the rollback in force. Auto-merge may resume. |
+| Normal     | RestoreAlreadyReleased | The rollback in force already carries `Promoter-restore-unblocked-at`. Nothing was written. |
+| Normal     | NothingToRelease | No rollback is in force on the environment's active branch. Nothing was written. |
+| Normal     | ReleaseSuperseded | Another rollback replaced the one recorded in `status.restoreSha` before this request finished. The one in force was not released; create another ReleaseRestoredCommit to release it. |
+
 ## TimedCommitStatus
 
 [TimedCommitStatuses](../crd-specs.md#timedcommitstatus) may produce the following events:

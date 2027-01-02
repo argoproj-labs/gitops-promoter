@@ -28,7 +28,7 @@ const (
 	// note from that SHA, so without this marker the entry is indistinguishable from the original promotion.
 	TrailerRestoredFrom = "Promoter-restored-from"
 	// TrailerRestoreUnblockedAt marks a rollback commit as released, so auto-merge may resume. Its value
-	// is an RFC 3339 timestamp. A person pushes it by hand. Written
+	// is an RFC 3339 timestamp. A ReleaseRestoredCommit writes it, or a person pushes it by hand. Written
 	// only to the promotion-history note (commit messages are immutable). Its absence on the rollback in
 	// force blocks auto-merge. The dry SHAs the rollback moved off of stay blocked while it is in force,
 	// with or without this trailer.

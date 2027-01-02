@@ -52,6 +52,13 @@ func (in *PromotionStrategyDetails) DeepCopyInto(out *PromotionStrategyDetails) 
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.ReleaseRestoredCommits != nil {
+		in, out := &in.ReleaseRestoredCommits, &out.ReleaseRestoredCommits
+		*out = make([]apiv1alpha1.ReleaseRestoredCommit, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.PullRequests != nil {
 		in, out := &in.PullRequests, &out.PullRequests
 		*out = make([]apiv1alpha1.PullRequest, len(*in))

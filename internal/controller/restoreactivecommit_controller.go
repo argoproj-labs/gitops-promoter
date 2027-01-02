@@ -52,7 +52,7 @@ import (
 //
 // A RestoreActiveCommit is a one-shot git operation. It writes the restore commit and its
 // promotion-history note, records the result in status, and deletes itself on the next pass. The hold
-// the restore puts on the environment lives in git and is lifted by pushing Promoter-restore-unblocked-at onto that note.
+// the restore puts on the environment lives in git and is lifted with a ReleaseRestoredCommit.
 //
 // Two finalizers sit on every RestoreActiveCommit, and each controller removes only its own. This
 // controller adds both before any git work, so the ChangeTransferPolicy sees every restore whatever
@@ -126,7 +126,8 @@ func (r *RestoreActiveCommitReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// Owner reference first: deleting the policy garbage-collects its RestoreActiveCommits.
-	if err := r.applyOwnerReference(ctx, &rc, ctp); err != nil {
+	if err := applyChangeTransferPolicyOwnerReference(ctx, r.Client, &rc, &promoterv1alpha1.RestoreActiveCommit{},
+		acv1alpha1.RestoreActiveCommit(rc.Name, rc.Namespace), constants.RestoreActiveCommitControllerFieldOwner, ctp); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -248,11 +249,11 @@ func (r *RestoreActiveCommitReconciler) releaseFinalizers(ctx context.Context, r
 	return nil
 }
 
-// ownedBy reports whether rc has an owner reference to ctp itself, matched by UID so a policy
-// re-created under the same name is not taken for the one that owned rc.
-func ownedBy(rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
-	for i := range rc.OwnerReferences {
-		if rc.OwnerReferences[i].UID == ctp.UID {
+// ownedBy reports whether obj has an owner reference to ctp itself, matched by UID so a policy
+// re-created under the same name is not taken for the one that owned obj.
+func ownedBy(obj metav1.Object, ctp *promoterv1alpha1.ChangeTransferPolicy) bool {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == ctp.UID {
 			return true
 		}
 	}
@@ -260,8 +261,8 @@ func ownedBy(rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.Cha
 }
 
 // changeTransferPolicyForEnvironment loads the PromotionStrategy named psName and the
-// ChangeTransferPolicy the strategy controller created for branch, which is how a
-// RestoreActiveCommit names its environment.
+// ChangeTransferPolicy the strategy controller created for branch. RestoreActiveCommit and
+// ReleaseRestoredCommit both name an environment this way.
 func changeTransferPolicyForEnvironment(ctx context.Context, c client.Client, namespace, psName, branch string) (*promoterv1alpha1.ChangeTransferPolicy, error) {
 	ps := &promoterv1alpha1.PromotionStrategy{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: psName}, ps); err != nil {
@@ -287,35 +288,39 @@ func strategyHasBranch(ps *promoterv1alpha1.PromotionStrategy, branch string) bo
 	return false
 }
 
-// applyOwnerReference makes the ChangeTransferPolicy the controller owner of the RestoreActiveCommit via
-// Server-Side Apply. Only metadata.ownerReferences is declared, so the user's spec stays with its
-// own field manager. Deleting the policy garbage-collects its RestoreActiveCommits.
-func (r *RestoreActiveCommitReconciler) applyOwnerReference(ctx context.Context, rc *promoterv1alpha1.RestoreActiveCommit, ctp *promoterv1alpha1.ChangeTransferPolicy) error {
-	for i := range rc.OwnerReferences {
-		if rc.OwnerReferences[i].UID == ctp.UID {
-			return nil
-		}
+// ownerReferenceApplyConfiguration is a kind's generated apply configuration, which can declare
+// metadata.ownerReferences.
+type ownerReferenceApplyConfiguration[A any] interface {
+	WithOwnerReferences(values ...*acmetav1.OwnerReferenceApplyConfiguration) A
+}
+
+// applyChangeTransferPolicyOwnerReference makes ctp the controller owner of obj via Server-Side Apply,
+// so deleting the policy garbage-collects obj. RestoreActiveCommit and ReleaseRestoredCommit both name
+// an environment, and both are owned by its policy. apply is obj's apply configuration with only its
+// name and namespace set, so the user's spec stays with its own field manager. target is an empty
+// object of obj's kind: patching it, not obj, keeps the response from overwriting the in-memory status
+// the reconcile is building.
+func applyChangeTransferPolicyOwnerReference[A ownerReferenceApplyConfiguration[A]](ctx context.Context, c client.Client, obj, target client.Object, apply A, fieldOwner string, ctp *promoterv1alpha1.ChangeTransferPolicy) error {
+	if ownedBy(obj, ctp) {
+		return nil
 	}
 
 	kind := reflect.TypeFor[promoterv1alpha1.ChangeTransferPolicy]().Name()
 	gvk := promoterv1alpha1.GroupVersion.WithKind(kind)
-	apply := acv1alpha1.RestoreActiveCommit(rc.Name, rc.Namespace).
-		WithOwnerReferences(acmetav1.OwnerReference().
-			WithAPIVersion(gvk.GroupVersion().String()).
-			WithKind(gvk.Kind).
-			WithName(ctp.Name).
-			WithUID(ctp.UID).
-			WithController(true).
-			WithBlockOwnerDeletion(true))
+	apply = apply.WithOwnerReferences(acmetav1.OwnerReference().
+		WithAPIVersion(gvk.GroupVersion().String()).
+		WithKind(gvk.Kind).
+		WithName(ctp.Name).
+		WithUID(ctp.UID).
+		WithController(true).
+		WithBlockOwnerDeletion(true))
 
-	// Patch a bare object so the response does not overwrite the in-memory status this reconcile is building.
-	target := &promoterv1alpha1.RestoreActiveCommit{}
-	target.Name = rc.Name
-	target.Namespace = rc.Namespace
-	if err := r.Patch(ctx, target, utils.ApplyPatch{ApplyConfig: apply}, client.FieldOwner(constants.RestoreActiveCommitControllerFieldOwner), client.ForceOwnership); err != nil {
-		return fmt.Errorf("failed to set owner reference on RestoreActiveCommit %q: %w", rc.Name, err)
+	target.SetName(obj.GetName())
+	target.SetNamespace(obj.GetNamespace())
+	if err := c.Patch(ctx, target, utils.ApplyPatch{ApplyConfig: apply}, client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
+		return fmt.Errorf("failed to set owner reference on %q: %w", obj.GetName(), err)
 	}
-	rc.OwnerReferences = target.OwnerReferences
+	obj.SetOwnerReferences(target.GetOwnerReferences())
 	return nil
 }
 
