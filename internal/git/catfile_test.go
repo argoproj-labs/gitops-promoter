@@ -462,6 +462,12 @@ func BenchmarkCatFileIndividualReads(b *testing.B) {
 				b.Fatal(err)
 			}
 		}
+		// Identities share the clone, so remove it to keep every iteration a cold read.
+		b.StopTimer()
+		if err := g.RemoveClone(); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
 	}
 }
 

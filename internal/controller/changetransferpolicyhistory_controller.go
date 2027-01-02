@@ -133,8 +133,9 @@ func (r *ChangeTransferPolicyHistoryReconciler) Reconcile(ctx context.Context, r
 	}
 	// Use this ChangeTransferPolicyHistory's own git identity. The git package is not concurrency-safe
 	// within a single identity, and the ChangeTransferPolicy controller reconciles the same repo under
-	// its own identity concurrently; per-identity clones are independent and safe.
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, ctph.Namespace+"/"+ctph.Name)
+	// its own identity concurrently; identities have separate refs in the shared clone and are
+	// independent.
+	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, git.ObjectIdentity("ChangeTransferPolicyHistory", ctph.Namespace, ctph.Name))
 
 	err = gitOperations.CloneRepo(ctx)
 	if err != nil {
@@ -384,7 +385,7 @@ func calculateHistory(ctx context.Context, activeBranch, activePath string, gitO
 		return nil, fmt.Errorf("failed to fetch git notes: %w", err)
 	}
 
-	shaListActive, err := gitOperations.GetRevListFirstParent(ctx, git.TrackingRef(activeBranch), promoterv1alpha1.MaxPromotionHistory)
+	shaListActive, err := gitOperations.GetRevListFirstParent(ctx, gitOperations.TrackingRef(activeBranch), promoterv1alpha1.MaxPromotionHistory)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get rev-list commit history for active branch %q: %w", activeBranch, err)
 	}

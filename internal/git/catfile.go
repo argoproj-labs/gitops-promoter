@@ -81,8 +81,8 @@ func (g *EnvironmentOperations) LoadCommitAndMetadataBlobs(ctx context.Context, 
 	return nil
 }
 
-// LoadHistoryNotes prefetches the promotion-history notes (PromoterHistoryNotesRef) of the given
-// commits into this instance's per-reconcile cache with a single git log, so later GetHistoryNote
+// LoadHistoryNotes prefetches the promotion-history notes (this identity's copy of
+// PromoterHistoryNotesRef) of the given commits into this instance's per-reconcile cache with a single git log, so later GetHistoryNote
 // calls are served from memory instead of spawning git notes show once per commit. Requires FetchNotes
 // to have run and the commits to be present in the clone.
 //
@@ -114,7 +114,7 @@ func (g *EnvironmentOperations) LoadHistoryNotes(ctx context.Context, shas ...st
 	// --no-notes drops any notes refs configured for display so only the history ref is printed.
 	stdin := strings.NewReader(strings.Join(revisions, "\n") + "\n")
 	stdout, _, err := runCmdWithEnvAndStdin(ctx, g.gap, gitPath, nil, stdin,
-		"log", "--no-walk=unsorted", "--stdin", "-z", "--no-notes", "--notes="+PromoterHistoryNotesRef, "--pretty=format:%H%x00%N")
+		"log", "--no-walk=unsorted", "--stdin", "-z", "--no-notes", "--notes="+g.localNotesRef(PromoterHistoryNotesRef), "--pretty=format:%H%x00%N")
 	if err != nil {
 		log.FromContext(ctx).V(4).Info("failed to prefetch history notes, falling back to individual lookups", "error", err)
 		return nil
